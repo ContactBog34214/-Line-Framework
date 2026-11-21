@@ -10,6 +10,7 @@ using Line.Framework.Resource.Graphic;
 using Line.Framework.Types;
 using Line.Framework.UI;
 using SDL3;
+using Stopwatch = Line.Framework.Types.Stopwatch;
 
 namespace Line.Framework.IO;
 
@@ -637,7 +638,7 @@ SDL.SetHint(SDL.HINT_VIDEO_DRIVER, "wayland,x11");
     public static double GetStopwatchMs(Stopwatch stopwatch)
     {
         if (stopwatch == null) return 0;
-        return (double)stopwatch.ElapsedTicks / Stopwatch.Frequency * 1000.0;
+        return stopwatch.ElapsedSeconds*1000;
     }
     protected abstract Task UpdateTask { get; }
     protected abstract Task RenderTask { get; }

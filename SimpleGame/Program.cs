@@ -16,6 +16,7 @@ using Line.Framework.Sandbox;
 using Line.Framework.Types;
 using Line.Framework.UI;
 using StbImageSharp;
+using Stopwatch = Line.Framework.Types.Stopwatch;
 #pragma warning disable CS8618
 
 namespace SimpleGame;
@@ -196,7 +197,7 @@ public static class SimpleGameMain
         };
         Host.OnRender += (b) =>
         {
-            float r = sw.ElapsedMilliseconds / 1000f % SpinnerBoxSpeed * 360f / SpinnerBoxSpeed;
+            float r = (float)sw.ElapsedSeconds % SpinnerBoxSpeed * 360f / SpinnerBoxSpeed;
             spinnerBox.Rotation = r;
             Image.Rotation = r;
         };
