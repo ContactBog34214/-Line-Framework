@@ -49,31 +49,10 @@ public class PerformanceChart : UIWidget
 
         void RenderBox(Vector2 Position, Vector2 Size, RgbaFloat color)
         {
-            var tl = Vertex.New(Position, color, new(new(), new(0, 0)), null, null, 1);
-            var tr = Vertex.New(
-                Position + new Vector2(Size.X, 0),
-                color,
-                new(new(), new(1, 0)),
-                null,
-                null,
-                1
-            );
-            var bl = Vertex.New(
-                Position + new Vector2(0, Size.Y),
-                color,
-                new(new(), new(0, 1)),
-                null,
-                null,
-                1
-            );
-            var br = Vertex.New(
-                Position + new Vector2(Size.X, Size.Y),
-                color,
-                new(new(), new(1, 1)),
-                null,
-                null,
-                1
-            );
+            var tl = new Vertex(Position, color, new(0, 0));
+            var tr = new Vertex(Position + new Vector2(Size.X, 0), color, new(1, 0));
+            var bl = new Vertex(Position + new Vector2(0, Size.Y), color, new(0, 1));
+            var br = new Vertex(Position + new Vector2(Size.X, Size.Y), color, new(1, 1));
             collector.DrawVertex([tl, tr, bl], this);
             collector.DrawVertex([tr, bl, br], this);
         }

@@ -89,6 +89,22 @@ public sealed class SDL2Window : ISdl2Window
         if (string.IsNullOrEmpty(title))
             title = "Title";
 
+        // <b>驱动必须在这之前确定</b> —— 子系统初始化时才读取它。
+        //
+        // Linux 上优先 Wayland：X11 / XWayland 下输入法（fcitx5 通过
+        // zwp_text_input 协议）不可用，相对鼠标模式也常抓不住光标。
+        //
+        // 这里用<b>环境变量</b>而不是 S2.SDL_SetHint：ppy.SDL2-CS 1.0.82
+        // 没有 XML 文档，成员名与返回值类型无从核对；而 SDL2 原生就会读
+        // SDL_VIDEODRIVER 环境变量，语义完全等价、不依赖任何绑定。
+        // 写成 "wayland,x11" 让不可用时自动回退，只写 "wayland" 会硬失败。
+        if (OperatingSystem.IsLinux())
+        {
+            var wayland = Environment.GetEnvironmentVariable("WAYLAND_DISPLAY");
+            if (!string.IsNullOrEmpty(wayland))
+                Environment.SetEnvironmentVariable("SDL_VIDEODRIVER", "wayland,x11");
+        }
+
         // SDL_Init 是引用计数的：只确保视频子系统可用，不负责 Quit
         //（销毁窗口不等于关子系统）。
         if (S2.SDL_InitSubSystem(S2.SDL_INIT_VIDEO) != 0)

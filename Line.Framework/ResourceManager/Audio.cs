@@ -336,6 +336,15 @@ namespace Line.Framework.Resource.Audio
         private bool _loaded = false;
         private readonly object _lock = new object();
 
+        /// <summary>
+        /// 是否允许被自动释放。
+        /// <para>
+        /// 默认 <c>true</c>：音频释放只是关掉 BASS 通道，重载要重新解码整段音频
+        ///（音乐可能几十 MB），所以它反而<b>更</b>需要自动回收。
+        /// </para>
+        /// </summary>
+        public bool CanBeFree { get; protected set; } = true;
+
         public bool IsLoaded
         {
             get

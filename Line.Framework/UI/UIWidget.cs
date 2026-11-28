@@ -112,7 +112,6 @@ public abstract class UIWidget : UINode
     internal DynamicValue<Vector2> p { get; set; }
     internal bool syncOK = false;
     internal DynamicValue<float> o { get; set; }
-    internal List<Vector2[]> ClipList = [];
 
     /// <summary>
     /// 旋转角度

@@ -529,44 +529,21 @@ public sealed class UIText : UIWidget
                 continue;
             }
 
-            FontTexture cache;
-
-            /*
-             * 当前 glyph 已经生成。
-             */
-            if (font.HasCache(
-                    c,
-                    fontSize))
-            {
-                cache =
-                    await font.GetFontTexture(
-                        c,
-                        fontSize);
-            }
-            else
-            {
-                /*
-                 * 请求后台生成。
-                 */
-                font.CreateCharTexture(
-                    c,
-                    fontSize);
-
-                /*
-                 * 当前帧先使用 metrics advance
-                 * 推进光标，而不是随便加 FontSize。
-                 */
-                baselinePos.X +=
-                    font.GetGlyphAdvance(
-                        c,
-                        fontSize)
-                    * LetterSpacing;
-
-                continue;
-            }
-
+            // 缺字形就当场建（<see cref="Line.Framework.Resource.Graphic.Font.GetFontTexture"/>
+            // 现在是同步的：它内部 BuildGlyph 直接在调用方线程上完成）。
+            //
+            // 以前这里是「没有缓存就请求后台生成、本帧只推进光标」，因为字形的
+            // GPU 纹理是由一条后台线程建的，拿不到就得等下一帧。代价是：
+            // 一屏新文字要花 N 帧才逐渐显形，且后台线程在做 GPU 调用
+            //（SDL3 要求同线程，属于静默写坏堆的那类错误）。
+            var cache = await font.GetFontTexture(c, fontSize);
             if (cache == null)
+            {
+                // 真的没有这个字形（空格等由 GetFontTexture 内部处理），
+                // 仍要推进光标，否则后续字符会挤在一起。
+                baselinePos.X += font.GetGlyphAdvance(c, fontSize) * LetterSpacing;
                 continue;
+            }
 
             /*
              * 不使用 cache.Scale。
@@ -924,43 +901,23 @@ public sealed class UIText : UIWidget
         FontTexture cache,
         UIDrawCollector collector)
     {
-        var tl =
-            Vertex.New(
-                position,
-                color.Value,
-                new(new(), new(0, 0)),
-                cache.Texture,
-                cache.ResourceSet,
-                1);
+        var tl = new Vertex(position, color.Value, new(0, 0), cache.ResourceSet);
 
-        var tr =
-            Vertex.New(
-                position +
-                    new Vector2(size.X, 0),
-                color.Value,
-                new(new(), new(1, 0)),
-                cache.Texture,
-                cache.ResourceSet,
-                1);
+        var tr = new Vertex(
+            position + new Vector2(size.X, 0),
+            color.Value,
+            new(1, 0),
+            cache.ResourceSet
+        );
 
-        var bl =
-            Vertex.New(
-                position +
-                    new Vector2(0, size.Y),
-                color.Value,
-                new(new(), new(0, 1)),
-                cache.Texture,
-                cache.ResourceSet,
-                1);
+        var bl = new Vertex(
+            position + new Vector2(0, size.Y),
+            color.Value,
+            new(0, 1),
+            cache.ResourceSet
+        );
 
-        var br =
-            Vertex.New(
-                position + size,
-                color.Value,
-                new(new(), new(1, 1)),
-                cache.Texture,
-                cache.ResourceSet,
-                1);
+        var br = new Vertex(position + size, color.Value, new(1, 1), cache.ResourceSet);
 
         collector.DrawVertex(
             [tl, tr, bl],

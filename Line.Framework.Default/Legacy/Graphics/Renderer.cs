@@ -382,13 +382,13 @@ void main()
         {
             Position = vertex.Position,
             Color = vertex.Color,
-            UV =
-                vertex.UV.scale
-                + vertex.UV.offset
-                    / new Vector2(vertex.Texture?.Width ?? 1, vertex.Texture?.Height ?? 1),
-            Texture = vertex.Texture,
+            // UV 已由合成阶段归一化到 0..1，这里直接用。
+            UV = vertex.UV,
+            // 新 Vertex 不再携带纹理 / 透明度：
+            // 纹理由 ResourceSet 决定，透明度已乘进 Color.A。
+            Texture = null,
             ResourceSet = vertex.ResourceSet,
-            Opacity = vertex.Opacity,
+            Opacity = 1,
         };
     }
 }

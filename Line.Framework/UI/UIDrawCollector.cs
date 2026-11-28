@@ -28,37 +28,13 @@ public class UIDrawCollector
     /// <param name="源UI控件"></param>
     public virtual void DrawRect(Rectangle rect, RgbaFloat color, UIWidget source)
     {
-        var tl = Vertex.New(
-            new Vector2(0, 0) + new Vector2(rect.X, rect.Y),
+        var tl = new Vertex(new(rect.X, rect.Y), color, new(0, 0));
+        var tr = new Vertex(new(rect.X + rect.Width, rect.Y), color, new(1, 0));
+        var bl = new Vertex(new(rect.X, rect.Y + rect.Height), color, new(0, 1));
+        var br = new Vertex(
+            new(rect.X + rect.Width, rect.Y + rect.Height),
             color,
-            new(new(), new(0, 0)),
-            null,
-            null,
-            1
-        );
-        var tr = Vertex.New(
-            new Vector2(rect.Width, 0) + new Vector2(rect.X, rect.Y),
-            color,
-            new(new(), new(1, 0)),
-            null,
-            null,
-            1
-        );
-        var bl = Vertex.New(
-            new Vector2(0, rect.Height) + new Vector2(rect.X, rect.Y),
-            color,
-            new(new(), new(0, 1)),
-            null,
-            null,
-            1
-        );
-        var br = Vertex.New(
-            new Vector2(rect.Width, rect.Height) + new Vector2(rect.X, rect.Y),
-            color,
-            new(new(), new(1, 1)),
-            null,
-            null,
-            1
+            new(1, 1)
         );
         DrawVertex([tl, tr, bl], source);
         DrawVertex([tr, bl, br], source);
@@ -80,37 +56,24 @@ public class UIDrawCollector
         UIWidget source
     )
     {
-        var tl = Vertex.New(
-            new Vector2(0, 0) + new Vector2(rect.X, rect.Y),
+        var tl = new Vertex(new(rect.X, rect.Y), color, new(0, 0), textureResourceSet);
+        var tr = new Vertex(
+            new(rect.X + rect.Width, rect.Y),
             color,
-            new(new(), new(0, 0)),
-            texture,
-            textureResourceSet,
-            1
+            new(1, 0),
+            textureResourceSet
         );
-        var tr = Vertex.New(
-            new Vector2(rect.Width, 0) + new Vector2(rect.X, rect.Y),
+        var bl = new Vertex(
+            new(rect.X, rect.Y + rect.Height),
             color,
-            new(new(), new(1, 0)),
-            texture,
-            textureResourceSet,
-            1
+            new(0, 1),
+            textureResourceSet
         );
-        var bl = Vertex.New(
-            new Vector2(0, rect.Height) + new Vector2(rect.X, rect.Y),
+        var br = new Vertex(
+            new(rect.X + rect.Width, rect.Y + rect.Height),
             color,
-            new(new(), new(0, 1)),
-            texture,
-            textureResourceSet,
-            1
-        );
-        var br = Vertex.New(
-            new Vector2(rect.Width, rect.Height) + new Vector2(rect.X, rect.Y),
-            color,
-            new(new(), new(1, 1)),
-            texture,
-            textureResourceSet,
-            1
+            new(1, 1),
+            textureResourceSet
         );
         DrawVertex([tl, tr, bl], source);
         DrawVertex([tr, bl, br], source);

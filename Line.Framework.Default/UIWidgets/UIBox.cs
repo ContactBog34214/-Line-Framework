@@ -26,38 +26,10 @@ public class UIBox : UIWidget
             {
                 return;
             }
-            var tl = Vertex.New(
-                new(0, 0),
-                color,
-                new(new(), new(0, 0)),
-                null,
-                null,
-                1
-            );
-            var tr = Vertex.New(
-                new((float)args.width, 0),
-                color,
-                new(new(), new(1, 0)),
-                null,
-                null,
-                1
-            );
-            var bl = Vertex.New(
-                new(0, (float)args.height),
-                color,
-                new(new(), new(0, 1)),
-                null,
-                null,
-                1
-            );
-            var br = Vertex.New(
-                new((float)args.width, (float)args.height),
-                color,
-                new(new(), new(1, 1)),
-                null,
-                null,
-                1
-            );
+            var tl = new Vertex(new(0, 0), color, new(0, 0));
+            var tr = new Vertex(new((float)args.width, 0), color, new(1, 0));
+            var bl = new Vertex(new(0, (float)args.height), color, new(0, 1));
+            var br = new Vertex(new((float)args.width, (float)args.height), color, new(1, 1));
             collector.DrawVertex([tl, tr, bl], this);
             collector.DrawVertex([tr, bl, br], this);
         };

@@ -14,7 +14,21 @@ using Stopwatch = Line.Framework.Types.Stopwatch;
 
 namespace Line.Framework.IO;
 
-public abstract class WindowType : IAsyncDisposable, IName
+/// <summary>
+/// 旧设计的「窗口 + 循环 + 资源 + UI 根」综合体。
+/// <para>
+/// <b>已被 App 模块取代，保留仅为过渡</b>：新的路径是
+/// <c>WindowModule</c>（窗口与事件）+ <c>GPUModule</c>（设备）
+/// + <c>RendererModule</c>（绘制）+ <c>UIModule</c>（输入 / 缩放 / UI 根）
+/// + <c>ResourceModule</c>（资产）。
+/// </para>
+/// <para>
+/// 它现在实现 <see cref="IHost"/>，所以 UI 与输入层不再依赖它的具体类型 ——
+/// 这正是「可以把它整体删掉」的前提。
+/// </para>
+/// </summary>
+[Obsolete("由 App 模块（WindowModule / GPUModule / RendererModule / UIModule / ResourceModule）取代。")]
+public abstract class WindowType : IHost, IAsyncDisposable, IName
 {
 #if LINUX
 SDL.SetHint(SDL.HINT_VIDEO_DRIVER, "wayland,x11");
@@ -669,10 +683,9 @@ SDL.SetHint(SDL.HINT_VIDEO_DRIVER, "wayland,x11");
             var cp = await Compositor?.Composite(Root);
             if (cp != null)
                 Renderer?.Render(cp, MainSwapchain?.RenderTarget);
-            foreach (var i in cp)
-            {
-                Recyclable<Vertex>.Free(i);
-            }
+
+            // 不需要归还对象池：Vertex 已改为 struct，合成结果是一段连续值类型数据，
+            // 由 GC 按引用计数之外的常规方式回收，没有逐顶点释放这一步。
         }
     }
     protected int _isDisposed = 0;
@@ -747,7 +760,8 @@ SDL.SetHint(SDL.HINT_VIDEO_DRIVER, "wayland,x11");
         if (Window is null)
         {
             Log.Warning(
-                $"{GetType().Name}.BindEvents() 在 Window 赋值前被调用，事件订阅已跳过。"
+                $"{GetType().Name}.BindEvents() was called before Window was assigned; "
+                + "event subscriptions skipped."
             );
             return;
         }

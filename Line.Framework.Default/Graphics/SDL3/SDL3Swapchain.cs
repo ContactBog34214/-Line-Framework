@@ -90,6 +90,16 @@ public sealed class SDL3Swapchain : ISwapchain
             );
 
         // 显示到窗口前必须先认领
+        //
+        // <b>这条调用现在是跨线程的</b>：窗口在 SDL 线程创建，设备在渲染线程
+        // 创建，claim 发生在渲染线程上。SDL3 文档没有明确承诺窗口 API 可跨线程，
+        // 实测能工作但不能假定永远如此 —— 因此这里记下线程 ID，
+        // 出问题（花屏 / 崩溃 / claim 失败）时能第一时间看出是不是这个问题。
+        Log.Debug(
+            $"[SDL3] ClaimWindowForGPUDevice on thread {Environment.CurrentManagedThreadId}"
+                + $" (device created on thread {device.ThreadId})"
+        );
+
         if (!SDL.ClaimWindowForGPUDevice(device.dev, window))
             throw new InvalidOperationException(
                 $"SDL_ClaimWindowForGPUDevice failed: {SDL.GetError()} "
@@ -121,6 +131,14 @@ public sealed class SDL3Swapchain : ISwapchain
         };
 
         renderTarget = new SDL3SwapchainTarget(this, window, name) { OutputFormat = outputFormat };
+
+        // 与「[SDL3] 管线已创建」那条对照：两边的 color0 必须一致，
+        // 不一致时 Vulkan 会静默丢弃全部绘制。
+        Log.Debug(
+            $"[SDL3] swapchain created: sdlFormat={swapFormat}, "
+                + $"absFormat={outputFormat.ColorAttachments[0].Format}, "
+                + $"depth={outputFormat.DepthAttachment?.Format.ToString() ?? "<none>"}"
+        );
     }
 
     /// <summary>当前深度纹理；由 <see cref="EnsureDepthTexture"/> 维护。</summary>
@@ -287,10 +305,27 @@ public sealed class SDL3Swapchain : ISwapchain
         depthWidth = 0;
         depthHeight = 0;
 
-        if (ownsClaim && window != IntPtr.Zero)
+        // <b>必须显式归还认领</b>。
+        //
+        // SDL 要求：设备不再向某个窗口呈现之后，先
+        // <c>SDL_ReleaseWindowFromGPUDevice</c>，之后才能 <c>SDL_DestroyWindow</c>。
+        // 漏掉这一步的后果是窗口销毁时设备仍持有它的内部引用 ——
+        // 要么立刻崩（139），要么在之后再触发一次 GPU 调用时崩。
+        //
+        // 以前这里留了一句「交给 SDL 清理」，那是不成立的：
+        // SDL 只会在 <c>SDL_DestroyGPUDevice</c> 时清理设备侧的引用，
+        // 而窗口通常先于设备被销毁。
+        if (ownsClaim && window != IntPtr.Zero && device?.dev != IntPtr.Zero)
         {
-            // 认领的释放留给设备销毁时统一处理（SDL 会清理），
-            // 避免 swapchain 在设备之后被销毁时访问已释放的设备。
+            try
+            {
+                SDL.ReleaseWindowFromGPUDevice(device.dev, window);
+            }
+            catch (Exception ex)
+            {
+                // 拆除路径：记一笔即可，不能让后续释放停下来。
+                Log.Error($"[SDL3] SDL_ReleaseWindowFromGPUDevice failed: {ex.Message}");
+            }
         }
     }
 }
@@ -320,14 +355,47 @@ public sealed class SDL3SwapchainTarget : IRenderTarget
 
     internal IntPtr Window { get; }
 
-    /// <summary>上一次取到的尺寸，作为 <see cref="Width"/>/<see cref="Height"/> 的返回值。</summary>
+    /// <summary>
+    /// 目标尺寸（像素）。
+    /// <para>
+    /// <b>初值来自窗口本身，不是 0</b>。这件事是硬要求：渲染器在 acquire
+    /// 之前就要读 <see cref="Width"/>/<see cref="Height"/>（NDC 换算、尺寸门禁），
+    /// 而真实尺寸只有 acquire 之后才知道 —— 如果这里从 0 起步，尺寸门禁会先一步
+    /// return，<c>SetRenderTarget</c> 永远不被调用，acquire 也就永远不发生，
+    /// 于是一帧都提交不出去：Wayland 下窗口拿不到 buffer 不会上屏，
+    /// 表现为「窗口根本不存在」。
+    /// </para>
+    /// <para>
+    /// acquire 成功后由 <see cref="ApplyAcquiredSize"/> 用权威值覆盖，
+    /// 因此这个初值只影响「首帧 / 缩放后的一帧」，不会让尺寸长期偏差。
+    /// </para>
+    /// </summary>
     private uint width;
     private uint height;
 
     public string Name { get; }
 
-    public uint Width => width;
-    public uint Height => height;
+    /// <summary>见字段说明：为 0 时现取窗口尺寸，而不是把帧丢掉。</summary>
+    public uint Width
+    {
+        get
+        {
+            if (width == 0)
+                ApplyWindowSize();
+            return width;
+        }
+    }
+
+    /// <inheritdoc cref="Width"/>
+    public uint Height
+    {
+        get
+        {
+            if (height == 0)
+                ApplyWindowSize();
+            return height;
+        }
+    }
 
     public OutputFormatDescription OutputFormat { get; internal set; }
 
@@ -347,12 +415,50 @@ public sealed class SDL3SwapchainTarget : IRenderTarget
         this.owner = owner;
         Window = window;
         Name = name ?? "SDL3SwapchainTarget";
+
+        // 首帧就有尺寸，acquire 之前也能画。
+        ApplyWindowSize();
     }
 
+    /// <summary>
+    /// 尺寸缓存失效：换回窗口当前尺寸，而不是留在 0。
+    /// <para>
+    /// 留在 0 会让「窗口刚被缩放」变成「这一帧不画」，
+    /// 而尺寸略偏最多只影响一帧的画面比例 —— 后者是可接受的最坏情况。
+    /// </para>
+    /// </summary>
     internal void Invalidate()
     {
         width = 0;
         height = 0;
+        ApplyWindowSize();
+    }
+
+    /// <summary>
+    /// 从窗口取当前尺寸作为后备值（像素优先，退化为逻辑尺寸）。
+    /// <para>
+    /// HiDPI 下两者不等：逻辑尺寸会让内容比例偏一帧，但像素尺寸完全取不到时
+    /// 这是唯一可用的值。这种退化只在首帧 / 缩放后一帧生效，
+    /// acquire 成功总会被权威尺寸覆盖。
+    /// </para>
+    /// </summary>
+    private void ApplyWindowSize()
+    {
+        if (Window == IntPtr.Zero)
+            return;
+
+        if (SDL.GetWindowSizeInPixels(Window, out int pw, out int ph) && pw > 0 && ph > 0)
+        {
+            width = (uint)pw;
+            height = (uint)ph;
+            return;
+        }
+
+        if (SDL.GetWindowSize(Window, out int lw, out int lh) && lw > 0 && lh > 0)
+        {
+            width = (uint)lw;
+            height = (uint)lh;
+        }
     }
 
     internal void ApplyAcquiredSize(uint w, uint h)

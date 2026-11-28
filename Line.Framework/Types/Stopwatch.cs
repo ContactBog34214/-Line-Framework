@@ -100,7 +100,7 @@ public sealed class Stopwatch
                 throw new ArgumentOutOfRangeException(
                     nameof(value),
                     value,
-                    "倍速必须是有限数。"
+                    "Speed must be a finite number."
                 );
 
             lock (_gate)

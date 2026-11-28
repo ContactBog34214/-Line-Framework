@@ -1,13 +1,15 @@
 ﻿using System.Buffers.Binary;
-using System.Diagnostics;
 using System.Numerics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Line.Framework;
-using Line.Framework.Default.Graphics;
-using Line.Framework.Default.IO;
+using Line.Framework.Default.App;
+using Line.Framework.Default.App.Modules.Graphics;
+using Line.Framework.Default.App.Modules.IO;
+using Line.Framework.Default.App.Modules.Resource;
+using Line.Framework.Default.App.Modules.UI;
 using Line.Framework.Default.UIWidgets;
 using Line.Framework.Graphics;
 using Line.Framework.IO;
@@ -23,7 +25,19 @@ namespace SimpleGame;
 
 public static class SimpleGameMain
 {
-    static WindowType Host;
+    // ---- 装配体 ----
+    //
+    // 全部是模块，不再有 WindowType 那种「窗口 + 循环 + 资源 + UI 根」综合体。
+    // 每个模块只做一件事，挂载顺序即依赖顺序：
+    //   Window（窗口 + 事件泵）→ GPU（设备 + 交换链）→ UI（输入 + 坐标 + 根）
+    //   → Renderer（合成 + 绘制）→ Resource（资产）
+    static Application app;
+    static SDL3WindowModule windowModule;
+    static SDL3GPUModule gpuModule;
+    static UIModule ui;
+    static UIRendererModule rendererModule;
+    static ResourceModule resourceModule;
+
     static Localization Localization;
     static readonly Stopwatch sw = new();
     static readonly float SpinnerBoxSpeed = 3.5f;
@@ -47,264 +61,284 @@ public static class SimpleGameMain
         Log.SetLogFile(null);
         Log.Info("Welcome to -Line-Framework");
         Log.Debug($"Args: {string.Join(";", args)}");
+
         var assembly = Assembly.GetExecutingAssembly();
         Localization = new();
         Localization.SetLanguage("en_us", "{\"SimpleGame.Title\":\"-Line-Framwork {0}\"}");
 
-        var names = assembly.GetManifestResourceNames();
-        foreach (var name in names)
+        foreach (var name in assembly.GetManifestResourceNames())
             Log.Debug($"Asset:{name}");
 
-        foreach (var item in args)
-        {
-            var splited = item.Split("=");
-            if (splited[0] == "--AndroidActity") { }
-        }
-        // 窗口实现切换：true = SDL2，false = SDL3。
-        //
-        // 用于验证 IWindow 抽象 —— 两条路径共用同一套渲染/输入/UI 代码，
-        // 差异只在窗口的创建与事件来源。
-        //
-        // 注意 SDL2 的限制：
-        //   * 只能配 Veldrid 渲染（它给不了 SDL_Window*）；
-        //   * PixelSize 退化为 Size，HiDPI 下交换链尺寸会不准；
-        //   * SDL2 与 SDL3 同进程，抢键盘/鼠标，不适合长期使用。
-        Window.UseSdl2Window = true;
+        // autoRun: true —— 由 Application 自己的专用循环线程驱动全部节拍。
+        app = new(autoRun: true) { Name = "SimpleGame", AppModules = [] };
 
-        Host = new Window(Backend: GraphicBackend.Vulkan)
-        {
-            Title = "-Line-Framework example",
-            UpdatePerSecond = 1000,
-        };
-        // 图标流必须是 LTX v1 格式（与 RResourceSet 同款）：
-        // 解码在调用方完成，窗口只负责把像素交给系统。
-        // 这样接口在 SDL3（有内置解码）和 SDL2（没有）上语义一致。
-        Host.SetIcon(
-            ConvertImageStream(assembly.GetManifestResourceStream("SimpleGame.assets.-L-F.png"))
-        );
-        if (args.Contains("--OutputEvent"))
-            Host.EnableEventOutput = true;
-
-        await Host.Resource.Create(
-            "Font",
-            "Mono",
-            assembly.GetManifestResourceStream("SimpleGame.assets.CascadiaMono.ttf")
-        );
-        Font = await Host.Resource.GetResource<Font>("Mono");
-        await Host.Resource.Create(
-            "Font",
-            "GenJyuuGothic",
-            assembly.GetManifestResourceStream("SimpleGame.assets.GenJyuuGothic-Normal-2.ttf")
-        );
-        Font = await Host.Resource.GetResource<Font>("GenJyuuGothic");
-        await Host.Resource.Create(
-            "Font",
-            "Noto",
-            assembly.GetManifestResourceStream("SimpleGame.assets.NotoSansSC.ttf")
-        );
-        Font = await Host.Resource.GetResource<Font>("Noto");
-
-        Log.Debug("Loaded Font");
-
-        Host.Resource?.Create(
-            "Image",
-            "Icon",
-            ConvertImageStream(assembly.GetManifestResourceStream("SimpleGame.assets.-L-F.png"))
-        );
-        Host.Resource?.Create(
-            "Image",
-            "Cursor",
-            ConvertImageStream(assembly.GetManifestResourceStream("SimpleGame.assets.cursor.png"))
-        );
-        Log.Debug("Loaded Font");
-
-        sbSession = new UISandbox
-        {
-            Name = "Background",
-            Size = new Coord2(new(), new(1, 1)),
-            Parent = Host.Root,
-            Position = new Coord2(new(), new(0)),
-            Anchor = new Vector2(0),
-            Compositor = new Compositor(),
-        };
-
-        Background = new UIBox()
-        {
-            Name = "bg",
-            Size = new Coord2(new(), new(1)),
-            Position = new Coord2(new(), new(0.5f)),
-            Anchor = new Vector2(0.5f),
-            Parent = Host.Root,
-        };
-
-        var spinnerBox = new UIBox
-        {
-            Name = "SpinnerBox",
-            Position = new Coord2(new(), new(0.5f)),
-            Size = new Coord2(new(SpinnerBoxSize), new()),
-            Anchor = new Vector2(0.5f),
-            color = new(153f / 255f, 153f / 255f, 1, 1),
-            Parent = Background,
-            TouchMode = TouchModes.All,
-            Index = 0,
-            Opacity = 1f,
-        };
-        var Image = new UIImage(Host.Resource)
-        {
-            Name = "SpinnerImage",
-            Position = new Coord2(new(), new(0.5f)),
-            Size = new Coord2(new(), new(1)),
-            Anchor = new Vector2(0.5f),
-            Parent = spinnerBox,
-            TextureId = "Icon",
-            TouchMode = TouchModes.None,
-            Index = 10,
-            Opacity = 1f,
-        };
-
-        var cs = new UIImage(Host.Resource)
-        {
-            Name = "Cursor",
-            Position = new Coord2(new(), new()),
-            Size = new Coord2(new(32), new()),
-            Anchor = new Vector2(0.5f),
-            Parent = Background,
-            TextureId = "Cursor",
-            Index = 32767,
-            TouchMode = TouchModes.None,
-        };
-
-        var title = new UIText(Host.Resource)
-        {
-            Name = "Title",
-            Position = new Coord2(new(0, 100), new(0.5f, 0)),
-            Anchor = new Vector2(0.5f),
-            Parent = Background,
-            color = new RgbaFloat(105f / 255f, 110f / 255f, 1f, 1f),
-            FontId = Fonts,
-            XAlignment = Alignment.Center,
-            YAlignment = Alignment.Right,
-            Text = Localization.Get("SimpleGame.Title", ["Example"]),
-            Index = 1,
-            FontSize = 100,
-            AutoBreakLine = false,
-        };
-        title.Size = new Coord2(title.GetTextSize(title.Text) / new Vector2(1, 1), new());
-
-        Host.OnUpdate += (b) =>
-        {
-            cs.Position = new Coord2(Host.Input.Mouse.Position, new());
-        };
-        Host.OnRender += (b) =>
-        {
-            float r = (float)sw.ElapsedSeconds % SpinnerBoxSpeed * 360f / SpinnerBoxSpeed;
-            spinnerBox.Rotation = r;
-            Image.Rotation = r;
-        };
-        Host.FramePerSecond = 960;
-        // 用 RequestVSync 而不是直接赋 VSync：
-        // 切换 vsync 在 Vulkan 上要 vkDeviceWaitIdle + 重建整条交换链，
-        // alt-tab 来回抖动会连发几十次，足以让整机调度抖动到
-        // PipeWire 音频线程掉音（xrun / 爆音）。
-        //
-        // 延迟不对称是有意的：回到前台要尽快恢复低延迟，
-        // 离开前台不着急（省电是长期的），所以后者等更久。
-        Host.FocusGained += () =>
-        {
-            Host.RequestVSync(false, 200);
-        };
-        Host.FocusLost += () =>
-        {
-            Host.RequestVSync(true, 500);
-        };
-
-        Host.UpdatePerSecond = Host.FramePerSecond;
-
-        await FPSPrinter();
-        Performance();
-        //((Compositor)Host.Compositor).EnableClip = false;
-
-        //PerTest(100, Host.Root);
-
-        Host.EnableMouseRelative = true;
-        Host.MouseSpeedScale = 1;
-        cs.Visible = Host.EnableMouseRelative;
-
-        var input = new UIInput(Host.Resource)
-        {
-            Name = "Input",
-            Position = new Coord2(new(0, -120), new(0.5f, 1)),
-            Size = new Coord2(new(600, 200), new()),
-            Anchor = new Vector2(0.5f),
-            Parent = Background,
-            Index = 100,
-            FontId = Fonts,
-            CursorColor = new(1f, 1f, 1f, 0.5f),
-            FontSize = 100,
-            Text = "使用字体列表为 Mono,Font\n测试字体回退功能\n1\n2",
-            Offset = new(0),
-        };
-
-        VisualTouch();
-        Host.Scale = 1.5f;
-
-        Host.RequestQuit = async () =>
-        {
-            await Host.DisposeAsync();
-        };
-
-        bool enableMipmap = true;
-
-        // 这里不再需要 async：切换 mipmap 走的是同步的资源重载路径
-        // （EnableMipmap 的 setter 内部自己 Release + Load）。
-        Host.Input.KeyDown += async k =>
-        {
-            if (k == KeyCode.M)
+        // ---- 1. 窗口 ----
+        // MultiThreadPumpEvents 留 null = 按平台自动选（Linux 独占线程，
+        // 其余平台走 Application 循环线程）。用 --singleThreadPump 可强制退回。
+        windowModule = new SDL3WindowModule(
+            new WindowCreateInfo
             {
-                enableMipmap = !enableMipmap;
-                // 必须用 GetResourceObject 取资源对象本身。
-                // GetResource<RResourceSet> 取的是「使用句柄」（ResourceSetArg），
-                // 强转成 RResourceSet 会抛 InvalidCastException ——
-                // 遍历时一定会碰到 Font 这类句柄类型不同的资源。
-                foreach (var i in Host.Resource.GetAllResourceId())
+                Title = "-Line-Framework example",
+                Width = 1280,
+                Height = 720,
+                Flags = WindowFlags.Resizable | WindowFlags.MouseFocus | WindowFlags.InputFocus,
+            }
+        )
+        {
+            MultiThreadPumpEvents = args.Contains("--singleThreadPump") ? false : null,
+        };
+
+        // ---- 2. 图形设备 + 主交换链 ----
+        gpuModule = new SDL3GPUModule { Backend = GraphicBackend.Vulkan };
+
+        // ---- 3. UI 宿主：输入 / 缩放 / UI 根 / 逐帧节拍 ----
+        ui = new UIModule();
+
+        // ---- 4. 合成 + 绘制 ----
+        // 960 是旧代码里的帧率上限：UI 是动画驱动的，帧率越高越顺，
+        // 但不限速会让 GPU 空转（这个示例没有 vsync 依赖）。
+        rendererModule = new UIRendererModule { FramePerSecond = 960 };
+
+        // ---- 5. 资产 ----
+        resourceModule = new ResourceModule();
+
+        // 顺序即依赖：后挂的可以取前面的。
+        app.AddModule(windowModule);
+        app.AddModule(gpuModule);
+        app.AddModule(ui);
+        app.AddModule(rendererModule);
+        app.AddModule(resourceModule);
+
+        // ---- 以下全部在应用线程上执行 ----
+        //
+        // 窗口图标、纹理上传、UI 控件构建里都可能触碰 SDL GPU / 视频子系统，
+        // 而它们要求「所有调用同一条线程」（否则静默写坏堆 → 134）。
+        // Application.Invoke 会把这段整体搬到应用线程上同步跑完。
+        app.Invoke(
+            () =>
+            {
+                // 图标必须在窗口创建之后设置。
+                windowModule.Window.SetIcon(
+                    ConvertImageStream(
+                        assembly.GetManifestResourceStream("SimpleGame.assets.-L-F.png")
+                    )
+                );
+
+                if (args.Contains("--OutputEvent"))
+                    windowModule.EnableEventOutput = true;
+            },
+            "set window icon"
+        );
+
+        // 每个资源单独投递一次，这样心跳日志能指出「停在哪一个资源上」。
+        // 合成一次投递也行，但装配期动辄十几秒，出问题时就查不出是哪一步。
+        var res = resourceModule.Resource;
+        var steps = new (string Type, string Id, string Asset)[]
+        {
+            ("Font", "Mono", "SimpleGame.assets.CascadiaMono.ttf"),
+            ("Font", "GenJyuuGothic", "SimpleGame.assets.GenJyuuGothic-Normal-2.ttf"),
+            ("Font", "Noto", "SimpleGame.assets.NotoSansSC.ttf"),
+            ("Image", "Icon", "SimpleGame.assets.-L-F.png"),
+            ("Image", "Cursor", "SimpleGame.assets.cursor.png"),
+        };
+
+        foreach (var (type, id, asset) in steps)
+        {
+            app.Invoke(
+                () =>
                 {
-                    if (Host.Resource.GetResourceObject(i) is not RResourceSet t)
-                        continue;
-                    await t.Release();
-                    t.EnableMipmap = enableMipmap;
-                }
-                Log.Debug($"{(enableMipmap ? "Enabled" : "Disabled")} Mipmap");
-            }
-        };
+                    // 图片要先转成 LTX v1 流，字体直接给原始流。
+                    Stream stream = asset.EndsWith(".png")
+                        ? ConvertImageStream(assembly.GetManifestResourceStream(asset))
+                        : assembly.GetManifestResourceStream(asset);
 
-        while (Host.Exists)
-        {
-            await Task.Delay(5);
+                    res.Create(type, id, stream).GetAwaiter().GetResult();
+                },
+                $"load resource {type}/{id}"
+            );
+
+            if (type == "Font")
+                app.Invoke(
+                    () => Font = res.GetResource<Font>(id).GetAwaiter().GetResult(),
+                    $"fetch font {id}"
+                );
         }
-        /*
-        FileManager fm = new("/home/smellyfish/Documents/Projects/FMTest");
-        fm.CompressFile = true;
-        fm.CreateFile("test.file");
-        var dt = GenerateTestData(4096);
-        fm.WriteAllText("test.file", dt);
-        fm.ForceClearCache();
-        Log.Info(fm.ReadAllText("test.file") == dt);
 
-        Stopwatch sw1 = new();
-        fm.AllowCache=true;
-        fm.ForceClearCache();
-        sw1.Start();
-        for (int i = 0; i < 32; i++)
+        Log.Debug("Loaded Font / Image");
+
+        BuildUI();
+
+        // 焦点变化时切 vsync。必须走 RequestVSync（延迟合并）而不是直接赋值：
+        // Vulkan 每次切换都要 vkDeviceWaitIdle + 重建整条交换链，
+        // alt-tab 抖动会连发几十次，足以让 PipeWire 音频线程 xrun。
+        // 延迟不对称是有意的：回前台要尽快恢复低延迟，离开前台不着急。
+        windowModule.Window.FocusGained += () => gpuModule.RequestVSync(false, 200);
+        windowModule.Window.FocusLost += () => gpuModule.RequestVSync(true, 500);
+
+        // 关窗请求只置标志 —— 真正的 Dispose 留给主循环之后做，
+        // 否则会在事件线程上拆掉正在被渲染线程使用的交换链。
+        bool quit = false;
+        windowModule.Window.CloseRequested += () => quit = true;
+
+        while (!quit && (windowModule.Window?.Exists ?? false))
         {
-            string text = fm.ReadAllText("test.file");
-            if (text != dt)
+            await Task.Delay(10);
+        }
+
+        app.Dispose();
+    }
+
+    /// <summary>
+    /// 构建 UI 场景。
+    /// <para>
+    /// <b>整体跑在应用线程上</b>（<see cref="Application.Invoke"/>）：
+    /// <c>UIText</c> / <c>UIInput</c> 构造时会按需上传字形纹理，
+    /// 那是 SDL GPU 调用，必须与渲染同线程。
+    /// </para>
+    /// </summary>
+    static void BuildUI()
+    {
+        var res = resourceModule.Resource;
+
+        app.Invoke(
+            () =>
             {
-                Log.Error($"值不匹配:{i}");
-            }
-        }
-        sw1.Stop();
-        Log.Info(sw1.ElapsedMilliseconds/1000f);
-        */
+                sbSession = new UISandbox
+                {
+                    Name = "Background",
+                    Size = new Coord2(new(), new(1, 1)),
+                    Parent = ui.Root,
+                    Position = new Coord2(new(), new(0)),
+                    Anchor = new Vector2(0),
+                    Compositor = new Compositor(),
+                };
+
+                Background = new UIBox()
+                {
+                    Name = "bg",
+                    Size = new Coord2(new(), new(1)),
+                    Position = new Coord2(new(), new(0.5f)),
+                    Anchor = new Vector2(0.5f),
+                    Parent = ui.Root,
+                };
+
+                var spinnerBox = new UIBox
+                {
+                    Name = "SpinnerBox",
+                    Position = new Coord2(new(), new(0.5f)),
+                    Size = new Coord2(new(SpinnerBoxSize), new()),
+                    Anchor = new Vector2(0.5f),
+                    color = new(153f / 255f, 153f / 255f, 1, 1),
+                    Parent = Background,
+                    TouchMode = TouchModes.All,
+                    Index = 0,
+                    Opacity = 1f,
+                };
+                var image = new UIImage(res)
+                {
+                    Name = "SpinnerImage",
+                    Position = new Coord2(new(), new(0.5f)),
+                    Size = new Coord2(new(), new(1)),
+                    Anchor = new Vector2(0.5f),
+                    Parent = spinnerBox,
+                    TextureId = "Icon",
+                    TouchMode = TouchModes.None,
+                    Index = 10,
+                    Opacity = 1f,
+                };
+
+                var cs = new UIImage(res)
+                {
+                    Name = "Cursor",
+                    Position = new Coord2(new(), new()),
+                    Size = new Coord2(new(32), new()),
+                    Anchor = new Vector2(0.5f),
+                    Parent = Background,
+                    TextureId = "Cursor",
+                    Index = 32767,
+                    TouchMode = TouchModes.None,
+                };
+
+                var title = new UIText(res)
+                {
+                    Name = "Title",
+                    Position = new Coord2(new(0, 100), new(0.5f, 0)),
+                    Anchor = new Vector2(0.5f),
+                    Parent = Background,
+                    color = new RgbaFloat(105f / 255f, 110f / 255f, 1f, 1f),
+                    FontId = Fonts,
+                    XAlignment = Alignment.Center,
+                    YAlignment = Alignment.Right,
+                    Text = Localization.Get("SimpleGame.Title", ["Example"]),
+                    Index = 1,
+                    FontSize = 100,
+                    AutoBreakLine = false,
+                };
+                title.Size = new Coord2(title.GetTextSize(title.Text) / new Vector2(1, 1), new());
+
+                FPSPrinter();
+                Performance();
+
+                var input = new UIInput(res)
+                {
+                    Name = "Input",
+                    Position = new Coord2(new(0, -120), new(0.5f, 1)),
+                    Size = new Coord2(new(600, 200), new()),
+                    Anchor = new Vector2(0.5f),
+                    Parent = Background,
+                    Index = 100,
+                    FontId = Fonts,
+                    CursorColor = new(1f, 1f, 1f, 0.5f),
+                    FontSize = 100,
+                    Text = "使用字体列表为 Mono,Font\n测试字体回退功能\n1\n2",
+                    Offset = new(0),
+                };
+
+                VisualTouch();
+
+                // 自绘光标跟随鼠标。位置来自事件流驱动的位置（相对模式下是累加值），
+                // 不是每帧轮询 —— 轮询用的是 SDL3 专用 API，换窗口实现后恒 0。
+                ui.OnUpdate += (_) =>
+                {
+                    cs.Position = new Coord2(ui.Input.Mouse.Position, new());
+                };
+
+                ui.OnRender += (_) =>
+                {
+                    float r = (float)sw.ElapsedSeconds % SpinnerBoxSpeed * 360f / SpinnerBoxSpeed;
+                    spinnerBox.Rotation = r;
+                    image.Rotation = r;
+                };
+
+                ui.EnableMouseRelative = true;
+                ui.MouseSpeedScale = 1;
+                cs.Visible = ui.EnableMouseRelative;
+
+                ui.Scale = 1.5f;
+                ui.UpdatePerSecond = 960;
+
+                bool enableMipmap = true;
+                ui.Input.KeyDown += async k =>
+                {
+                    if (k == KeyCode.M)
+                    {
+                        enableMipmap = !enableMipmap;
+                        // 必须用 GetResourceObject 取资源对象本身：
+                        // GetResource<RResourceSet> 取的是「使用句柄」（ResourceSetArg），
+                        // 强转成 RResourceSet 会抛 InvalidCastException。
+                        foreach (var i in res.GetAllResourceId())
+                        {
+                            if (res.GetResourceObject(i) is not RResourceSet t)
+                                continue;
+                            await t.Release();
+                            t.EnableMipmap = enableMipmap;
+                        }
+                        Log.Debug($"{(enableMipmap ? "Enabled" : "Disabled")} Mipmap");
+                    }
+                };
+            },
+            "build UI"
+        );
     }
 
     static string GenerateTestData(int repeatCount)
@@ -326,14 +360,14 @@ public static class SimpleGameMain
         return sb.ToString();
     }
 
-    static async Task FPSPrinter()
+    static void FPSPrinter()
     {
-        var perText = new UIText(Host.Resource)
+        var perText = new UIText(resourceModule.Resource)
         {
             Name = "PerfText",
             Position = new Coord2(new(), new(1)),
             Anchor = new Vector2(1),
-            Parent = Host.Root,
+            Parent = ui.Root,
             XAlignment = Alignment.Right,
             YAlignment = Alignment.Right,
             color = new RgbaFloat(0f, 0f, 1f, 1f),
@@ -345,16 +379,17 @@ public static class SimpleGameMain
         float Renderfps = 0;
         float UpdateMs = 0;
         float Rf = 0;
-        Host.OnRender += (b) =>
+        ui.OnRender += (b) =>
         {
             Rf = 1000f / (float)b;
         };
-        Host.OnUpdate += (b) =>
+        ui.OnUpdate += (b) =>
         {
             UpdateMs += ((float)b - UpdateMs) / 200f;
             Renderfps += (Rf - Renderfps) / 200f;
             perText.Text =
-                $"{(int)Renderfps}/{Host.FramePerSecond}FPS\n{(int)(UpdateMs * 100f) / 100f}/{(int)(1000f / Host.UpdatePerSecond * 100f) / 100f}Ms";
+                $"{(int)Renderfps}/{(int)rendererModule.FramePerSecond}FPS\n"
+                + $"{(int)(UpdateMs * 100f) / 100f}/{(int)(1000f / ui.UpdatePerSecond * 100f) / 100f}Ms";
             perText.Size = new Coord2(perText.GetTextSize(perText.Text), new());
         };
     }
@@ -363,7 +398,7 @@ public static class SimpleGameMain
     {
         for (int i = 0; i < num; i++)
         {
-            _ = new UIInput(Host.Resource)
+            _ = new UIInput(resourceModule.Resource)
             {
                 Name = "Input",
                 Position = new Coord2(new(0, -120), new(0.5f, 1)),
@@ -383,7 +418,7 @@ public static class SimpleGameMain
     static void Performance()
     {
         List<string> mono = ["Mono"];
-        PerformanceChart renderChart = new(Host.Resource)
+        PerformanceChart renderChart = new(resourceModule.Resource)
         {
             Name = "renderChart",
             Size = new Coord2(new(), new(0.35f, 1f)),
@@ -398,8 +433,8 @@ public static class SimpleGameMain
             Multiple = 5,
             TouchMode = TouchModes.None,
         };
-        Host.OnRender += renderChart.Update;
-        PerformanceChart updateChart = new(Host.Resource)
+        ui.OnRender += renderChart.Update;
+        PerformanceChart updateChart = new(resourceModule.Resource)
         {
             Name = "updateChart",
             Size = new Coord2(new(), new(0.35f, 1f)),
@@ -414,7 +449,7 @@ public static class SimpleGameMain
             TouchMode = TouchModes.None,
             Multiple = 5,
         };
-        Host.OnUpdate += updateChart.Update;
+        ui.OnUpdate += updateChart.Update;
     }
 
     static void VisualTouch()
@@ -423,13 +458,13 @@ public static class SimpleGameMain
         {
             Name = "TouchC",
             Size = new Coord2(new(), new(1)),
-            Parent = Host.Root,
+            Parent = ui.Root,
             Index = 1000,
             color = new(0, 0, 0, 0),
             TouchMode = TouchModes.None,
         };
 
-        Host.Input.FingerDown += (a) =>
+        ui.Input.FingerDown += (a) =>
         {
             _ = new UICircle()
             {
@@ -442,7 +477,7 @@ public static class SimpleGameMain
                 color = new(1f, 1f, 1f, 0.5f),
             };
         };
-        Host.Input.FingerMove += (a) =>
+        ui.Input.FingerMove += (a) =>
         {
             var tg = TouchC.FindChildren($"{a.Id}");
             if (tg.Count > 0 && tg[0] is UICircle b)
@@ -450,7 +485,7 @@ public static class SimpleGameMain
                 b.Position = new Coord2(a.Finger.Position, new());
             }
         };
-        Host.Input.FingerUp += (a) =>
+        ui.Input.FingerUp += (a) =>
         {
             var tg = TouchC.FindChildren($"{a.Id}");
             if (tg.Count > 0 && tg[0] is UICircle b)

@@ -20,7 +20,16 @@ namespace Line.Framework.IO;
 /// </summary>
 public class InputManager
 {
-    protected readonly WindowType _window;
+    /// <summary>
+    /// 宿主。<b>类型是 <see cref="IHost"/> 而不是 WindowType</b> ——
+    /// 输入只关心「缩放多少、是否相对模式、窗口多大、事件从哪来」，
+    /// 谁提供这些（旧窗口类 / App 模块）与它无关。
+    /// <para>
+    /// 允许为 null：<c>VirtualIM</c> 用 <c>base(null)</c> 构造，
+    /// 它完全靠重写的方法工作，不走基类的事件路径。
+    /// </para>
+    /// </summary>
+    protected readonly IHost _window;
 
     /// <summary>
     /// 鼠标对象
@@ -79,7 +88,7 @@ public class InputManager
     /// </summary>
     public Vector2 CursorPosition { get; set; }
 
-    public InputManager(WindowType window)
+    public InputManager(IHost window)
     {
         _window = window;
         SubscribeEvents();
@@ -92,7 +101,10 @@ public class InputManager
         //
         // 这里不再每帧轮询 GetMouseState —— 那是 SDL3 专用的 API，
         // 换成别的窗口实现后会返回恒 0。事件流对两个后端都成立。
-        _window.OnEvent += HandleEvent;
+        //
+        // 宿主为 null（VirtualIM 的用法）时不订阅：它重写了本方法。
+        if (_window != null)
+            _window.OnEvent += HandleEvent;
     }
 
     /// <summary>

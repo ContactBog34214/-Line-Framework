@@ -125,6 +125,39 @@ public sealed class SDL3Window : ISdl3Window
         Initialize(title, width, height, flags);
     }
 
+    /// <summary>
+    /// 选择视频驱动。
+    /// <para>
+    /// <b>必须在 <c>SDL_Init</c> 之前调用</b> —— hint 在子系统初始化时被读取，
+    /// 之后再设不会生效。
+    /// </para>
+    /// <para>
+    /// Linux 上优先 Wayland：X11 / XWayland 下输入法（fcitx5 等通过
+    /// <c>zwp_text_input</c> 协议）不可用，且相对鼠标模式抓不住光标
+    /// （<c>SDL_SetWindowRelativeMouseMode</c> 在 XWayland 下常被忽略）。
+    /// 只有确实跑在 Wayland 会话里（<c>WAYLAND_DISPLAY</c> 有值）才这么设，
+    /// 否则指定一个不可用的驱动会让 <c>SDL_Init</c> 直接失败。
+    /// </para>
+    /// <para>
+    /// 驱动顺序写成 <c>"wayland,x11"</c> 而不是只写 <c>"wayland"</c>：
+    /// 前者在 Wayland 不可用时自动回退到 X11，后者会硬失败。
+    /// </para>
+    /// </summary>
+    private static void ApplyVideoDriverHint()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        var wayland = Environment.GetEnvironmentVariable("WAYLAND_DISPLAY");
+        if (string.IsNullOrEmpty(wayland))
+        {
+            // 纯 X11 会话：保持 SDL 默认选择，不强行指定。
+            return;
+        }
+
+        SDL.SetHint(SDL.Hints.VideoDriver, "wayland,x11");
+    }
+
     private void Initialize(string title, int width, int height, WindowFlags flags)
     {
         if (width <= 0)
@@ -134,6 +167,9 @@ public sealed class SDL3Window : ISdl3Window
 
         if (string.IsNullOrEmpty(title))
             title = "Title";
+
+        // 驱动 hint 必须在 SDL_Init 之前。
+        ApplyVideoDriverHint();
 
         // 竖屏 / 横屏提示，与旧 Window 保持一致（移动端有意义）。
         // 注意 SDL3Window 不再自己 SDL_Init 之后的 hint 顺序依赖 ——
@@ -145,7 +181,21 @@ public sealed class SDL3Window : ISdl3Window
 
         // SDL_Init 是引用计数的：这里只确保视频子系统可用，
         // 不负责 Quit（销毁窗口不等于关子系统）。
-        SDL.Init(SDL.InitFlags.Video | SDL.InitFlags.Events);
+        if (!SDL.Init(SDL.InitFlags.Video | SDL.InitFlags.Events))
+            throw new InvalidOperationException($"SDL_Init(Video|Events) failed: {SDL.GetError()}");
+
+        // 实际选中的驱动可能不是我们请求的（Wayland 不可用时会回退 X11）。
+        // 这条日志是排查「输入法不工作 / 光标抓不住」的第一手信息 ——
+        // 那些症状基本都是跑在 x11 上导致的。
+        var driver = SDL.GetCurrentVideoDriver() ?? "<unknown>";
+        if (!string.Equals(driver, "wayland", StringComparison.OrdinalIgnoreCase))
+        {
+            Log.Debug(
+                $"[SDL3Window] video driver is '{driver}'. On Linux, X11/XWayland does not "
+                    + "support IME (zwp_text_input) and often ignores relative mouse mode; "
+                    + "wayland is preferred when available."
+            );
+        }
 
         var handle = SDL.CreateWindow(
             title,
@@ -513,7 +563,10 @@ public sealed class SDL3Window : ISdl3Window
                 return true;
 
             case SDL.EventType.WindowFocusGained:
-                Raise();
+                // 这里曾经调 Raise() —— 但已经拿到焦点了，再请求「提到前台」
+                // 是自我循环，且 RaiseWindow 在 X11/XWayland 下会同步等窗口
+                // 管理器应答。事件分发跑在应用线程上，一次阻塞就是整帧停摆，
+                // 所以这条路径上不能有阻塞调用。
 
                 // 拿到焦点后无条件重试抓取：之前那次设置往往被窗口管理器
                 // 忽略了（没有焦点就没有抓取的语义）。
@@ -535,7 +588,8 @@ public sealed class SDL3Window : ISdl3Window
                 return true;
 
             case SDL.EventType.WindowRestored:
-                Raise();
+                // 同理不 Raise：恢复时窗口本来就该回来，SDL 已经处理了映射，
+                // 再请求 activate 只会多一次可能阻塞的往返。
                 // 从最小化恢复会重置 grab / 光标状态。
                 ReapplyInputState();
                 return true;
@@ -600,10 +654,26 @@ public sealed class SDL3Window : ISdl3Window
     /// </summary>
     public SDL.Event ToSdlEvent(UnknownEvent evt) => (SDL.Event)evt.Native;
 
-    /// <summary>提升到前台并请求焦点。窗口管理器有权拒绝。</summary>
+    /// <summary>
+    /// 提升到前台并请求焦点。窗口管理器有权拒绝。
+    /// <para>
+    /// <b>这个调用可能阻塞</b>：X11 / XWayland 下 SDL 会同步等待窗口管理器
+    /// 应答 activate 请求，而平铺型合成器（niri / sway）可能长期不应答 ——
+    /// 在某些状态下甚至一直等下去。因此：
+    /// </para>
+    /// <list type="bullet">
+    /// <item>不要放在每帧 / 事件分发路径上；</item>
+    /// <item>已经在焦点上时直接返回（没必要往返一次）；</item>
+    /// <item>需要「确保用户看到窗口」时优先用 <see cref="Visible"/>，它没有同步等待。</item>
+    /// </list>
+    /// </summary>
     public void Raise()
     {
         if (window == nint.Zero)
+            return;
+
+        // 已经是焦点：再请求一次只会多一次可能阻塞的往返。
+        if (SDL.GetKeyboardFocus() == window)
             return;
 
         SDL.RaiseWindow(window);
@@ -891,8 +961,22 @@ public sealed class SDL3Window : ISdl3Window
             case WindowAttribute.TextInput:
                 if ((bool)e.NewValue)
                 {
+                    // <b>刻意不调 SDL_RaiseWindow</b>。
+                    //
+                    // 开启文本输入并不需要把窗口提到前台 —— SDL 只要求
+                    // SDL_StartTextInput 就能收到文本事件。而 RaiseWindow 在
+                    // X11 / XWayland 下是**同步等待窗口管理器确认**的
+                    //（SDL3 为了状态一致性会做 sync），平铺型合成器
+                    //（niri / sway 等）对 activate 请求可能长期不应答，
+                    // 于是这个调用会一直阻塞。
+                    //
+                    // 后果取决于调用方在哪条线程：以前它跑在主线程、没人等它，
+                    // 表现为「启动慢几秒」；而 App 把 UI 构建放在应用线程上之后，
+                    // 主线程会同步等这次调用 —— 就变成启动即死锁。
+                    //
+                    // 真要提前台请由调用方显式 <see cref="Raise"/>，并自行接受
+                    // 它可能阻塞。UIInput 构造时只是想输入而已。
                     SDL.StartTextInput(window);
-                    SDL.RaiseWindow(window);
                 }
                 else
                     SDL.StopTextInput(window);

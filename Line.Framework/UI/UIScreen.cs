@@ -11,13 +11,18 @@ public class UIScreen : UIWidget
     private int _screenWidth;
 
     /// <summary>
-    /// 窗口
+    /// 宿主（提供输入、缩放与逐帧节拍）。
+    /// <para>
+    /// <b>类型是 <see cref="IHost"/> 而不是 WindowType</b>：UIScreen 只需要
+    /// 「输入从哪来、缩放多少、每帧什么时候到」，这与窗口怎么创建无关。
+    /// 旧 <c>WindowType</c> 与新 App 的 UI 模块都实现这个接口。
+    /// </para>
     /// </summary>
-    protected virtual WindowType window { get; init; }
+    protected virtual IHost window { get; init; }
     /// <summary>
     /// 输入器
     /// </summary>
-    public virtual InputManager InputManager { get => window.Input; }
+    public virtual InputManager InputManager { get => window?.Input ?? Screen?.InputManager; }
     /// <summary>
     /// 当窗口更新时
     /// </summary>
@@ -40,7 +45,7 @@ public class UIScreen : UIWidget
     protected int _screenHeight;
     protected UIScreen Screen;
 
-    public UIScreen(WindowType w, int screenWidth, int screenHeight)
+    public UIScreen(IHost w, int screenWidth, int screenHeight)
     {
         OR = a => OnRender?.Invoke(a);
         OU = a => OnUpdate?.Invoke(a);

@@ -24,30 +24,13 @@ public class UIImage : UIWidget
 
         //背景
         var BackgroundColor = this.BackgroundColor?.Value ?? new(0, 0, 0, 0);
-        var tl = Vertex.New(new(0, 0), BackgroundColor, new(new(), new(0, 0)), null, null, 1);
-        var tr = Vertex.New(
-            new((float)args.width, 0),
-            BackgroundColor,
-            new(new(), new(1, 0)),
-            null,
-            null,
-            1
-        );
-        var bl = Vertex.New(
-            new(0, (float)args.height),
-            BackgroundColor,
-            new(new(), new(0, 1)),
-            null,
-            null,
-            1
-        );
-        var br = Vertex.New(
+        var tl = new Vertex(new(0, 0), BackgroundColor, new(0, 0));
+        var tr = new Vertex(new((float)args.width, 0), BackgroundColor, new(1, 0));
+        var bl = new Vertex(new(0, (float)args.height), BackgroundColor, new(0, 1));
+        var br = new Vertex(
             new((float)args.width, (float)args.height),
             BackgroundColor,
-            new(new(), new(1, 1)),
-            null,
-            null,
-            1
+            new(1, 1)
         );
         collector.DrawVertex([tl, tr, bl], this);
         collector.DrawVertex([tr, bl, br], this);
@@ -57,35 +40,18 @@ public class UIImage : UIWidget
         if (Resource == null)
             return;
         var ResourceSet = Resource.ResourceSet;
-        var Texture = Resource.Texture;
         if (ResourceSet == null)
             return;
 
         var Color = this.Color?.Value ?? new(1, 1, 1, 1);
-        var ttl = Vertex.New(new(0, 0), Color, new(new(), new(0, 0)), Texture, ResourceSet, 1);
-        var ttr = Vertex.New(
-            new((float)args.width, 0),
-            Color,
-            new(new(), new(1, 0)),
-            Texture,
-            ResourceSet,
-            1
-        );
-        var tbl = Vertex.New(
-            new(0, (float)args.height),
-            Color,
-            new(new(), new(0, 1)),
-            Texture,
-            ResourceSet,
-            1
-        );
-        var tbr = Vertex.New(
+        var ttl = new Vertex(new(0, 0), Color, new(0, 0), ResourceSet);
+        var ttr = new Vertex(new((float)args.width, 0), Color, new(1, 0), ResourceSet);
+        var tbl = new Vertex(new(0, (float)args.height), Color, new(0, 1), ResourceSet);
+        var tbr = new Vertex(
             new((float)args.width, (float)args.height),
             Color,
-            new(new(), new(1, 1)),
-            Texture,
-            ResourceSet,
-            1
+            new(1, 1),
+            ResourceSet
         );
         collector.DrawVertex([ttl, ttr, tbl], this);
         collector.DrawVertex([ttr, tbl, tbr], this);
