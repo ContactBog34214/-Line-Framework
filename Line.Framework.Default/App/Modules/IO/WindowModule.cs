@@ -304,10 +304,14 @@ namespace Line.Framework.Default.App.Modules.IO
                 return module.PumpAndDispatch();
 
             // 独占型：自己跑满整个生命周期。
-            return RunDedicatedLoop(token);
+            RunDedicatedLoop(token);
+            return Task.CompletedTask;
         }
 
-        private async Task RunDedicatedLoop(CancellationToken token)
+        /// <summary>
+        /// 独占循环。<b>完全同步</b> —— 这一点是硬要求，见下方说明。
+        /// </summary>
+        private void RunDedicatedLoop(CancellationToken token)
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
 
@@ -321,9 +325,20 @@ namespace Line.Framework.Default.App.Modules.IO
 
                 try
                 {
-                    // 分发链在 Module 里是串行 await 的，所以这里 await 它 ——
-                    // 不 fire-and-forget，否则「上一批事件还没处理完就开始下一批」。
-                    await module.PumpAndDispatch();
+                    // <b>不能用 await</b>：没有 SynchronizationContext 时，
+                    // await 之后的续体会跑到线程池上 —— 于是后续的
+                    // ProcessMessages / PumpEvents 都不在 ThreadId 所宣称的
+                    // 线程上。后果有两层：
+                    //   1. Wayland / Windows 要求事件泵固定在特定线程，
+                    //      线程漂移会让 PumpEvents 行为未定义；
+                    //   2. 处理器里若调 EventThread.Invoke，OnThread 会判成
+                    //      false → 入队后等待，而只有本循环会取邮箱 →
+                    //      自我死锁。
+                    //
+                    // 阻塞等待（GetResult）只是把「循环暂停」变成「线程暂停」：
+                    // 两种情况都拿不到邮箱，但这里至少保住了线程归属。
+                    // 处理器应当避免长时间的异步等待。
+                    module.PumpAndDispatch().GetAwaiter().GetResult();
                 }
                 catch (OperationCanceledException)
                 {

@@ -246,13 +246,36 @@ public class ResourceManager : IDisposable
     /// <para>
     /// 有 <see cref="Dispatcher"/> 时会先封送过去；否则就地执行。
     /// </para>
+    /// <para>
+    /// <b>返回的 Task 必须能等到真正的释放完成</b>：封送路径上若直接返回
+    /// <c>CompletedTask</c>，调用方 await 完就以为释放已经生效，
+    /// 实际上工作还在队列里 —— 于是「释放后立刻重新加载」这种操作会和
+    /// 排队的清理互相踩。
+    /// </para>
     /// </summary>
     public virtual Task ReleaseIdleResources()
     {
         if (Dispatcher is { } dispatch)
         {
-            dispatch(() => ReleaseIdleResourcesCore());
-            return Task.CompletedTask;
+            var tcs = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+
+            dispatch(() =>
+            {
+                try
+                {
+                    // 内部零 await，阻塞等待即可，且能在目标线程上完整跑完。
+                    ReleaseIdleResourcesCore().GetAwaiter().GetResult();
+                    tcs.SetResult();
+                }
+                catch (Exception ex)
+                {
+                    tcs.SetException(ex);
+                }
+            });
+
+            return tcs.Task;
         }
 
         return ReleaseIdleResourcesCore();

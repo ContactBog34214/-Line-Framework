@@ -104,6 +104,32 @@ public sealed class SDL3CommandList : ICommandList
     private static bool reportedSubmitFailure;
 
     /// <summary>
+    /// <c>SDL_AcquireGPUSwapchainTexture</c> 返回 false（真错误）是否已告警。
+    /// <para>
+    /// 与 <see cref="reportedSubmitFailure"/> 分开：两者是不同阶段的失败，
+    /// 混在一起会漏掉其中一种。
+    /// </para>
+    /// </summary>
+    private static bool reportedAcquireFailure;
+
+    /// <summary>
+    /// 清空「本帧已取得的交换链纹理」相关状态。
+    /// <para>
+    /// acquire 失败、纹理为空、提交之后都要走它 —— 三处逻辑一致，
+    /// 复制三份很容易漏掉某个字段（漏了 <c>acquiredSwapTarget</c>
+    /// 会让下一帧错误地复用上一次的纹理句柄）。
+    /// </para>
+    /// </summary>
+    private void ResetSwapTarget()
+    {
+        targetColor = IntPtr.Zero;
+        targetDepth = IntPtr.Zero;
+        acquiredSwapTarget = null;
+        acquiredSwapTexture = IntPtr.Zero;
+        acquiredSwapDepth = IntPtr.Zero;
+    }
+
+    /// <summary>
     /// 最近一次 SetGraphicsResourceSet 登记的资源集。
     /// <para>
     /// 采样器绑定必须在渲染通道内进行，而调用方可能在通道开启前就绑定资源集，
@@ -382,8 +408,11 @@ public sealed class SDL3CommandList : ICommandList
         // 那个事件只能靠同一线程的 SDL_PumpEvents 拿到 —— 如果渲染跑在主线程，
         // 阻塞等图 = 泵不了事件 = 永远等不到图，主线程死锁，窗口连映射都不会发生。
         //
-        // 非阻塞版本没图时返回 false，本帧丢弃即可，下一轮再试。
-        // 这同时天然实现了「帧率高于合成器就丢帧」的背压。
+        // <b>返回值的语义按 SDL 文档分两种，不能混为一谈</b>：
+        //   - <c>false</c>：<b>出错</b>（用 SDL_GetError 取原因）；
+        //   - <c>true</c> + 纹理为 0：<b>暂时没有可用图像</b>，丢本帧即可。
+        // 早期实现把 false 也当成「这帧没图」，于是真正的错误（例如
+        // 设备或窗口被释放）被静默吞掉，表现为「窗口开着但画面永久空白」。
         var acquireClock = System.Diagnostics.Stopwatch.StartNew();
         bool acquired = SDL.AcquireGPUSwapchainTexture(
             cmd,
@@ -407,35 +436,26 @@ public sealed class SDL3CommandList : ICommandList
 
         if (!acquired)
         {
-            // 没拿到图不是错误（窗口未映射 / 已隐藏 / 合成器还没准备好）。
-            targetColor = IntPtr.Zero;
-            targetDepth = IntPtr.Zero;
-            acquiredSwapTarget = null;
-            acquiredSwapTexture = IntPtr.Zero;
-            acquiredSwapDepth = IntPtr.Zero;
+            // 真错误。和「暂时没图」不同，这里必须说出来 ——
+            // 否则一旦持续失败就是「窗口开着、画面永远不动、日志一片安静」。
+            ResetSwapTarget();
 
-            if (++emptyAcquireCount == 1)
-                Log.Debug(
-                    "[SDL3] no swapchain texture this frame (window not on screen yet?), skipping."
-                        + $" driver={SDL.GetCurrentVideoDriver()}"
-                        + $" logical={LogicalSizeText(sc.Window)}"
-                        + $" pixel={PixelSizeText(sc.Window)}"
+            if (!reportedAcquireFailure)
+            {
+                reportedAcquireFailure = true;
+                Log.Error(
+                    $"[SDL3] AcquireGPUSwapchainTexture failed: {SDL.GetError()}. "
+                        + "Frames will stop being presented."
                 );
+            }
             return;
         }
 
-        // 窗口最小化、尚未真正呈现等情况下 texture 会是 0 —— 这不是错误。
-        // 此时必须放弃本帧：拿 0 去 BeginGPURenderPass 会在原生层直接段错误。
-        //
-        // 但它同时也是「窗口开着、画面不动、还不报错」最常见的元凶：
-        // 一帧都拿不到纹理 → 本帧所有绘制被静默跳过。
+        // 成功但纹理为 0：窗口最小化、尚未真正呈现等情况下正常发生。
+        // 必须放弃本帧 —— 拿 0 去 BeginGPURenderPass 会在原生层直接段错误。
         if (texture == IntPtr.Zero)
         {
-            targetColor = IntPtr.Zero;
-            targetDepth = IntPtr.Zero;
-            acquiredSwapTarget = null;
-            acquiredSwapTexture = IntPtr.Zero;
-            acquiredSwapDepth = IntPtr.Zero;
+            ResetSwapTarget();
 
             if (++emptyAcquireCount == 1)
                 Log.Warning(
@@ -776,12 +796,8 @@ public sealed class SDL3CommandList : ICommandList
             cmd = IntPtr.Zero;
         }
 
-        targetColor = IntPtr.Zero;
-        targetDepth = IntPtr.Zero;
+        ResetSwapTarget();
         activeTarget = null;
-        acquiredSwapTarget = null;
-        acquiredSwapTexture = IntPtr.Zero;
-        acquiredSwapDepth = IntPtr.Zero;
         pendingClear = null;
         pendingSet = null;
     }

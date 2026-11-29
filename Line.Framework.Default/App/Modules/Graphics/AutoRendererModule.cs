@@ -30,14 +30,18 @@ namespace Line.Framework.Default.App.Modules.Graphics
         /// <summary>
         /// 交换是否与下一帧重叠。
         /// <para>
-        /// <c>false</c>（默认）：渲染完直接 <c>Swap()</c>，交换期间不干事 ——
+        /// <c>false</c>（默认）：渲染完直接 <c>Swap()</c>，tick 覆盖整个呈现过程 ——
         /// 画面最稳，行为最好预测。
         /// </para>
         /// <para>
-        /// <c>true</c>：把 <c>Swap()</c> 丢给一个 Task 后立刻返回，下一帧的构建与绘制
-        /// 与上一次交换并行；下一次交换前会先等上一次完成。
-        /// <b>注意</b>：<c>Swap</c> 在后台线程执行，某些后端（SDL3 GPU / D3D11）
-        /// 对调用线程有要求，开启前请确认后端支持。
+        /// <c>true</c>：以显式目标渲染（不交换），再把 <c>Swap()</c> 丢给一个 Task
+        /// 立刻返回；下一次渲染前先等上一次交换完成。好处是 tick 不含呈现耗时，
+        /// 节拍更稳；代价是 <c>Swap</c> 跑在别的线程上。
+        /// </para>
+        /// <para>
+        /// <b>后端注意</b>：SDL3 的 <c>Swap</c> 是空操作（提交即呈现），
+        /// 开启本选项没有任何风险也没有收益；Veldrid 的 <c>SwapBuffers</c>
+        /// 没有线程安全性承诺，开启前请自行确认。
         /// </para>
         /// </summary>
         public bool ContinueWhenSwap { get; init; }
@@ -91,6 +95,9 @@ namespace Line.Framework.Default.App.Modules.Graphics
             );
         }
 
+        /// <summary>上一帧还在进行的交换。串行模式下始终为 null。</summary>
+        private Task pendingSwap;
+
         /// <summary>
         /// 渲染线程的每轮工作：画一帧。
         /// </summary>
@@ -103,7 +110,45 @@ namespace Line.Framework.Default.App.Modules.Graphics
             if (window != null && !window.Visible)
                 return Task.CompletedTask;
 
-            Render();
+            if (!ContinueWhenSwap)
+            {
+                // 串行：画完由 Render 自己 Swap，tick 覆盖整个呈现过程。
+                Render();
+                return Task.CompletedTask;
+            }
+
+            // ---- 重叠模式 ----
+            //
+            // 目标：**构建与绘制下一帧** 与 **上一帧的呈现** 并行。
+            // 这样 tick 本身不含呈现耗时，节拍更稳（呈现慢不会把 tick 拖长）。
+            //
+            // 交换链只有一张「正在呈现」的图，所以必须先等上一帧的交换完成，
+            // 否则就是未定义行为。
+            if (pendingSwap != null)
+            {
+                try
+                {
+                    pendingSwap.GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"[{GetType().Name}] pending swap failed: {ex}");
+                }
+                pendingSwap = null;
+            }
+
+            var swapchain = Swapchain;
+            if (swapchain == null)
+                return Task.CompletedTask;
+
+            // 显式传目标：不让 Render 自己交换，交换交给这里统一管理。
+            Render(ReadOnlySpan<Vertex>.Empty, swapchain.RenderTarget);
+
+            // <b>注意</b>：Swap 在另一条线程上执行，而后端未必线程安全。
+            // SDL3 的 Swap 是空操作（提交即呈现），所以这条路径对 SDL3 无害；
+            // Veldrid 的 SwapBuffers 没有线程保证 —— 这也是本选项文档里
+            // 写着「开启前请确认后端支持」的原因。
+            pendingSwap = Task.Run(swapchain.Swap, token);
             return Task.CompletedTask;
         }
 
@@ -154,7 +199,7 @@ namespace Line.Framework.Default.App.Modules.Graphics
         /// </summary>
         protected internal override void OnShutdown()
         {
-            gpuModule?.Thread?.SetTick(null);
+            StopRenderTick();
             base.OnShutdown();
         }
 
@@ -163,8 +208,35 @@ namespace Line.Framework.Default.App.Modules.Graphics
         /// </summary>
         protected override void OnDispose()
         {
-            gpuModule?.Thread?.SetTick(null);
+            StopRenderTick();
             base.OnDispose();
+        }
+
+        /// <summary>
+        /// 摘掉 tick，并等重叠模式遗留的那次交换结束。
+        /// <para>
+        /// 不等的话，交换链可能在呈现途中被拆掉 —— 那是最难查的一类崩溃
+        ///（栈在驱动里，和应用代码无关）。
+        /// </para>
+        /// </summary>
+        private void StopRenderTick()
+        {
+            gpuModule?.Thread?.SetTick(null);
+
+            var pending = pendingSwap;
+            pendingSwap = null;
+            if (pending == null)
+                return;
+
+            try
+            {
+                if (!pending.Wait(TimeSpan.FromSeconds(3)))
+                    Log.Warning($"[{GetType().Name}] final swap did not finish within 3s.");
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[{GetType().Name}] final swap threw: {ex}");
+            }
         }
 
         /// <summary>

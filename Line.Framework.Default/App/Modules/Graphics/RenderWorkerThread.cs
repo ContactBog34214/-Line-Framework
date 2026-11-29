@@ -93,10 +93,20 @@ namespace Line.Framework.Default.App.Modules.Graphics
 
         protected internal override void OnStart() { }
 
-        protected internal override async Task Do(CancellationToken token)
+        protected internal override Task Do(CancellationToken token)
         {
             ready.Set();
 
+            RunLoop(token);
+            return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// 渲染循环。<b>完全同步</b>：GPU 调用要求固定在创建 device 的线程上，
+        /// 任何 <c>await</c> 都可能把续体甩到线程池 —— 那就成了 134。
+        /// </summary>
+        private void RunLoop(CancellationToken token)
+        {
             var clock = Stopwatch.StartNew();
 
             // 目标时刻累加，避免每轮误差累积导致频率漂移。
@@ -109,8 +119,8 @@ namespace Line.Framework.Default.App.Modules.Graphics
 
                 try
                 {
-                    if (tick != null)
-                        await tick(token);
+                    // 阻塞等待 tick 完成，不 await（见方法说明）。
+                    tick?.Invoke(token).GetAwaiter().GetResult();
                 }
                 catch (OperationCanceledException)
                 {

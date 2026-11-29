@@ -705,12 +705,22 @@ namespace Line.Framework.Default.App
                 if (t.IsDedicated)
                 {
                     var dedicated = t;
-                    t.Doing = Task.Factory.StartNew(
-                        () => dedicated.RunDedicated(),
-                        CancellationToken.None,
-                        TaskCreationOptions.LongRunning,
-                        TaskScheduler.Default
-                    );
+
+                    // <b>必须 Unwrap</b>：RunDedicated 返回 Task，
+                    // 所以 StartNew(Func<Task>) 产生的是 Task&lt;Task&gt;。
+                    // 直接把它存进 Doing 的话，外层 Task 在 RunDedicated
+                    // <b>第一次 await 让出时</b>就完成了 —— 于是
+                    // AppThread.Dispose 里的 Doing.Wait 立刻返回，
+                    // UnRegisterThread 认为「线程已停」，而循环其实还在跑，
+                    // 结果就是拆除时窗口在回调里被销毁（缺纹理 / 139）。
+                    t.Doing = Task.Factory
+                        .StartNew(
+                            () => dedicated.RunDedicated(),
+                            CancellationToken.None,
+                            TaskCreationOptions.LongRunning,
+                            TaskScheduler.Default
+                        )
+                        .Unwrap();
                 }
                 else
                 {
@@ -968,6 +978,15 @@ namespace Line.Framework.Default.App
                 }
                 i.DoneCounter++;
                 i.LastDidTime = stopwatch.Elapsed;
+
+                // <b>派发后必须刷新依赖快照</b>。
+                //
+                // 上面的判定是「所有依赖的 DoneCounter 都与我记录的不同 → 可以跑」。
+                // 如果只在数组长度变化时刷新记录，那么跑过一次之后记录仍是旧值，
+                // 依赖的计数器早已变化 → 每轮都判定「可以跑」，
+                // 等于 Depends 完全失效。
+                if (i.Depends.Length > 0)
+                    i.DependCounterNums = [.. i.Depends.Select(c => c.DoneCounter)];
 
                 // 相对时长：离下一次该跑还有多久。
                 TimeSpan due = i.LastDidTime + i.Interval - nowElapsed;
