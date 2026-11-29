@@ -31,20 +31,64 @@ public class ResourceManager : IDisposable
     public bool IsDisposed { get; protected set; } = false;
     readonly ConcurrentDictionary<string, IResource> Resources = [];
     public bool AutoReleaseResources { get; set; } = true;
+
+    /// <summary>
+    /// 资源空闲多久之后才允许被自动释放。
+    /// <para>
+    /// <b>必须有绝对下限</b>：字体这类资源的重载代价是「重新解析整个 TTF +
+    /// 重建全部已用字形纹理」，几十秒级；把阈值设成按使用次数缩放（曾经是
+    /// <c>NumGet * 300</c> 毫秒）会让「刚用过」等于「立刻可回收」。
+    /// </para>
+    /// <para>
+    /// 默认 60 秒：装配期反复取用不会触发，长时间闲置的表单/关卡资源仍能被回收。
+    /// </para>
+    /// </summary>
+    public TimeSpan IdleThreshold { get; set; } = TimeSpan.FromSeconds(60);
+
     readonly Dictionary<string, (ulong LastGetTime, ulong NumGet)> Rs = [];
     readonly ConcurrentDictionary<string, ResourceType> Types = [];
     readonly Stopwatch sw = new();
 
+    /// <summary>
+    /// 把「释放闲置资源」这批工作封送到资源所属线程的回调。
+    /// <para>
+    /// <b>必须设置</b>：本类的清理定时器跑在线程池上，而 <see cref="IResource.Release"/>
+    /// 对纹理 / 字体来说会释放 GPU 资源 —— SDL3 要求这类调用与渲染同线程，
+    /// 否则会静默写坏堆（134 / 画面花块）。
+    /// </para>
+    /// <para>
+    /// 传 <c>null</c> 表示就地执行。只有在「没有任何 GPU 资源」的场合
+    ///（例如纯逻辑测试）才可以留空。
+    /// </para>
+    /// </summary>
+    public Action<Action> Dispatcher { get; set; }
+
     public ResourceManager()
     {
         sw.Start();
-        _ = new Timer(async (a) => await OnReleaseTimer(a), null, 1500, 1500);
+        _ = new Timer(OnReleaseTimer, null, 1500, 1500);
     }
 
-    protected virtual async Task OnReleaseTimer(object a)
+    /// <summary>
+    /// 定时器回调。<b>同步方法</b>：它只负责把工作投递出去，
+    /// 不在线程池上 await —— 那会让后续的释放语句落在别的线程上。
+    /// </summary>
+    protected virtual void OnReleaseTimer(object a)
     {
-        if (AutoReleaseResources)
-            await ReleaseIdleResources();
+        if (!AutoReleaseResources || IsDisposed)
+            return;
+
+        try
+        {
+            if (Dispatcher is { } dispatch)
+                dispatch(() => ReleaseIdleResourcesCore());
+            else
+                ReleaseIdleResourcesCore();
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[ResourceManager] failed to release idle resources: {ex}");
+        }
     }
 
     /// <summary>
@@ -198,22 +242,90 @@ public class ResourceManager : IDisposable
     }
 
     /// <summary>
-    /// 释放所有不活跃的资产
+    /// 释放所有不活跃的资产。
+    /// <para>
+    /// 有 <see cref="Dispatcher"/> 时会先封送过去；否则就地执行。
+    /// </para>
+    /// <para>
+    /// <b>返回的 Task 必须能等到真正的释放完成</b>：封送路径上若直接返回
+    /// <c>CompletedTask</c>，调用方 await 完就以为释放已经生效，
+    /// 实际上工作还在队列里 —— 于是「释放后立刻重新加载」这种操作会和
+    /// 排队的清理互相踩。
+    /// </para>
     /// </summary>
-    /// <returns></returns>
-    public virtual async Task ReleaseIdleResources()
+    public virtual Task ReleaseIdleResources()
+    {
+        if (Dispatcher is { } dispatch)
+        {
+            var tcs = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+
+            dispatch(() =>
+            {
+                try
+                {
+                    // 内部零 await，阻塞等待即可，且能在目标线程上完整跑完。
+                    ReleaseIdleResourcesCore().GetAwaiter().GetResult();
+                    tcs.SetResult();
+                }
+                catch (Exception ex)
+                {
+                    tcs.SetException(ex);
+                }
+            });
+
+            return tcs.Task;
+        }
+
+        return ReleaseIdleResourcesCore();
+    }
+
+    /// <summary>
+    /// 释放闲置资源的实际逻辑。<b>必须在资源所属线程上执行</b>。
+    /// </summary>
+    private async Task ReleaseIdleResourcesCore()
     {
         foreach (var i in Resources.Keys)
         {
             try
             {
-                var rsi = Rs[i];
+                if (!Rs.TryGetValue(i, out var rsi))
+                    continue;
+
+                if (!Resources.TryGetValue(i, out var res) || res == null)
+                    continue;
+
+                // 资源自己拒绝被回收（典型：字体 —— 重载要重新解析整个 TTF）。
+                if (!res.CanBeFree)
+                    continue;
+
                 ulong Time = (ulong)sw.ElapsedMilliseconds - rsi.LastGetTime;
-                if (Time > 120000 || Time > rsi.NumGet * 300)
+
+                // ⚠️ <b>这里曾经只写 `Time > rsi.NumGet * 300`，是「加载奇慢」的元凶</b>：
+                // NumGet 的初值是 0，于是条件退化成 `Time > 0` —— 恒真。
+                // 定时器 1.5 秒一跳，任何资源在创建后 1.5 秒就被整个释放，
+                // 下次取用时 IsLoaded 为 false → 完整重新加载一遍
+                //（CJK 字体重新解析字形要几十秒）。
+                //
+                // 而且「被用过 1 次」时阈值只有 1 * 300 = 300ms，
+                // 照样每 1.5 秒被释放一次 —— 同一个 bug 的第二种形态。
+                //
+                // 现在的规则很朴素：<b>空闲超过 IdleThreshold 才释放</b>。
+                // 「用得多就留得久」这个想法本身没错，但实现必须有一个
+                // 绝对下限，否则「刚用过」反而等于「立刻可回收」。
+                bool idleTooLong = Time > (ulong)IdleThreshold.TotalMilliseconds;
+
+                if (idleTooLong)
                 {
+                    Log.Debug(
+                        $"[ResourceManager] releasing idle resource '{i}'"
+                            + $" (idle {Time / 1000.0:0.#}s, used {rsi.NumGet} times)"
+                    );
+
                     rsi.LastGetTime = (ulong)sw.ElapsedMilliseconds;
-                    await Resources[i].Release();
-                    if (Resources[i].IsLoaded)
+                    await res.Release();
+                    if (res.IsLoaded)
                         rsi.LastGetTime += 1000 * 30;
                 }
                 else

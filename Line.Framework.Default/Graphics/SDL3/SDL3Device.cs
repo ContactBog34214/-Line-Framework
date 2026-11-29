@@ -22,6 +22,45 @@ public sealed class SDL3Device : IGraphicsDevice
     public string Name { get; }
 
     /// <summary>
+    /// 创建本设备的那条线程。所有 GPU 调用都必须发生在它上面。
+    /// </summary>
+    public int ThreadId { get; }
+
+    /// <summary>
+    /// <see cref="ApplyDefaultVideoDriverHint"/> 是否已经设过。
+    /// <para>
+    /// 设备可能在窗口之前构造（离屏场景），那时窗口还没机会设 hint ——
+    /// 由这里兜住。用静态标志避免反复覆盖用户显式设置的 hint。
+    /// </para>
+    /// </summary>
+    private static bool defaultVideoDriverHintApplied;
+
+    /// <summary>
+    /// Linux 上默认优先 Wayland。
+    /// <para>
+    /// <b>为什么</b>：X11 / XWayland 下输入法（fcitx5 走
+    /// <c>zwp_text_input</c> 协议）不可用，相对鼠标模式也常抓不住光标。
+    /// </para>
+    /// <para>
+    /// 只在<b>确实跑在 Wayland 会话里</b>时设置（<c>WAYLAND_DISPLAY</c> 有值），
+    /// 否则指定不可用的驱动会让 <c>SDL_Init</c> 直接失败。
+    /// 顺序写 <c>"wayland,x11"</c>，Wayland 不可用时自动回退。
+    /// </para>
+    /// </summary>
+    private static void ApplyDefaultVideoDriverHint()
+    {
+        if (defaultVideoDriverHintApplied || !OperatingSystem.IsLinux())
+            return;
+
+        defaultVideoDriverHintApplied = true;
+
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
+            return;
+
+        SDL.SetHint(SDL.Hints.VideoDriver, "wayland,x11");
+    }
+
+    /// <summary>
     /// SDL3 的 GPU 驱动标识符，与 <see cref="GraphicBackend"/> 一一对应。
     /// <para>
     /// 这些名字是 SDL3 内部的低 ASCII 标识符（见 SDL_GetGPUDriver），
@@ -121,6 +160,8 @@ public sealed class SDL3Device : IGraphicsDevice
         // 视频驱动 hint 必须在 SDL_Init 之前设置，否则无效。
         if (!string.IsNullOrEmpty(videoDriver))
             SDL.SetHint(SDL.Hints.VideoDriver, videoDriver);
+        else
+            ApplyDefaultVideoDriverHint();
 
         // SDL_Init 是引用计数的：只有确实未初始化时才由本对象负责 Quit。
         // 注意 SDL_WasInit 返回的是「已初始化子系统的掩码」，不是 bool。
@@ -165,6 +206,10 @@ public sealed class SDL3Device : IGraphicsDevice
 
         Name = SDL.GetGPUDeviceDriver(dev) ?? "SDL3 GPU";
 
+        // 记下设备所属线程：之后所有 GPU 调用都必须在它上面。
+        // 换线程时 SDL 不会报错，而是静默写坏堆（退出码 134）。
+        ThreadId = Environment.CurrentManagedThreadId;
+
         // 指定了驱动却没拿到它，说明回退了——必须让调用方知道。
         // 注意：抛出前要回收已创建的设备，否则泄漏一个 GPU 设备 + 一次 SDL_Init 引用。
         if (
@@ -205,6 +250,10 @@ public sealed class SDL3Device : IGraphicsDevice
         dev = existing;
         ownsVideoSubsystem = false;
         Name = SDL.GetGPUDeviceDriver(dev) ?? "SDL3 GPU";
+
+        // 包装外部设备：假定调用方在正确的线程上构造本对象。
+        ThreadId = Environment.CurrentManagedThreadId;
+
         factory = new SDL3ResourceFactory(this);
         Capabilities = new SDL3Capabilities(this);
     }

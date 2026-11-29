@@ -48,6 +48,8 @@ internal static class SDL2EventConverter
         var time = Clock.Elapsed;
         var type = (S2.SDL_EventType)evt.type;
 
+        // <b>设计约定（与 SDL3 侧一致）</b>：能完整转换的事件不带原生副本；
+        // 只有转换不了的类型才落到 <see cref="UnknownEvent"/> 并携带原始事件。
         return type switch
         {
             S2.SDL_EventType.SDL_KEYDOWN => new KeyboardEvent(
@@ -154,6 +156,7 @@ internal static class SDL2EventConverter
             // 关闭请求在 SDL2 里是 SDL_WINDOWEVENT 的子事件，不在顶层类型里。
             // 见 SDL2Window.TryHandleWindowEvent。
 
+            // 转换不了的类型：携带原始事件，交给消费方自己判断。
             _ => new UnknownEvent(window, time, evt),
         };
     }

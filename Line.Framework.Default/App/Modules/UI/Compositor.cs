@@ -4,7 +4,7 @@ using Line.Framework.Graphics;
 using Line.Framework.Types;
 using Line.Framework.UI;
 
-namespace Line.Framework.Default.Graphics
+namespace Line.Framework.Default.App.Modules.UI
 {
     public class Compositor : ICompositor
     {
@@ -24,7 +24,6 @@ namespace Line.Framework.Default.Graphics
         {
             UsingCollector ??= new Collector();
             UsingCollector.Clear();
-            bool clipMode = EnableClip;
             trees(root, ref ws);
             bool? t = ParallelRequestContext?.Value ?? null;
             bool ParallelReqMode = t ?? true;
@@ -51,7 +50,6 @@ namespace Line.Framework.Default.Graphics
                 Vector2 Offset = new();
                 Vector2 Size;
                 float Opacity = 1;
-                List<Vector2[]> clip = new();
 
                 if (i is UIScreen sc)
                 {
@@ -70,23 +68,13 @@ namespace Line.Framework.Default.Graphics
                     Offset -= i.Anchor * Size;
                     Opacity = Math.Max(o * u.Opacity, 0);
                     Opacity = Math.Min(Opacity, 1);
-                    if (clipMode)
-                    {
-                        if (u.ClipList != null)
-                            clip.AddRange(u.ClipList);
-                        clip.Add(
-                            GetClipArea(
-                                i,
-                                new(Offset, Size, Opacity, zIndex, i.Rotation.Value, null)
-                            )
-                        );
-                    }
                 }
                 else
                 {
                     continue;
                 }
-                UILayoutTable.Add(i, new(Offset, Size, Opacity, zIndex, i.Rotation.Value, clip));
+                // 透明度在这里乘进顶点色（合成阶段负责），渲染器只收最终颜色。
+                UILayoutTable.Add(i, new(Offset, Size, Opacity, zIndex, i.Rotation.Value));
                 Func<Task> action = async () =>
                 {
                     var item = i;
@@ -145,104 +133,27 @@ namespace Line.Framework.Default.Graphics
                             break;
                         {
                             var verts = i;
-                            //顶点组处理
+                            //顶点组处理：位置变换 + 透明度乘进顶点色
                             foreach (var c in verts.Vert)
                             {
-                                var a = GetVertices(
-                                    [
-                                        Vertex.New(
-                                            c.Position,
-                                            c.Color,
-                                            c.UV,
-                                            c.Texture,
-                                            c.ResourceSet,
-                                            c.Opacity
-                                        ),
-                                    ],
-                                    verts.Source
-                                )[0];
+                                var a = GetVertices([c], verts.Source)[0];
                                 tasks.Add(
-                                    Vertex.New(
+                                    new Vertex(
                                         a.Position,
-                                        a.Color,
+                                        new RgbaFloat(a.Color.R, a.Color.G, a.Color.B, a.Color.A * table.Opacity),
                                         a.UV,
-                                        c.Texture,
-                                        c.ResourceSet ?? null,
-                                        table.Opacity,
-                                        table.ClipList
+                                        c.ResourceSet
                                     )
                                 );
                             }
                         }
-                        if (tasks.Count != 0)
-                        {
-                            List<Vertex> op = [];
-                            for (int v = 0; v < tasks.Count; v += 3)
-                            {
-                                if (v + 2 >= tasks.Count)
-                                    break;
-                                List<Vertex[]> tmp = [];
 
-                                tmp.Add([tasks[v + 0], tasks[v + 1], tasks[v + 2]]);
-                                var st = tasks[v];
+                        // 裁剪已整体移除：合成阶段不再做多边形裁剪，
+                        // 需要裁剪时应在更上层把几何直接切好（或走 scissor / 模板）。
+                        if (tasks.Count == 0)
+                            break;
 
-                                for (int clip = 0; clip < st.Clips.Count; clip++)
-                                {
-                                    var p = st.Clips[clip];
-                                    Vertex[] quad =
-                                    [
-                                        Vertex.New(p[0], new(1, 1, 1, 1f), new(), null, null, 1),
-                                        Vertex.New(p[1], new(1, 1, 1, 1f), new(), null, null, 1),
-                                        Vertex.New(p[2], new(1, 1, 1, 1f), new(), null, null, 1),
-                                        Vertex.New(p[3], new(1, 1, 1, 1f), new(), null, null, 1),
-                                    ];
-                                    List<Vertex[]> tmp2 = [];
-                                    if (EnableClip)
-                                        for (int ptr = 0; ptr < tmp.Count; ptr++)
-                                        {
-                                            foreach (
-                                                var item in GeometryClipper.ClipTriangleByQuad(
-                                                    tmp[ptr],
-                                                    quad
-                                                )
-                                            )
-                                            {
-                                                List<Vertex> vertices = [];
-                                                foreach (var item2 in item)
-                                                {
-                                                    vertices.Add(
-                                                        Vertex.New(
-                                                            item2.Position,
-                                                            item2.Color,
-                                                            item2.UV,
-                                                            st.Texture,
-                                                            st.ResourceSet,
-                                                            st.Opacity
-                                                        )
-                                                    );
-                                                }
-                                                tmp2.Add([.. vertices]);
-                                            }
-                                        }
-                                    tmp.Clear();
-
-                                    tmp.AddRange(tmp2);
-                                }
-
-                                op.AddRange(
-                                    new Func<IEnumerable<Vertex>>(() =>
-                                    {
-                                        var t = new List<Vertex>();
-                                        foreach (var i in tmp)
-                                        {
-                                            t.AddRange(i);
-                                        }
-                                        return t;
-                                    })()
-                                );
-                            }
-                            return op;
-                        }
+                        return tasks;
                     }
                 }
                 catch (Exception ex)
@@ -266,31 +177,20 @@ namespace Line.Framework.Default.Graphics
             return result;
         }
 
-        public DynamicValue<bool> EnableClip { get; set; } = true;
-
         private protected struct UIWidgetLayout
         {
-            public readonly List<Vector2[]> ClipList { get; }
             public Vector2 Size { get; set; }
             public Vector2 Position { get; set; }
             public float Opacity { get; set; }
             public float Z { get; set; }
             public float Rotation { get; set; }
 
-            public UIWidgetLayout(
-                Vector2 p,
-                Vector2 s,
-                float o,
-                float z,
-                float r,
-                List<Vector2[]> Clip
-            )
+            public UIWidgetLayout(Vector2 p, Vector2 s, float o, float z, float r)
             {
                 Position = p;
                 Size = s;
                 Opacity = o;
                 Z = z;
-                ClipList = Clip;
                 Rotation = r;
             }
         }
@@ -329,40 +229,6 @@ namespace Line.Framework.Default.Graphics
 
             Collect(root);
             FreeTreeGetCaches.Add(visited);
-        }
-
-        private protected static Vector2[] GetClipArea(UIWidget tg, UIWidgetLayout table)
-        {
-            var p = table.Position;
-            var s = table.Size;
-            Vector2 ac = tg.Anchor;
-            Vector2[] vert =
-            [
-                new(-ac.X * s.X, -ac.Y * s.Y),
-                new(-ac.X * s.X, (1 - ac.Y) * s.Y),
-                new((1 - ac.X) * s.X, (1 - ac.Y) * s.Y),
-                new((1 - ac.X) * s.X, -ac.Y * s.Y),
-            ];
-
-            float cos = (float)Math.Cos(tg.Rotation * Math.PI / 180f);
-            float sin = (float)Math.Sin(tg.Rotation * Math.PI / 180f);
-            for (int i = 0; i < vert.Length; i++)
-            {
-                var target = vert[i];
-                //旋转
-                var pos = target;
-                target.X = pos.X * cos - pos.Y * sin;
-                target.Y = pos.Y * cos + pos.X * sin;
-
-                //映射回前面
-                target += ac * s;
-
-                //到绝对
-                target += p;
-
-                vert[i] = target;
-            }
-            return vert;
         }
 
         private protected Vertex[] GetVertices(Vertex[] vertex, UIWidget s)
@@ -518,23 +384,10 @@ namespace Line.Framework.Default.Graphics
                 p1.Color.A + (p2.Color.A - p1.Color.A) * t
             );
 
-            Vector2 uv =
-                p1.UV.scale
-                + p1.UV.offset / new Vector2(p1.Texture?.Width ?? 1, p1.Texture?.Height ?? 1)
-                + (
-                    (
-                        p2.UV.scale
-                        + p2.UV.offset
-                            / new Vector2(p2.Texture?.Width ?? 1, p2.Texture?.Height ?? 1)
-                    )
-                    - (
-                        p1.UV.scale
-                        + p1.UV.offset
-                            / new Vector2(p1.Texture?.Width ?? 1, p1.Texture?.Height ?? 1)
-                    )
-                ) * t;
+            // UV 在渲染器侧已经归一化成 0..1，直接线性插值。
+            Vector2 uv = p1.UV + (p2.UV - p1.UV) * t;
 
-            return Vertex.New(pos, col, new(new(), uv), p1.Texture, p1.ResourceSet, 1);
+            return new Vertex(pos, col, uv, p1.ResourceSet);
         }
 
         // ===================== TRIANGULATE (SAFE FAN) =====================

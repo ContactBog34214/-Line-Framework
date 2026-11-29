@@ -984,6 +984,17 @@ public sealed partial class SDL3ResourceFactory : IResourceFactory
                 $"SDL_CreateGPUGraphicsPipeline failed: {SDL.GetError()}"
             );
 
+        // 管线与交换链的格式必须逐位一致，否则 Vulkan 会静默丢弃全部绘制
+        // （没有 validation 层时既无异常也无日志，表现是「渲染在跑但画面不出现」）。
+        // 这里打印出来便于与 SDL3Swapchain 创建时那条日志对照。
+        Log.Debug(
+            $"[SDL3] pipeline created: color0=abs({outputs.ColorAttachments[0].Format}) "
+                + $"sdl({SDL3Converter.ConvertPixelFormat(outputs.ColorAttachments[0].Format)}), "
+                + $"depth={pipelineInfo.TargetInfo.DepthStencilFormat}, "
+                + $"numColorTargets={pipelineInfo.TargetInfo.NumColorTargets}, "
+                + $"primitive={pipelineInfo.PrimitiveType}"
+        );
+
         return new SDL3Pipeline(Dev, handle, outputs, createInfo.ResourceLayouts);
     }
 

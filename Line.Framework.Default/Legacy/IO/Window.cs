@@ -1,11 +1,15 @@
+using Line.Framework.Default.App.Modules.UI;
 using Line.Framework.Default.Graphics;
 using Line.Framework.Default.Graphics.SDL3;
 using Line.Framework.Default.Graphics.Veldrid;
+using Line.Framework.Default.IO;
+using Line.Framework.Default.Legacy.Graphics;
 using Line.Framework.Graphics;
 using Line.Framework.IO;
+using Line.Framework.Legacy.Graphics;
 using SDL3;
 
-namespace Line.Framework.Default.IO;
+namespace Line.Framework.Default.Legacy.IO;
 
 public class Window : WindowType
 {
@@ -130,7 +134,7 @@ public class Window : WindowType
         // 始终用 Veldrid：
         //   - SDL2 窗口无法提供 SDL_Window*，SDL3 GPU 后端认领不了它；
         //   - 两条窗口路径共用同一套渲染代码，正好验证 IWindow.Source 抽象。
-        bool UsingVeldrid = true;
+        bool UsingVeldrid = false;
         try
         {
             if (UsingVeldrid)

@@ -15,10 +15,22 @@ internal sealed class FontBackend : IDisposable
     {
         _gd = graphicsDevice ?? throw new ArgumentNullException(nameof(graphicsDevice));
 
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
         using var ms = new MemoryStream();
         fontStream.CopyTo(ms);
 
+        long copyMs = clock.ElapsedMilliseconds;
+
         _font = new LunarLabsFonts.Font(ms.ToArray(), null);
+
+        // 拆分「拷贝字节」与「解析 TTF」两段：前者是纯 IO，后者进解析器。
+        // 这个日志配合 RFont.Load 的总耗时，能直接指出慢在哪一层。
+        Log.Debug(
+            $"[FontBackend] constructed: copy {copyMs}ms + parse "
+                + $"{clock.ElapsedMilliseconds - copyMs}ms, "
+                + $"data {ms.Length / 1024}KB"
+        );
     }
 
     public float GetGlyphAdvance(char c, float pixelSize)
@@ -234,6 +246,20 @@ public sealed class RFont : IResource
 
     public bool IsLoaded => font != null;
 
+    /// <summary>
+    /// <b>字体永远不参与自动回收</b>（恒为 <c>false</c>）。
+    /// <para>
+    /// 理由：重载代价是「重新解析整个 TTF + 重建全部已用字形纹理」，
+    /// CJK 字体几十秒级；而留在显存里的只有几 MB。自动回收在这里
+    /// 是纯亏 —— 之前那个「取一次字体跑 111 秒」就是它造成的。
+    /// </para>
+    /// <para>
+    /// <c>protected set</c> 保留是为了让派生/后续实现能按需放开，
+    /// 但默认值不给改的理由：改了就得自己承担重解析的代价。
+    /// </para>
+    /// </summary>
+    public bool CanBeFree { get; protected set; } = false;
+
     public object GetHandle() => font;
 
     private CancellationTokenSource tokenSource = new();
@@ -243,11 +269,21 @@ public sealed class RFont : IResource
         if (IsLoaded)
             return;
 
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
         using var ms = new MemoryStream(_fontData);
 
         tokenSource?.TryReset();
 
         font = new Font(dev, ms, pool, Layout, tokenSource.Token);
+
+        // 正常情况下这是「解析 TTF 索引」的耗时：应该十几到几百毫秒。
+        // 若这里报出几十秒，说明问题在解析器本身（例如 SVG 表遍历失控），
+        // 而不是「资源被反复释放」。
+        Log.Debug(
+            $"[RFont] font parsed: {clock.Elapsed.TotalMilliseconds:0.#}ms, "
+                + $"data {_fontData.Length / 1024}KB"
+        );
     }
 
     public async Task Release()
@@ -302,14 +338,6 @@ public sealed class Font : IDisposable
 
     private readonly ConcurrentDictionary<(char Char, int Size), FontTexture> TextureCache = new();
 
-    private readonly ConcurrentDictionary<(char Char, int Size), byte> PendingCharacters = new();
-
-    private readonly ConcurrentQueue<(char Char, int Size)> CharQueue = new();
-
-    private readonly CancellationTokenSource _buildCancellation = new();
-
-    private readonly Thread BuildThread;
-
     private bool _disposed;
 
     public List<char> NullChar => p.NullChar;
@@ -334,13 +362,15 @@ public sealed class Font : IDisposable
 
         backend = new FontBackend(stream, dev);
 
-        BuildThread = new Thread(() => BuildChar(token))
-        {
-            IsBackground = true,
-            Name = "FontBuildThread",
-        };
-
-        BuildThread.Start();
+        // <b>不再起 BuildThread</b>。原来那套是「请求入队 → 后台线程轮询构建 →
+        // 调用方每 2ms 轮询等结果」，有三个问题：
+        //   1. 后台线程在做 <c>CreateTexture</c> / <c>CreateResourceSet</c> ——
+        //      那是 GPU 调用，SDL3 要求与渲染同线程，属于静默写坏堆的那类错误；
+        //   2. 每个字形至少要等一轮 2ms 轮询，一屏文字就是几十次；
+        //   3. 释放字体时要 Join 线程，加载时又要新建线程，反复抖动。
+        // 现在改为「缺哪个字形就在调用方线程上同步建」——调用方（合成阶段）
+        // 本来就在应用线程上，GPU 调用合法，且没有轮询延迟。
+        _ = token;
     }
 
     private static int GetRasterSize(float size)
@@ -368,21 +398,23 @@ public sealed class Font : IDisposable
         return backend.GetGlyphAdvance(c, pixelSize);
     }
 
+    /// <summary>
+    /// 确保某字形的纹理已就绪。<b>同步</b>构建，必须在应用线程上调用。
+    /// </summary>
     public void CreateCharTexture(char c, float size)
     {
+        if (_disposed)
+            return;
+
+        if (NullChar.Contains(c))
+            return;
+
         int rasterSize = GetRasterSize(size);
 
-        var key = (c, rasterSize);
-
-        if (TextureCache.ContainsKey(key))
+        if (TextureCache.ContainsKey((c, rasterSize)))
             return;
 
-        if (!PendingCharacters.TryAdd(key, 0))
-        {
-            return;
-        }
-
-        CharQueue.Enqueue(key);
+        BuildGlyph(c, rasterSize);
     }
 
     public bool HasGlyph(char c) => backend.HasGlyph(c);
@@ -440,61 +472,15 @@ public sealed class Font : IDisposable
 
         CreateCharTexture(c, size);
 
-        return WaitForFontTexture(c, size, rasterSize);
-    }
-
-    private async Task<FontTexture> WaitForFontTexture(char c, float requestedSize, int rasterSize)
-    {
-        while (!_disposed)
+        // 同步构建完成后再查一次：CreateCharTexture 现在自己就把字形建好了。
+        if (TextureCache.TryGetValue((c, rasterSize), out var built))
         {
-            if (TextureCache.TryGetValue((c, rasterSize), out var cached))
-            {
-                cached.RequestedSize = requestedSize;
-
-                cached.Scale = requestedSize / rasterSize;
-
-                return cached;
-            }
-
-            await Task.Delay(2);
+            built.RequestedSize = size;
+            built.Scale = size / rasterSize;
+            return Task.FromResult(built);
         }
 
-        return null;
-    }
-
-    private void BuildChar(CancellationToken externalToken)
-    {
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            externalToken,
-            _buildCancellation.Token
-        );
-
-        var token = linked.Token;
-
-        while (!token.IsCancellationRequested)
-        {
-            if (!CharQueue.TryDequeue(out var request))
-            {
-                Thread.Sleep(2);
-                continue;
-            }
-
-            PendingCharacters.TryRemove(request, out _);
-
-            if (TextureCache.ContainsKey(request))
-                continue;
-
-            try
-            {
-                BuildGlyph(request.Char, request.Size);
-            }
-            catch (Exception ex)
-            {
-                Log.Error(
-                    $"Failed to build glyph " + $"'{request.Char}' " + $"size={request.Size}: {ex}"
-                );
-            }
-        }
+        return Task.FromResult<FontTexture>(null);
     }
 
     private void BuildGlyph(char c, int rasterSize)
@@ -573,25 +559,12 @@ public sealed class Font : IDisposable
 
         _disposed = true;
 
-        _buildCancellation.Cancel();
-
-        if (BuildThread.IsAlive && !ReferenceEquals(Thread.CurrentThread, BuildThread))
-        {
-            BuildThread.Join();
-        }
-
         foreach (var item in TextureCache)
             item.Value?.Dispose();
 
         TextureCache.Clear();
 
-        PendingCharacters.Clear();
-
-        CharQueue.Clear();
-
         backend.Dispose();
-
-        _buildCancellation.Dispose();
     }
 }
 

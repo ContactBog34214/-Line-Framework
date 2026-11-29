@@ -78,8 +78,56 @@ public sealed class SDL3CommandList : ICommandList
     /// <summary>连续拿到空交换链纹理的帧数，用于一次性告警。</summary>
     private static int emptyAcquireCount;
 
+    /// <summary>
+    /// acquire 超过这个耗时才算「异常」并告警。
+    /// <para>
+    /// 参考值：交换链有多张图像，渲染快于合成器时 acquire 会阻塞到下一张可用，
+    /// 一帧 16~50ms 属正常背压。定 10ms 会把每次正常呈现都报成故障 ——
+    /// 这正是之前刷屏的来源。
+    /// </para>
+    /// </summary>
+    private static readonly long AcquireWarnThresholdMs = 50;
+
+    /// <summary>
+    /// 是否已报过「首次取得交换链纹理」。
+    /// <para>
+    /// 这条日志是「渲染链路真的通了」的唯一直接证据：没有它，
+    /// 「渲染 200fps + 日志全正常 + 屏幕上没有窗口」和「渲染没跑」长得一模一样。
+    /// </para>
+    /// </summary>
+    private static bool firstAcquireReported;
+
+    /// <summary>Draw 因通道未建立而被跳过的次数（只报第一次）。</summary>
+    private static int drawSkippedCount;
+
     /// <summary>提交 / present 失败是否已告警（避免每帧刷屏）。</summary>
     private static bool reportedSubmitFailure;
+
+    /// <summary>
+    /// <c>SDL_AcquireGPUSwapchainTexture</c> 返回 false（真错误）是否已告警。
+    /// <para>
+    /// 与 <see cref="reportedSubmitFailure"/> 分开：两者是不同阶段的失败，
+    /// 混在一起会漏掉其中一种。
+    /// </para>
+    /// </summary>
+    private static bool reportedAcquireFailure;
+
+    /// <summary>
+    /// 清空「本帧已取得的交换链纹理」相关状态。
+    /// <para>
+    /// acquire 失败、纹理为空、提交之后都要走它 —— 三处逻辑一致，
+    /// 复制三份很容易漏掉某个字段（漏了 <c>acquiredSwapTarget</c>
+    /// 会让下一帧错误地复用上一次的纹理句柄）。
+    /// </para>
+    /// </summary>
+    private void ResetSwapTarget()
+    {
+        targetColor = IntPtr.Zero;
+        targetDepth = IntPtr.Zero;
+        acquiredSwapTarget = null;
+        acquiredSwapTexture = IntPtr.Zero;
+        acquiredSwapDepth = IntPtr.Zero;
+    }
 
     /// <summary>
     /// 最近一次 SetGraphicsResourceSet 登记的资源集。
@@ -354,37 +402,65 @@ public sealed class SDL3CommandList : ICommandList
 
         // SDL3 的交换链纹理是在命令缓冲上「取」出来的，
         // 且只能由取它的那个命令缓冲引用。
-        if (
-            !SDL.WaitAndAcquireGPUSwapchainTexture(
-                cmd,
-                sc.Window,
-                out var texture,
-                out var width,
-                out var height
-            )
-        )
-            throw new InvalidOperationException(
-                $"SDL_WaitAndAcquireGPUSwapchainTexture failed: {SDL.GetError()}"
+        //
+        // ⚠️ 用非阻塞的 Acquire 而不是 WaitAndAcquire：
+        // Wait 版本会阻塞到有图可用，而 Wayland 下「有图」要等合成器 configure，
+        // 那个事件只能靠同一线程的 SDL_PumpEvents 拿到 —— 如果渲染跑在主线程，
+        // 阻塞等图 = 泵不了事件 = 永远等不到图，主线程死锁，窗口连映射都不会发生。
+        //
+        // <b>返回值的语义按 SDL 文档分两种，不能混为一谈</b>：
+        //   - <c>false</c>：<b>出错</b>（用 SDL_GetError 取原因）；
+        //   - <c>true</c> + 纹理为 0：<b>暂时没有可用图像</b>，丢本帧即可。
+        // 早期实现把 false 也当成「这帧没图」，于是真正的错误（例如
+        // 设备或窗口被释放）被静默吞掉，表现为「窗口开着但画面永久空白」。
+        var acquireClock = System.Diagnostics.Stopwatch.StartNew();
+        bool acquired = SDL.AcquireGPUSwapchainTexture(
+            cmd,
+            sc.Window,
+            out var texture,
+            out var width,
+            out var height
+        );
+        // <b>阈值必须高于「正常背压」</b>：交换链有多张图像，渲染快于合成器时
+        // acquire 天然会阻塞到下一张可用（一帧 30~50ms 都算正常）。
+        // 原来定 10ms，等于把每一次正常呈现都报成故障。
+        //
+        // 真要看节奏请看 RendererModule 的慢帧告警（它测的是整帧）。
+        // 这里只报「明显异常」的停顿，并用固定 foldKey 让连续刷屏能折叠。
+        if (acquireClock.ElapsedMilliseconds >= AcquireWarnThresholdMs)
+            Log.Warning(
+                $"[SDL3] AcquireGPUSwapchainTexture took {acquireClock.ElapsedMilliseconds}ms "
+                    + $"(ok={acquired})",
+                foldKey: "sdl3.acquire.slow"
             );
 
-        // 窗口最小化、尚未真正呈现等情况下 texture 会是 0 —— 这不是错误。
-        // 此时必须放弃本帧：拿 0 去 BeginGPURenderPass 会在原生层直接段错误。
-        //
-        // 但它同时也是「窗口开着、画面不动、还不报错」最常见的元凶：
-        // 一帧都拿不到纹理 → 本帧所有绘制被静默跳过。所以这里要告警一次。
+        if (!acquired)
+        {
+            // 真错误。和「暂时没图」不同，这里必须说出来 ——
+            // 否则一旦持续失败就是「窗口开着、画面永远不动、日志一片安静」。
+            ResetSwapTarget();
+
+            if (!reportedAcquireFailure)
+            {
+                reportedAcquireFailure = true;
+                Log.Error(
+                    $"[SDL3] AcquireGPUSwapchainTexture failed: {SDL.GetError()}. "
+                        + "Frames will stop being presented."
+                );
+            }
+            return;
+        }
+
+        // 成功但纹理为 0：窗口最小化、尚未真正呈现等情况下正常发生。
+        // 必须放弃本帧 —— 拿 0 去 BeginGPURenderPass 会在原生层直接段错误。
         if (texture == IntPtr.Zero)
         {
-            targetColor = IntPtr.Zero;
-            targetDepth = IntPtr.Zero;
-            acquiredSwapTarget = null;
-            acquiredSwapTexture = IntPtr.Zero;
-            acquiredSwapDepth = IntPtr.Zero;
+            ResetSwapTarget();
 
             if (++emptyAcquireCount == 1)
                 Log.Warning(
-                    "[SDL3] SDL_WaitAndAcquireGPUSwapchainTexture returned a null texture; "
-                        + "frames will be dropped silently. "
-                        + $"driver={SDL.GetCurrentVideoDriver()} "
+                    "[SDL3] AcquireGPUSwapchainTexture returned a null texture; skipping frame."
+                        + $" driver={SDL.GetCurrentVideoDriver()} "
                         + $"windowFlags=0x{(ulong)SDL.GetWindowFlags(sc.Window):X} "
                         + $"logical={LogicalSizeText(sc.Window)} "
                         + $"pixel={PixelSizeText(sc.Window)}"
@@ -393,12 +469,23 @@ public sealed class SDL3CommandList : ICommandList
         }
 
         if (emptyAcquireCount > 0)
-            Log.Info($"[SDL3] swapchain texture acquired after {emptyAcquireCount} empty frame(s).");
+            Log.Debug(
+                $"[SDL3] swapchain texture recovered (was empty for {emptyAcquireCount} frames)."
+            );
         emptyAcquireCount = 0;
 
         acquiredSwapTarget = sc;
         acquiredSwapTexture = texture;
         sc.ApplyAcquiredSize(width, height);
+
+        if (!firstAcquireReported)
+        {
+            firstAcquireReported = true;
+            Log.Debug(
+                $"[SDL3] first swapchain texture acquired: {width}x{height}"
+                    + $" driver={SDL.GetCurrentVideoDriver()}"
+            );
+        }
 
         targetColor = texture;
         // 深度纹理的尺寸必须与本次 acquire 到的颜色纹理完全一致，
@@ -631,7 +718,16 @@ public sealed class SDL3CommandList : ICommandList
     {
         EnsurePass();
         if (renderPass == IntPtr.Zero)
+        {
+            if (drawSkippedCount++ == 0)
+                Log.Warning(
+                    "[SDL3] Draw skipped: render pass was not established."
+                        + $"(targetColor={targetColor.ToString("X")}, "
+                        + $"cmd={cmd.ToString("X")}, recording={recording})"
+                );
             return;
+        }
+
         SDL.DrawGPUPrimitives(renderPass, vertexCount, instanceCount, vertexStart, instanceStart);
     }
 
@@ -677,7 +773,19 @@ public sealed class SDL3CommandList : ICommandList
             // SDL_SubmitGPUCommandBuffer 同时完成「提交 + 呈现」。
             // 返回值必须检查：它失败时画面会原样停住（不再呈现新帧），
             // 而没有异常、没有断言，是最容易误判成「渲染没生效」的一种失败。
-            if (!SDL.SubmitGPUCommandBuffer(cmd) && !reportedSubmitFailure)
+            var submitClock = System.Diagnostics.Stopwatch.StartNew();
+            bool ok = SDL.SubmitGPUCommandBuffer(cmd);
+
+            // 提交里包含呈现，慢下来通常说明交换链图像被耗尽、在等回收。
+            // 阈值同样要高于正常背压，并给固定 foldKey 让连续刷屏能折叠。
+            if (submitClock.ElapsedMilliseconds >= AcquireWarnThresholdMs)
+                Log.Warning(
+                    $"[SDL3] SubmitGPUCommandBuffer took {submitClock.ElapsedMilliseconds}ms "
+                        + $"(ok={ok})",
+                    foldKey: "sdl3.submit.slow"
+                );
+
+            if (!ok && !reportedSubmitFailure)
             {
                 reportedSubmitFailure = true;
                 Log.Error(
@@ -688,12 +796,8 @@ public sealed class SDL3CommandList : ICommandList
             cmd = IntPtr.Zero;
         }
 
-        targetColor = IntPtr.Zero;
-        targetDepth = IntPtr.Zero;
+        ResetSwapTarget();
         activeTarget = null;
-        acquiredSwapTarget = null;
-        acquiredSwapTexture = IntPtr.Zero;
-        acquiredSwapDepth = IntPtr.Zero;
         pendingClear = null;
         pendingSet = null;
     }

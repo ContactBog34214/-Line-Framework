@@ -16,15 +16,24 @@ public static class Desktop
     /// </para>
     /// </summary>
     private static bool UseGraphicsTest = false;
+    private static bool UseAppTest = false;
 
     public static async Task Main(string[] args)
     {
         if (args.Contains("--GraphicsTest"))
             UseGraphicsTest = true;
+        else if (args.Contains("--AppTest"))
+            UseAppTest = true;
         if (UseGraphicsTest)
         {
             // 注意：不开 Entry，所以 Entry.DoOnMainThread / AddFunc 在测试期间不可用。
             await GT.Main();
+            return;
+        }
+        else if (UseAppTest)
+        {
+            AppTest t = new();
+            await Entry.Run(async (_, arg) => await t.Main(args: arg), args);
             return;
         }
 

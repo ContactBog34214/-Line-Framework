@@ -10,6 +10,13 @@ public class RResourceSet : IResource
     {
         get { return resourceSet != null; }
     }
+
+    /// <summary>
+    /// 是否允许被自动释放。纹理可以 —— 重载只是重新解码一张图（毫秒级到几十毫秒），
+    /// 与字体那种「重解析整个 TTF」完全不同量级。
+    /// </summary>
+    public bool CanBeFree { get; protected set; } = true;
+
     IResourceSet resourceSet;
     TResourceSet parent;
     ITexture t;
