@@ -220,76 +220,47 @@ namespace Line.Framework.Default.App
         }
 
         /// <summary>
-        /// 精确等待到某个时刻。
+        /// 精确等待到某个时刻。语义与实现见 <see cref="ThreadWaiter.Until"/>。
         /// <para>
-        /// <b>为什么不能只用 <c>Thread.Sleep</c> / <c>Task.Delay</c></b>：
-        /// Linux 上它们受系统定时器粒度限制（常见 1ms 或 4ms），
-        /// 请求 1.04ms 会被舍入到 1ms 或 2ms，于是节拍在两者之间反复跳动。
-        /// 对渲染无所谓，但对「每轮耗时」这类要拿来画柱状图的量，
-        /// 会直接表现成锯齿。
-        /// </para>
-        /// <para>
-        /// 做法是<b>粗睡 + 自旋</b>：先睡到距离目标 <see cref="SpinThreshold"/> 以内，
-        /// 剩下的用 <see cref="Thread.SpinWait"/> 补齐。自旋期间占满一个核 ——
-        /// 这是精确节拍的必然代价，故阈值默认 2ms，超出的部分仍走睡眠。
+        /// 自旋阈值来自 <see cref="WaitMode"/>（或 <see cref="CustomSpinThreshold"/>
+        /// 覆盖）—— 档位选择本质是「精度换 CPU」。
         /// </para>
         /// </summary>
-        /// <param name="clock">计时基准（通常是循环开头 <c>StartNew</c> 的那个）。</param>
-        /// <param name="target">目标时刻（相对于 <paramref name="clock"/>）。</param>
-        /// <param name="token">取消令牌；自旋中也会检查。</param>
-        /// <returns><c>true</c> 表示已到达目标；<c>false</c> 表示被取消。</returns>
         protected bool HibernateUntil(
             System.Diagnostics.Stopwatch clock,
             TimeSpan target,
             CancellationToken token
-        )
-        {
-            while (true)
-            {
-                if (token.IsCancellationRequested)
-                    return false;
-
-                var remaining = target - clock.Elapsed;
-                if (remaining <= TimeSpan.Zero)
-                    return true;
-
-                // 差得还多：先让出 CPU 睡一段，留出阈值余量。
-                if (remaining > SpinThreshold)
-                {
-                    var sleep = remaining - SpinThreshold;
-                    try
-                    {
-                        Thread.Sleep(sleep);
-                    }
-                    catch (ThreadInterruptedException)
-                    {
-                        return false;
-                    }
-                    continue;
-                }
-
-                // 进入自旋区：SpinWait 会在适当时机自己 yield，
-                // 既比裸 while 省电，又比 Sleep 精确。
-                SpinWait sw = default;
-                while (clock.Elapsed < target)
-                {
-                    if (token.IsCancellationRequested)
-                        return false;
-
-                    sw.SpinOnce();
-                }
-                return true;
-            }
-        }
+        ) => ThreadWaiter.Until(clock, target, EffectiveSpinThreshold, token);
 
         /// <summary>
-        /// 进入自旋的距离阈值。越小越精确、越费 CPU。
+        /// 等待策略。决定「离目标还有多久就开始自旋」。
         /// <para>
-        /// 2ms 是折中：Linux 的定时器粒度通常在 1~4ms，留 2ms 余量能盖住抖动；
-        /// 更小的值会让睡眠阶段几乎失效，变成全程自旋。
+        /// 默认 <see cref="ThreadWaitMode.Standard"/>。通常由
+        /// <see cref="Application.ThreadWaitMode"/> 统一设置 ——
+        /// 应用会把档位传播给所有线程，单独改某个线程只在特定场景下有意义
+        ///（例如渲染线程要比调度线程更精确）。
         /// </para>
         /// </summary>
-        protected TimeSpan SpinThreshold { get; set; } = TimeSpan.FromMilliseconds(2);
+        public ThreadWaitMode WaitMode { get; set; } = ThreadWaitMode.Standard;
+
+        /// <summary>
+        /// 自定义自旋阈值。<b>非 null 时覆盖 <see cref="WaitMode"/> 推出的值。</b>
+        /// <para>
+        /// 只有需要「档位之外的精确值」时才用；正常情况请设
+        /// <see cref="WaitMode"/>，它的三个档位是经过权衡的。
+        /// </para>
+        /// </summary>
+        public TimeSpan? CustomSpinThreshold { get; set; }
+
+        /// <summary>
+        /// 实际生效的自旋阈值。
+        /// <para>
+        /// 优先 <see cref="CustomSpinThreshold"/>，否则由 <see cref="WaitMode"/> 决定
+        ///（数值集中在 <see cref="ThreadWaiter.SpinThresholdOf"/>）。
+        /// </para>
+        /// </summary>
+        protected TimeSpan EffectiveSpinThreshold =>
+            CustomSpinThreshold ?? ThreadWaiter.SpinThresholdOf(WaitMode);
 
         internal void Done(TimeSpan span)
         {

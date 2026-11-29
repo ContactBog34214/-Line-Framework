@@ -44,26 +44,89 @@ namespace Line.Framework.Default.App.Modules.IO
         /// <summary>
         /// 是否用独占线程泵事件。
         /// <para>
-        /// <b>null（默认）= 按平台自动选</b>：
+        /// <b>null（默认）= 按平台 + 驱动自动选</b>：
         /// </para>
         /// <list type="bullet">
-        /// <item><b>Linux</b>：<c>true</c>。SDL 的事件队列是进程级的、与 GPU
-        ///       调用无关，单独开线程泵掉不会与渲染抢占，输入延迟不再等于帧时长。</item>
+        /// <item><b>Linux + X11</b>：<c>true</c>。X11 协议允许任意线程收发，
+        ///       单独开线程泵事件不会与渲染抢占，输入延迟不再等于帧时长。</item>
+        /// <item><b>Linux + Wayland</b>：<c>false</c>。见下方说明，
+        ///       这里跨线程泵会直接卡死。</item>
         /// <item><b>其他平台</b>：<c>false</c>。SDL 没有承诺
-        ///       <c>SDL_PumpEvents</c> 可跨线程，Windows 上明确要求主线程。
-        ///       宁可让输入等一帧，也不能冒「偶发事件丢失 / 崩溃」的险。</item>
+        ///       <c>SDL_PumpEvents</c> 可跨线程，Windows 上明确要求主线程。</item>
         /// </list>
         /// <para>
-        /// 显式赋值可覆盖自动选择 —— 例如在某些合成器下发现在线程里泵反而不稳，
-        /// 可以直接置 <c>false</c> 退回节拍型（跑在 Application 的循环线程上）。
+        /// <b>Wayland 为什么必须单线程泵</b>：<c>wl_display</c> 的事件队列
+        /// 与线程绑定。窗口在应用线程创建，那么 <c>configure</c> 事件必须由
+        /// 应用线程 dispatch 才能推进窗口状态；而
+        /// <c>SDL_ClaimWindowForGPUDevice</c>（在渲染线程调用）要等窗口
+        /// 至少收到一次 configure。两个线程各持 SDL 内部锁互相等待 ——
+        /// 表现为 claim 永久阻塞、启动卡死。
+        /// </para>
+        /// <para>
+        /// 显式赋值可覆盖自动选择。
         /// </para>
         /// </summary>
         public bool? MultiThreadPumpEvents { get; set; }
 
         /// <summary>
-        /// 实际生效的取值：显式设置优先，否则按平台决定。
+        /// 实际生效的取值：显式设置优先，否则按平台 / 驱动决定。
+        /// <para>
+        /// 注意「驱动」要等窗口建好才知道，所以本属性<b>只在 Init 里、
+        /// 窗口创建之后</b>有意义（<see cref="Init"/> 正是这么用的）。
+        /// </para>
         /// </summary>
-        public bool UseDedicatedEventThread => MultiThreadPumpEvents ?? OperatingSystem.IsLinux();
+        public bool UseDedicatedEventThread =>
+            MultiThreadPumpEvents ?? DefaultUseDedicatedEventThread();
+
+        /// <summary>
+        /// 自动判断。Wayland 下返回 <c>false</c>，其余 Linux 会话（X11）返回 <c>true</c>。
+        /// </summary>
+        private bool DefaultUseDedicatedEventThread()
+        {
+            if (!OperatingSystem.IsLinux())
+                return false;
+
+            // 以 SDL 实际选中的驱动为准，而不是只看环境变量：
+            // 会话里同时有 WAYLAND_DISPLAY 和 DISPLAY 时，最终可能仍跑在 x11 上。
+            var driver = SDL3.SDL.GetCurrentVideoDriver();
+            return !string.Equals(driver, "wayland", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// 事件泵的轮询间隔（**独占模式**下有效，见 <see cref="MultiThreadPumpEvents"/>）。
+        /// <para>
+        /// SDL 没有可等待的事件句柄，只能轮询。默认 1ms 是「尽量及时」的值：
+        /// 调大直接增加输入延迟；调小<b>不会更快</b> —— 内核定时器粒度就在
+        /// 1ms 量级，再小会让 <see cref="AppThread.HibernateUntil"/> 转为自旋，
+        /// 白烧一个核。
+        /// </para>
+        /// <para>
+        /// <b>节拍模式下无效</b>：那时事件泵由 <see cref="Application.OnProcess"/>
+        /// 派发，节奏受 <see cref="Application.DefaultInterval"/> 限制。
+        /// </para>
+        /// </summary>
+        public virtual TimeSpan EventPumpInterval
+        {
+            get => eventPumpInterval;
+            set
+            {
+                // 下限 1ms：更小的值没有意义（见上方说明），而且会让自旋占比失控。
+                if (value < TimeSpan.FromMilliseconds(1))
+                    value = TimeSpan.FromMilliseconds(1);
+
+                if (value == eventPumpInterval)
+                    return;
+
+                eventPumpInterval = value;
+
+                // 运行期改动立即生效：直接改线程的节拍即可，
+                // Application 会按新 Interval 重新分桶。
+                if (EventThread != null)
+                    EventThread.Interval = value;
+            }
+        }
+
+        private TimeSpan eventPumpInterval = TimeSpan.FromMilliseconds(1);
 
         /// <summary>泵事件并分发的线程；无窗口时为 null。</summary>
         public WindowEventThread EventThread { get; protected set; }
@@ -105,7 +168,7 @@ namespace Line.Framework.Default.App.Modules.IO
             EventThread = new WindowEventThread(this)
             {
                 Priority = 200,
-                Interval = TimeSpan.FromMilliseconds(1),
+                Interval = EventPumpInterval,
                 ForceDedicated = dedicated,
             };
             TargetApplication.RegisterThreads([EventThread]);
@@ -113,7 +176,9 @@ namespace Line.Framework.Default.App.Modules.IO
             Log.Debug(
                 $"[{GetType().Name}] event pump: "
                     + $"mode={(dedicated ? "dedicated-thread" : "app-loop-tick")}, "
-                    + $"source={(MultiThreadPumpEvents is null ? "auto" : "explicit")}"
+                    + $"interval={EventPumpInterval.TotalMilliseconds:0.##}ms, "
+                    + $"source={(MultiThreadPumpEvents is null ? "auto" : "explicit")}, "
+                    + $"driver={SDL3.SDL.GetCurrentVideoDriver()}"
             );
         }
 
@@ -225,6 +290,8 @@ namespace Line.Framework.Default.App.Modules.IO
         public WindowEventThread(WindowModule module)
         {
             this.module = module ?? throw new ArgumentNullException(nameof(module));
+            // 实际间隔由 WindowModule.EventPumpInterval 决定，那里会显式赋值；
+            // 这里只是给一个合法的初值（required 成员 / 分桶用）。
             Interval = TimeSpan.FromMilliseconds(1);
         }
 
@@ -242,6 +309,11 @@ namespace Line.Framework.Default.App.Modules.IO
 
         private async Task RunDedicatedLoop(CancellationToken token)
         {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+
+            // 目标时刻累加（不是「现在 + Interval」），避免每轮误差累积。
+            var target = Interval;
+
             while (!token.IsCancellationRequested)
             {
                 // 邮箱优先：窗口操作（raise / 图标 / 属性）必须在这条线程上。
@@ -262,15 +334,14 @@ namespace Line.Framework.Default.App.Modules.IO
                     Log.Error($"[{Name}] event pump threw: {ex}");
                 }
 
-                // 1ms 轮询：SDL 没有可等待的事件句柄，只能轮询。
-                try
-                {
-                    await Task.Delay(Interval, token);
-                }
-                catch (OperationCanceledException)
-                {
+                // 精确节拍（粗睡 + 自旋）。不用 Task.Delay：它的系统粒度会让
+                // 实际间隔在 1ms / 2ms 之间跳，输入延迟跟着忽大忽小。
+                if (!HibernateUntil(clock, target, token))
                     break;
-                }
+
+                target += Interval;
+                if (target < clock.Elapsed)
+                    target = clock.Elapsed + Interval;
             }
         }
 

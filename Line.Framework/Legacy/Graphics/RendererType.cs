@@ -1,6 +1,7 @@
+using Line.Framework.Graphics;
 using Line.Framework.IO;
 
-namespace Line.Framework.Graphics;
+namespace Line.Framework.Legacy.Graphics;
 
 /// <summary>
 /// 渲染器基类：把合成器输出的顶点流画到窗口上。

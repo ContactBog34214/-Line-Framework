@@ -72,9 +72,19 @@ public static class SimpleGameMain
         // autoRun: true —— 由 Application 自己的专用循环线程驱动全部节拍。
         app = new(autoRun: true) { Name = "SimpleGame", AppModules = [] };
 
+        // 线程等待档位：决定「离目标还有多久就停止睡眠、开始自旋」。
+        //   Immediate  = 7ms 内自旋（最准，最费 CPU）
+        //   Standard   = 2ms 内自旋（默认）
+        //   PowerSaving= 从不自旋（最省电，精度受内核定时器粒度限制）
+        // 这个示例是动画驱动 + 高帧率，用 Immediate 能看出差别。
+        app.ThreadWaitMode = args.Contains("--powerSaving")
+            ? ThreadWaitMode.PowerSaving
+            : ThreadWaitMode.Immediate;
+
         // ---- 1. 窗口 ----
-        // MultiThreadPumpEvents 留 null = 按平台自动选（Linux 独占线程，
-        // 其余平台走 Application 循环线程）。用 --singleThreadPump 可强制退回。
+        // MultiThreadPumpEvents 留 null = 自动选：X11 用独占线程，
+        // Wayland / 其他平台走 Application 循环线程。
+        // 用 --multiThreadPump 强制开、--singleThreadPump 强制关。
         windowModule = new SDL3WindowModule(
             new WindowCreateInfo
             {
@@ -85,7 +95,14 @@ public static class SimpleGameMain
             }
         )
         {
-            MultiThreadPumpEvents = args.Contains("--singleThreadPump") ? false : null,
+            MultiThreadPumpEvents = args.Contains("--multiThreadPump")
+                ? true
+                : args.Contains("--singleThreadPump")
+                    ? false
+                    : null,
+            // 事件泵轮询间隔（仅独占模式下有效）。1ms 是默认值；
+            // 调大会直接增加输入延迟，调小不会更快（内核定时器粒度所限）。
+            EventPumpInterval = TimeSpan.FromMilliseconds(1),
         };
 
         // ---- 2. 图形设备 + 主交换链 ----
@@ -95,9 +112,9 @@ public static class SimpleGameMain
         ui = new UIModule();
 
         // ---- 4. 合成 + 绘制 ----
-        // 960 是旧代码里的帧率上限：UI 是动画驱动的，帧率越高越顺，
+        // UI 是动画驱动的，帧率越高越顺，
         // 但不限速会让 GPU 空转（这个示例没有 vsync 依赖）。
-        rendererModule = new UIRendererModule { FramePerSecond = 960 };
+        rendererModule = new UIRendererModule { FramePerSecond = 1000 };
 
         // ---- 5. 资产 ----
         resourceModule = new ResourceModule();
@@ -148,7 +165,7 @@ public static class SimpleGameMain
                 () =>
                 {
                     // 图片要先转成 LTX v1 流，字体直接给原始流。
-                    Stream stream = asset.EndsWith(".png")
+                    Stream? stream = asset.EndsWith(".png")
                         ? ConvertImageStream(assembly.GetManifestResourceStream(asset))
                         : assembly.GetManifestResourceStream(asset);
 

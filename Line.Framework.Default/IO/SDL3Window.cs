@@ -126,6 +126,31 @@ public sealed class SDL3Window : ISdl3Window
     }
 
     /// <summary>
+    /// <b>关闭 SDL 的「合成输入」。</b>
+    /// <para>
+    /// SDL 默认会把一类输入伪造成另一类：触摸生成鼠标、鼠标生成触摸、
+    /// 笔生成鼠标 / 触摸。这会让应用分不清「用户真的按了鼠标」还是
+    /// 「用户摸了屏幕」—— 典型后果是触屏笔记本上滑动一次屏幕，
+    /// 同时收到 TouchEvent 和 MouseMotionEvent，处理两边就动了两遍。
+    /// </para>
+    /// <para>
+    /// 本框架的选择：<b>只转发真实事件，不做任何转换</b>。
+    /// 需要「触摸当鼠标用」的场景由上层按需实现 —— 那时它明确知道自己
+    /// 要这么做，而不是被 SDL 悄悄替你决定。
+    /// </para>
+    /// <para>
+    /// 四个 hint 的默认值都是 <c>"1"</c>（会合成），所以必须显式设 <c>"0"</c>。
+    /// </para>
+    /// </summary>
+    private static void ApplySyntheticInputHints()
+    {
+        SDL.SetHint(SDL.Hints.TouchMouseEvents, "0"); // 触摸 → 鼠标
+        SDL.SetHint(SDL.Hints.MouseTouchEvents, "0"); // 鼠标 → 触摸
+        SDL.SetHint(SDL.Hints.PenMouseEvents, "0"); // 笔 → 鼠标
+        SDL.SetHint(SDL.Hints.PenTouchEvents, "0"); // 笔 → 触摸
+    }
+
+    /// <summary>
     /// 选择视频驱动。
     /// <para>
     /// <b>必须在 <c>SDL_Init</c> 之前调用</b> —— hint 在子系统初始化时被读取，
@@ -170,6 +195,11 @@ public sealed class SDL3Window : ISdl3Window
 
         // 驱动 hint 必须在 SDL_Init 之前。
         ApplyVideoDriverHint();
+
+        // 关掉 SDL 的合成输入（触摸↔鼠标、笔↔鼠标/触摸）。
+        // 这条不依赖初始化时机（文档说 can be set anytime），
+        // 但放在这里是为了和驱动 hint 一起，方便对照。
+        ApplySyntheticInputHints();
 
         // 竖屏 / 横屏提示，与旧 Window 保持一致（移动端有意义）。
         // 注意 SDL3Window 不再自己 SDL_Init 之后的 hint 顺序依赖 ——
@@ -738,7 +768,17 @@ public sealed class SDL3Window : ISdl3Window
 
             if (!SDL.SetWindowIcon(window, iconSurface))
             {
-                Log.Error($"Failed to set window icon: {SDL.GetError()}");
+                // <b>不算错误</b>：Wayland 下设置窗口图标没有通用方式，
+                // SDL 走的是 <c>xdg-toplevel-icon-v1</c> 协议，而多数合成器
+                // （niri / sway / GNOME 等）还没实现它 —— 报错是
+                // "required xdg_toplevel_icon_v1 protocol not supported"。
+                //
+                // 这是环境限制而不是配置问题：窗口照常工作，只是任务栏
+                // 里用不到这个图标。Wayland 下的正确做法是在 .desktop
+                // 文件里写 Icon=，由合成器 / 任务栏自己去读。
+                Log.Warning(
+                    $"Could not set window icon (unsupported on this platform?): {SDL.GetError()}"
+                );
                 ReleaseIconSurface();
             }
         }

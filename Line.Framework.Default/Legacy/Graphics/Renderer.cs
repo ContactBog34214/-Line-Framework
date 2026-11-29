@@ -4,10 +4,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Line.Framework.Graphics;
 using Line.Framework.IO;
-using Line.Framework.Resource.Graphic;
+using Line.Framework.Legacy.Graphics;
 using Line.Framework.Types;
 
-namespace Line.Framework.Default.Graphics;
+namespace Line.Framework.Default.Legacy.Graphics;
 
 public class Renderer : RendererType
 {

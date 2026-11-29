@@ -2,11 +2,14 @@ using Line.Framework.Default.App.Modules.UI;
 using Line.Framework.Default.Graphics;
 using Line.Framework.Default.Graphics.SDL3;
 using Line.Framework.Default.Graphics.Veldrid;
+using Line.Framework.Default.IO;
+using Line.Framework.Default.Legacy.Graphics;
 using Line.Framework.Graphics;
 using Line.Framework.IO;
+using Line.Framework.Legacy.Graphics;
 using SDL3;
 
-namespace Line.Framework.Default.IO;
+namespace Line.Framework.Default.Legacy.IO;
 
 public class Window : WindowType
 {

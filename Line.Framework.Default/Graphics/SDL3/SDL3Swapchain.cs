@@ -91,20 +91,32 @@ public sealed class SDL3Swapchain : ISwapchain
 
         // 显示到窗口前必须先认领
         //
-        // <b>这条调用现在是跨线程的</b>：窗口在 SDL 线程创建，设备在渲染线程
-        // 创建，claim 发生在渲染线程上。SDL3 文档没有明确承诺窗口 API 可跨线程，
-        // 实测能工作但不能假定永远如此 —— 因此这里记下线程 ID，
-        // 出问题（花屏 / 崩溃 / claim 失败）时能第一时间看出是不是这个问题。
+        // <b>Wayland 下这条调用会等窗口完成 configure</b>：SDL 需要知道
+        // surface 的真实像素尺寸才能协商交换链格式。configure 事件只能由
+        // <c>SDL_PumpEvents</c> 取到，所以这里先自己泵几次 —— 否则如果
+        // 事件泵恰好落在别的线程、或还没轮到它，claim 会永久等下去
+        //（实测表现为启动卡死 30 秒后超时）。
+        //
+        // 泵完仍拿不到尺寸时不硬等：直接交给 claim，让 SDL 自己报错，
+        // 比在这里无限阻塞好查。
+        var driver = SDL.GetCurrentVideoDriver() ?? string.Empty;
+        if (string.Equals(driver, "wayland", StringComparison.OrdinalIgnoreCase))
+            PumpUntilWindowSized(window, TimeSpan.FromSeconds(2));
+
         Log.Debug(
             $"[SDL3] ClaimWindowForGPUDevice on thread {Environment.CurrentManagedThreadId}"
-                + $" (device created on thread {device.ThreadId})"
+                + $" (device created on thread {device.ThreadId}, driver={driver})"
         );
 
+        var claimClock = System.Diagnostics.Stopwatch.StartNew();
         if (!SDL.ClaimWindowForGPUDevice(device.dev, window))
             throw new InvalidOperationException(
                 $"SDL_ClaimWindowForGPUDevice failed: {SDL.GetError()} "
                     + $"(window flags = 0x{(ulong)SDL.GetWindowFlags(window):X})"
             );
+
+        if (claimClock.ElapsedMilliseconds > 100)
+            Log.Debug($"[SDL3] claim took {claimClock.ElapsedMilliseconds}ms");
 
         // present mode 按偏好挑（此前固定 Immediate → Mailbox → VSync，
         // 忽略了 SwapchainCreateInfo.SyncToVerticalBlank —— 那是个死字段）。
@@ -165,6 +177,40 @@ public sealed class SDL3Swapchain : ISwapchain
             vsync = value;
             presentModeDirty = true;
         }
+    }
+
+    /// <summary>
+    /// 反复泵事件直到窗口报告出有效像素尺寸，或超时。
+    /// <para>
+    /// <b>只用于 Wayland</b>：X11 创建窗口后尺寸立刻可用，不需要这一套。
+    /// Wayland 的 surface 在收到 <c>configure</c> 之前没有尺寸 ——
+    /// 而 configure 只能通过泵事件拿到。
+    /// </para>
+    /// <para>
+    /// 泵事件在这里是安全的：SDL 的事件队列是进程级且内部有锁，
+    /// 与事件泵线程并发调用只会串行化，不会破坏状态。
+    /// </para>
+    /// </summary>
+    private static void PumpUntilWindowSized(IntPtr window, TimeSpan timeout)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        while (clock.Elapsed < timeout)
+        {
+            SDL.PumpEvents();
+
+            // 尺寸拿到就可以停了。
+            if (SDL.GetWindowSizeInPixels(window, out int w, out int h) && w > 0 && h > 0)
+                return;
+
+            Thread.Sleep(1);
+        }
+
+        Log.Warning(
+            "[SDL3] window has no pixel size after pumping events for "
+                + $"{timeout.TotalMilliseconds:0}ms; claiming anyway "
+                + "(SDL will report the real error if it cannot)."
+        );
     }
 
     /// <summary>

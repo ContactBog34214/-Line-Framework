@@ -304,6 +304,9 @@ namespace Line.Framework.Default.App
             appThreadId = Environment.CurrentManagedThreadId;
             loopStarted.Set();
 
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            TimeSpan target = TimeSpan.Zero;
+
             while (true)
             {
                 loopTicks++;
@@ -334,14 +337,21 @@ namespace Line.Framework.Default.App
                 if (cancellationToken.IsCancellationRequested)
                     break;
 
-                try
-                {
-                    Thread.Sleep(st);
-                }
-                catch (ThreadInterruptedException)
-                {
+                // 按全局档位等待：即时/标准会在临近目标时自旋，
+                // 避免 Thread.Sleep 的定时器粒度把节拍拖成 1/2ms 交替。
+                target += st;
+                if (target < clock.Elapsed)
+                    target = clock.Elapsed + st;
+
+                if (
+                    !ThreadWaiter.Until(
+                        clock,
+                        target,
+                        ThreadWaiter.SpinThresholdOf(threadWaitMode),
+                        cancellationToken.Token
+                    )
+                )
                     break;
-                }
             }
         }
 
@@ -680,6 +690,10 @@ namespace Line.Framework.Default.App
 
                 t._IntervalInBag = nowInterval;
 
+                // 新线程继承应用的全局档位。放在这里而不是让线程读全局，
+                // 是为了允许之后单独覆盖某个线程。
+                t.WaitMode = threadWaitMode;
+
                 // 独占型：起一条独立线程，Do 自己跑满整个生命周期。
                 //
                 // 必须用 LongRunning：它是一条长期占用的线程，
@@ -743,6 +757,46 @@ namespace Line.Framework.Default.App
         }
 
         public bool MultiThread { get; set; } = true;
+
+        /// <summary>
+        /// 全局等待策略。<b>新注册的线程会继承它</b>，改值也会传播到已有线程。
+        /// <para>
+        /// 语义见 <see cref="ThreadWaitMode"/>：
+        /// 即时（7ms 起自旋）、标准（2ms 起自旋，默认）、节能（从不自旋）。
+        /// </para>
+        /// <para>
+        /// 目的很直接：同一套调度代码在「交互应用」和「后台服务」里的
+        /// 最优选择是相反的 —— 前者要精度，后者要省电。用一个开关表达，
+        /// 而不是让每个模块各自调阈值。
+        /// </para>
+        /// </summary>
+        public ThreadWaitMode ThreadWaitMode
+        {
+            get => threadWaitMode;
+            set
+            {
+                if (threadWaitMode == value)
+                    return;
+
+                threadWaitMode = value;
+
+                // 传播到已注册的线程。逐个改而不是让它们读全局，
+                // 是为了保留「单个线程覆盖」的能力（见 AppThread.CustomSpinThreshold）。
+                lock (threadBagLock)
+                {
+                    foreach (var bag in _Threads.Values)
+                    {
+                        lock (bag.l)
+                        {
+                            foreach (var t in bag.threads)
+                                t.WaitMode = value;
+                        }
+                    }
+                }
+            }
+        }
+
+        private ThreadWaitMode threadWaitMode = ThreadWaitMode.Standard;
 
         public TimeSpan DefaultInterval { get; set; } = TimeSpan.FromMilliseconds(10);
 

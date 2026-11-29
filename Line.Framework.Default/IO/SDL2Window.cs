@@ -105,6 +105,19 @@ public sealed class SDL2Window : ISdl2Window
                 Environment.SetEnvironmentVariable("SDL_VIDEODRIVER", "wayland,x11");
         }
 
+        // <b>关掉 SDL 的「合成输入」</b>：默认触摸会生成鼠标事件、
+        // 鼠标会生成触摸事件（移动平台），笔会生成鼠标/触摸事件。
+        // 那会让应用分不清真实输入来源 —— 触屏笔记本上滑一次屏，
+        // 双子事件都收到，上层就处理了两遍。
+        //
+        // 同样用环境变量（SDL2-CS 无文档，见上）。SDL2 从 2.0.10 起支持
+        // 前两个 hint、2.0.26 起支持笔的两个；多设不存在的变量是无害的，
+        // SDL 只是忽略它。
+        Environment.SetEnvironmentVariable("SDL_TOUCH_MOUSE_EVENTS", "0");
+        Environment.SetEnvironmentVariable("SDL_MOUSE_TOUCH_EVENTS", "0");
+        Environment.SetEnvironmentVariable("SDL_PEN_MOUSE_EVENTS", "0");
+        Environment.SetEnvironmentVariable("SDL_PEN_TOUCH_EVENTS", "0");
+
         // SDL_Init 是引用计数的：只确保视频子系统可用，不负责 Quit
         //（销毁窗口不等于关子系统）。
         if (S2.SDL_InitSubSystem(S2.SDL_INIT_VIDEO) != 0)

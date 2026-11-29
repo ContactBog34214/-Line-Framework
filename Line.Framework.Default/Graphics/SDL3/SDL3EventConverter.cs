@@ -28,6 +28,12 @@ internal static class SDL3EventConverter
         var time = TimeSpan.FromMilliseconds(evt.Common.Timestamp);
         var type = (SDL.EventType)evt.Type;
 
+        // <b>设计约定</b>：能完整转换的事件不带原生副本 —— 抽象层已经无损
+        // 表达了它的全部信息。只有<b>转换不了</b>的类型才落到
+        // <see cref="UnknownEvent"/> 并携带原始 <c>SDL.Event</c>。
+        //
+        // 所以这里不传 native：如果某个字段抽象层没收录，那是「该补抽象层」，
+        // 而不是「留个后门让调用方去读 SDL 结构」。
         return type switch
         {
             SDL.EventType.KeyDown => new KeyboardEvent(
@@ -129,13 +135,87 @@ internal static class SDL3EventConverter
                 isPrimary: true
             ),
 
-            // SDL3 没有独立的「笔」事件类型（用的是 PProximity / PTouch / PMotion），
-            // 成员尚未核对，先落到 UnknownEvent。
+            // <b>必须映射</b>：触摸被取消（窗口失焦、系统手势接管等）时
+            // SDL 只发这一个事件，之后不会再有 FingerUp。漏掉它的话，
+            // 上层永远等不到「这根手指结束了」—— 触摸点会一直留在界面上。
+            SDL.EventType.FingerCanceled => new TouchEvent(
+                window,
+                time,
+                (long)evt.TFinger.FingerID,
+                TouchPhase.Canceled,
+                new Vector2(evt.TFinger.X, evt.TFinger.Y),
+                new Vector2(evt.TFinger.DX, evt.TFinger.DY),
+                evt.TFinger.Pressure,
+                isPrimary: true
+            ),
+
+            // ---- 笔 ----
+            //
+            // 同样<b>不做任何转换</b>：笔就是笔，不会被伪造成鼠标或触摸
+            //（那由 SDL 的 PenMouseEvents / PenTouchEvents 控制，
+            // SDL3Window 已经在初始化时把它们关掉了）。
+            //
+            // 压力与倾角来自独立的 PenAxis 事件流；<c>PenEvent</c> 需要单值，
+            // 这里给中性值 —— 真要精确值时应给抽象层补状态合并，
+            // 而不是让调用方读原始结构。
+            SDL.EventType.PenDown => ToPenEvent(window, time, evt, PenPhase.Down),
+
+            SDL.EventType.PenUp => ToPenEvent(window, time, evt, PenPhase.Up),
+
+            // 悬停与描绘都走 PenMotion，靠 PenState 里的 Down 位区分 ——
+            // 这是 SDL 的约定（文档明确说要看 PenInputFlags.Down）。
+            SDL.EventType.PenMotion => ToPenEvent(
+                window,
+                time,
+                evt,
+                (evt.PMotion.PenState & SDL.PenInputFlags.Down) != 0
+                    ? PenPhase.Move
+                    : PenPhase.Hover
+            ),
 
             SDL.EventType.WindowCloseRequested => new WindowCloseEvent(window, time),
 
+            // 转换不了的类型：携带原始事件，交给消费方自己判断。
             _ => new UnknownEvent(window, time, evt),
         };
+    }
+
+    /// <summary>
+    /// 构造笔事件。
+    /// <para>
+    /// <b>倾斜与压力暂时给中性值</b>：SDL3 把它们放在 <c>PenAxis</c> 事件里，
+    /// 而那是一个独立的「轴变化」事件流，需要维护每支笔的状态才能合并进
+    /// 单个 <see cref="PenEvent"/>。当前没有画笔功能在用这些字段，
+    /// 先保证「笔事件能正确送达」这条主链是通的。
+    /// </para>
+    /// <para>
+    /// 坐标沿用 SDL 的归一化值（0~1），与 <see cref="TouchEvent"/> 保持一致 ——
+    /// 换算成逻辑坐标是上层的事（它才知道窗口尺寸与缩放）。
+    /// </para>
+    /// </summary>
+    private static PenEvent ToPenEvent(
+        IWindow window,
+        TimeSpan time,
+        SDL.Event evt,
+        PenPhase phase
+    )
+    {
+        // PenDown / PenUp / PenMotion 共用同一段结构布局（前三字段一致），
+        // 但 SDL3-CS 把 PMotion 单独暴露成字段，其它两种也从它读。
+        return new PenEvent(
+            window,
+            time,
+            // SDL 的 Which 是笔实例 ID（含 PenID 与 touch/pen 标志位）。
+            // 这里保留原值，上层只当不透明标识用。
+            evt.PMotion.Which,
+            phase,
+            new Vector2(evt.PMotion.X, evt.PMotion.Y),
+            // SDL3 的笔事件结构里没有独立的 DX/DY（那是触摸才有的）。
+            delta: Vector2.Zero,
+            pressure: 1f,
+            tilt: Vector2.Zero,
+            isEraser: (evt.PMotion.PenState & SDL.PenInputFlags.EraserTip) != 0
+        );
     }
 
     /// <summary>
