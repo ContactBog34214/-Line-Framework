@@ -83,6 +83,17 @@ public class InputManager
     /// </summary>
     /// <returns>系统剪切板文本</returns>
     public virtual string GetClipBoardText() => GetClipboardText();
+
+    /// <summary>
+    /// 写入剪切板文本。
+    /// <para>
+    /// SDL 侧要求在主线程上调用（<c>SDL_SetClipboardText</c> 会触发
+    /// X11 / Wayland 的 selection 交换）。这里不做线程校验 ——
+    /// 调用点只有输入框，而输入框回调本身跑在事件线程上。
+    /// </para>
+    /// </summary>
+    /// <returns>是否写入成功</returns>
+    public virtual bool SetClipBoardText(string text) => SetClipboardText(text ?? "");
     /// <summary>
     /// 最新一个光标位置
     /// </summary>

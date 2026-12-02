@@ -1,127 +1,118 @@
-using System.Diagnostics;
+using System.Numerics;
 using Line.Framework.IO;
+using Line.Framework.Types;
 using Line.Framework.UI;
-using Veldrid;
-using Rectangle = System.Drawing.RectangleF;
 
 namespace Line.Framework.Default.UIWidgets;
 
-public class UIButton : UIWidget
+/// <summary>
+/// 按钮：按下 / 松开 / 点击 三个事件。
+/// <para>
+/// <b>不再自己找根节点</b>：全局输入由容器通过 <see cref="UIWidget.OnInputRootChanged"/>
+/// 注入；命中判定交给 view 的 <c>HitTestScreen</c>（与焦点系统共用同一套几何）。
+/// </para>
+/// </summary>
+public class UIButton : UIBox
 {
-    public Types.RgbaFloat color { get; set; } = new(0, 0, 0, 0f);
+    private readonly System.Diagnostics.Stopwatch _clickWatch = new();
+    private readonly List<ICursor> _pressing = [];
+    private InputManager _root;
+
+    /// <summary>按下时触发。</summary>
     public event EventHandler<UIButton, ICursor> WhenPress;
-    public event EventHandler<UIButton, ICursor> WhenClick;
-    public int ClickMaximumTime { get; set; } = 200;
-    Stopwatch ClickSw = new();
 
+    /// <summary>松开时触发。</summary>
     public event EventHandler<UIButton, ICursor> WhenRelease;
-    public bool Clicking { get; private set; } = false;
-    public bool Enabled { get; set; } = true;
-    private InputManager input;
-    readonly Action<RendererContextArgs> RenderAction;
 
+    /// <summary>按下并快速松开时触发。</summary>
+    public event EventHandler<UIButton, ICursor> WhenClick;
+
+    /// <summary>判定“点击”的最大按下时长（毫秒）。</summary>
+    public int ClickMaximumTime { get; set; } = 200;
+
+    /// <summary>是否处于按下状态。</summary>
+    public bool Clicking { get; private set; }
+
+    /// <summary>禁用时不响应输入。</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <inheritdoc/>
+    protected override void OnInputRootChanged(InputManager root)
+    {
+        if (_root != null)
+        {
+            _root.CursorDown -= HandleCursorDown;
+            _root.CursorUp -= HandleCursorUp;
+        }
+
+        _root = root;
+
+        if (_root != null)
+        {
+            _root.CursorDown += HandleCursorDown;
+            _root.CursorUp += HandleCursorUp;
+        }
+    }
+
+    /// <summary>某点是否落在本控件身上（屏幕坐标）。</summary>
+    private bool HitScreen(Vector2 point)
+    {
+        var view = ParentContainer?.FindView(this);
+        return view != null && view.HitTestScreen(point);
+    }
+
+    private void HandleCursorDown(ICursor cursor)
+    {
+        if (!Enabled || cursor == null || !HitScreen(cursor.Position))
+            return;
+
+        _pressing.Add(cursor);
+        UpdateState(cursor);
+    }
+
+    private void HandleCursorUp(ICursor cursor)
+    {
+        if (cursor != null && _pressing.Remove(cursor))
+            UpdateState(cursor);
+        else if (_pressing.Count == 0 && Clicking)
+            UpdateState(cursor);
+    }
+
+    private void UpdateState(ICursor cursor)
+    {
+        bool nowClicking = _pressing.Count != 0;
+        if (Clicking == nowClicking)
+            return;
+
+        Clicking = nowClicking;
+
+        if (Clicking)
+        {
+            WhenPress?.Invoke(this, cursor);
+            _clickWatch.Reset();
+            _clickWatch.Start();
+        }
+        else
+        {
+            WhenRelease?.Invoke(this, cursor);
+            _clickWatch.Stop();
+
+            // 用 TotalMilliseconds 而不是 Milliseconds：后者是“秒内余数”，
+            // 按住 1.5 秒会得到 500，被误判成一次点击。
+            if (_clickWatch.Elapsed.TotalMilliseconds <= ClickMaximumTime)
+                WhenClick?.Invoke(this, cursor);
+        }
+
+        // 按下态影响外观，让内容重建。
+        InvalidateContent();
+    }
+
+    /// <inheritdoc/>
     public override void Dispose()
     {
-        SetParent(null);
+        // 用 null 退订：nullable 已关闭，这里不需要 null-forgiving。
+        OnInputRootChanged(null);
         base.Dispose();
+        GC.SuppressFinalize(this);
     }
-
-    public override async Task RendererContext(RendererContextArgs args)
-    {
-        if (RenderAction == null)
-            return;
-        RenderAction(args);
-    }
-
-    List<ICursor> Pressing = [];
-
-    void UpdateState(ICursor cursor)
-    {
-        if (Clicking != (Pressing.Count != 0))
-        {
-            Clicking = Pressing.Count != 0;
-            if (Clicking)
-            {
-                WhenPress?.Invoke(this, cursor);
-                ClickSw.Reset();
-                ClickSw.Restart();
-            }
-            else
-            {
-                WhenRelease?.Invoke(this, cursor);
-                ClickSw.Stop();
-                if (ClickSw.Elapsed.Milliseconds <= ClickMaximumTime)
-                {
-                    WhenClick?.Invoke(this, cursor);
-                }
-            }
-        }
-    }
-
-    public UIButton()
-    {
-        Press = (a) =>
-        {
-            if (Visible && Enabled && IsWidgetPointTouched(root, this, input.Mouse.Position))
-            {
-                Pressing.Add(a);
-                UpdateState(a);
-            }
-        };
-        Release = (a) =>
-        {
-            Pressing.Remove(a);
-            UpdateState(a);
-        };
-        UpdateRoot();
-        RenderAction = (RendererContextArgs args) =>
-        {
-            var s = GetSizeOnScreen();
-            if (s.X <= 0 && s.Y <= 0)
-            {
-                return;
-            }
-            var collector = args.Collector;
-            collector.DrawRect(
-                new Rectangle
-                {
-                    X = 0,
-                    Y = 0,
-                    Height = (float)args.height,
-                    Width = (float)args.width,
-                },
-                color,
-                this
-            );
-        };
-    }
-
-    public void UpdateRoot()
-    {
-        if (input != null)
-        {
-            input?.CursorDown -= Press;
-            input?.CursorUp -= Release;
-        }
-        var a = FindRoot(this);
-        if (a is UIScreen)
-        {
-            var b = a as UIScreen;
-            input = b.InputManager;
-            input?.CursorDown += Press;
-            input?.CursorUp += Release;
-        }
-        root = a as UIWidget;
-    }
-
-    UIWidget root;
-
-    public override void SetParent(UINode value)
-    {
-        base.SetParent(value);
-        UpdateRoot();
-    }
-
-    Action<ICursor> Press { get; init; }
-    Action<ICursor> Release { get; init; }
 }

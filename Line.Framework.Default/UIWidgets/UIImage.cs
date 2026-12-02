@@ -1,4 +1,4 @@
-using Line.Framework.Graphics;
+using System.Numerics;
 using Line.Framework.Resource;
 using Line.Framework.Resource.Graphic;
 using Line.Framework.Types;
@@ -6,59 +6,115 @@ using Line.Framework.UI;
 
 namespace Line.Framework.Default.UIWidgets;
 
+/// <summary>
+/// 贴图控件：先铺一层背景色，再叠一张按资源 ID 取的纹理。
+/// <para>
+/// <b>资源未就绪时不缓存</b>（置 <c>ContentIncomplete</c>）——
+/// 否则第一次“还没加载完”的空画面会被永久记住，表现为“图片永远不出现”。
+/// </para>
+/// </summary>
 public class UIImage : UIWidget
 {
-    public DynamicValue<RgbaFloat> BackgroundColor { get; set; } = new RgbaFloat(0, 0, 0, 0);
-    public DynamicValue<RgbaFloat> Color { get; set; } = new RgbaFloat(1, 1, 1, 1f);
-    public DynamicValue<string> TextureId { get; set; } = "";
-    internal ResourceManager Manager;
-
-    public override async Task RendererContext(RendererContextArgs args)
-    {
-        var s = GetSizeOnScreen();
-        if (s.X <= 0 && s.Y <= 0)
-        {
-            return;
-        }
-        var collector = args.Collector;
-
-        //背景
-        var BackgroundColor = this.BackgroundColor?.Value ?? new(0, 0, 0, 0);
-        var tl = new Vertex(new(0, 0), BackgroundColor, new(0, 0));
-        var tr = new Vertex(new((float)args.width, 0), BackgroundColor, new(1, 0));
-        var bl = new Vertex(new(0, (float)args.height), BackgroundColor, new(0, 1));
-        var br = new Vertex(
-            new((float)args.width, (float)args.height),
-            BackgroundColor,
-            new(1, 1)
-        );
-        collector.DrawVertex([tl, tr, bl], this);
-        collector.DrawVertex([tr, bl, br], this);
-
-        //纹理
-        var Resource = await Manager.GetResource<ResourceSetArg>(TextureId);
-        if (Resource == null)
-            return;
-        var ResourceSet = Resource.ResourceSet;
-        if (ResourceSet == null)
-            return;
-
-        var Color = this.Color?.Value ?? new(1, 1, 1, 1);
-        var ttl = new Vertex(new(0, 0), Color, new(0, 0), ResourceSet);
-        var ttr = new Vertex(new((float)args.width, 0), Color, new(1, 0), ResourceSet);
-        var tbl = new Vertex(new(0, (float)args.height), Color, new(0, 1), ResourceSet);
-        var tbr = new Vertex(
-            new((float)args.width, (float)args.height),
-            Color,
-            new(1, 1),
-            ResourceSet
-        );
-        collector.DrawVertex([ttl, ttr, tbl], this);
-        collector.DrawVertex([ttr, tbl, tbr], this);
-    }
+    private readonly ResourceManager _rm;
 
     public UIImage(ResourceManager manager)
     {
-        Manager = manager;
+        _rm = manager ?? throw new ArgumentNullException(nameof(manager));
+    }
+
+    private string _textureId = "";
+
+    /// <summary>诊断日志去重（每实例只报一次）。</summary>
+    private bool _reportedNoHandle;
+    private bool _reportedError;
+    private bool _reportedDrawn;
+
+    /// <summary>资源 ID。改动会让内容失效。</summary>
+    public string TextureId
+    {
+        get => _textureId;
+        set
+        {
+            if (_textureId == value)
+                return;
+            _textureId = value ?? "";
+            InvalidateContent();
+        }
+    }
+
+    /// <summary>背景色（铺满整个控件）。</summary>
+    /// <remarks>
+    /// ⚠️ 字面量一律带 <c>f</c>。<see cref="RgbaFloat"/> 同时有 <c>(float,float,float,float)</c>
+    /// 与 <c>(int,int,int,int)</c> 两个构造器，而整数字面量对 <c>int</c> 是恒等转换，
+    /// 重载决议会<b>静默选 int 版</b>（内部除以 255）——
+    /// <c>new RgbaFloat(1,1,1,1)</c> 实际得到 alpha ≈ 0.0039，也就是“完全透明”。
+    /// </remarks>
+    public DynamicValue<RgbaFloat> BackgroundColor { get; set; } =
+        new(new RgbaFloat(0f, 0f, 0f, 0f));
+
+    /// <summary>纹理着色（会与纹理采样相乘）。</summary>
+    /// <remarks>同上：必须写 <c>1f</c>，写 <c>1</c> 会得到近乎全透明。</remarks>
+    public DynamicValue<RgbaFloat> Color { get; set; } = new(new RgbaFloat(1f, 1f, 1f, 1f));
+
+    /// <inheritdoc/>
+    protected override void BuildContent(IVertexWriter writer, Vector2 size)
+    {
+        writer.Quad(Vector2.Zero, size, BackgroundColor.Value);
+
+        if (string.IsNullOrEmpty(_textureId))
+            return;
+
+        // 同 UIText：不能用 ResourceIsLoaded 当门禁（Create 只登记流，
+        // 装载由 GetResource 触发）。直接取，取不到就下一帧重试。
+        ResourceSetArg arg;
+        try
+        {
+            arg = _rm.GetResource<ResourceSetArg>(_textureId).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            if (!_reportedError)
+            {
+                _reportedError = true;
+                Log.Error($"[UIImage] '{Name}' failed to get resource '{_textureId}': {ex.Message}");
+            }
+            ContentIncomplete = true;
+            return;
+        }
+
+        var resourceSet = arg?.ResourceSet;
+        if (resourceSet == null)
+        {
+            // 还没装载完 / 句柄尚未生成：重试。
+            // 这条一旦漏掉，图片就永远是“第一帧那一张空图”。
+            ContentIncomplete = true;
+            if (!_reportedNoHandle)
+            {
+                _reportedNoHandle = true;
+                Log.Debug(
+                    $"[UIImage] '{Name}' resource '{_textureId}' has no ResourceSet yet; will retry.",
+                    foldKey: "UIImage.NoHandle"
+                );
+            }
+            return;
+        }
+
+        _reportedNoHandle = false;
+        _reportedError = false;
+
+        if (!_reportedDrawn)
+        {
+            _reportedDrawn = true;
+            var tex = arg.Texture;
+            Log.Info(
+                $"[UIImage] '{Name}' drew '{_textureId}': tex={tex?.Width}x{tex?.Height} "
+                    + $"mips={tex?.MipLevels} fmt={tex?.Format} usage={tex?.Usage} "
+                    + $"rs={resourceSet.GetType().Name} into {size.X}x{size.Y} "
+                    + $"color=({Color.Value.R:0.##},{Color.Value.G:0.##},{Color.Value.B:0.##},{Color.Value.A:0.##}).",
+                foldKey: "UIImage.Drawn"
+            );
+        }
+
+        writer.Quad(Vector2.Zero, size, Color.Value, resourceSet);
     }
 }

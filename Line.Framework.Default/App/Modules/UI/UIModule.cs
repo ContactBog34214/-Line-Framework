@@ -33,13 +33,26 @@ namespace Line.Framework.Default.App.Modules.UI
         public InputManager Input { get; private set; }
 
         /// <summary>UI 控件树根节点。</summary>
-        public UIScreen Root { get; private set; }
+        public UIContainer Root { get; private set; }
 
         /// <summary>
-        /// 内容缩放。改动会立刻重算 <see cref="Root"/> 的尺寸。
+        /// UI 空间尺寸 = 窗口逻辑尺寸 × <see cref="Scale"/>。
+        /// <para>
+        /// 根容器的尺寸<b>不存在它在 <c>Size</c> 属性里</b>：它每帧由渲染模块通过
+        /// <c>Compose(size)</c> 传进去，所以这里只提供一个“当前应该多大”的读取口。
+        /// </para>
+        /// </summary>
+        public Vector2 RootSize => Size * scale;
+
+        /// <summary>
+        /// 内容缩放。
         /// <para>
         /// <b>非正值被忽略</b>（旧 <c>WindowType</c> 就是这行为）：
         /// 0 会让所有除以 Scale 的换算变成 NaN。
+        /// </para>
+        /// <para>
+        /// 不需要通知任何人重算尺寸：根容器每帧从 <see cref="RootSize"/> 拿到新尺寸，
+        /// 尺寸变化会被容器自己识别成“布局脏”。
         /// </para>
         /// </summary>
         public float Scale
@@ -51,7 +64,6 @@ namespace Line.Framework.Default.App.Modules.UI
                     return;
 
                 scale = value;
-                SyncScreenSize();
             }
         }
 
@@ -155,12 +167,18 @@ namespace Line.Framework.Default.App.Modules.UI
             // EnableMouseRelative / OnEvent，都是本类提供的。
             Input = new InputManager(this);
 
-            Root = new UIScreen(this, (int)Size.X, (int)Size.Y);
+            // 根容器：自身不画内容，尺寸每帧由渲染模块传入。
+            // TouchMode 设成 Children —— 根不是可点区域，否则“点在空白处”
+            // 会命中根节点并让焦点永远不为空。
+            Root = new UIContainer { Name = "root", TouchMode = TouchMode.Children };
+            Root.PropagateRootInput(Input);
 
-            // 窗口尺寸变化要反映到 UI 坐标系里。
-            // 注意这里只改 UIScreen 尺寸；交换链的 resize 由 GPUModule 负责，
-            // 两者是不同的事（一个改坐标系，一个改呈现缓冲）。
-            w.Window.Resized += SyncScreenSize;
+            // 点击时转移输入焦点。
+            //
+            // 这里是**事件线程**（Wayland 下是 Application 循环线程），
+            // 而命中测试要读渲染线程拥有的布局快照 —— 所以只记下坐标，
+            // 由渲染线程在下一帧开头真正执行（见 TryConsumeFocusRequest）。
+            Input.CursorDown += cursor => RequestFocus(cursor.Position);
 
             updateThread = new UIUpdateThread(this)
             {
@@ -171,27 +189,70 @@ namespace Line.Framework.Default.App.Modules.UI
 
             Log.Debug(
                 $"[UIModule] ready: scale={scale}, "
-                    + $"screen={Root.ScreenWidth}x{Root.ScreenHeight}, "
+                    + $"uiSize={RootSize.X}x{RootSize.Y}, "
                     + $"update={updatePerSecond}Hz"
             );
         }
 
         /// <summary>
-        /// 按当前窗口尺寸与 <see cref="Scale"/> 重算 UI 坐标系。
+        /// 触发一轮更新。由 <see cref="UIUpdateThread"/> 调用。
         /// </summary>
-        private void SyncScreenSize()
+        internal void RaiseUpdate(double milliseconds)
         {
-            var size = Size;
-            if (size.X <= 0 || size.Y <= 0)
-                return;
+            // 文本输入开关跟着“当前是否有输入框获得焦点”走。
+            // 放在这里而不是输入框自己设置：只有 UIModule 知道宿主（IHost）是谁。
+            bool needTextInput =
+                Line.Framework.Default.UIWidgets.UIInput.FocusedInput != null;
+            if (needTextInput != lastTextInputDemand)
+            {
+                lastTextInputDemand = needTextInput;
+                TextInput = needTextInput;
+            }
 
-            Root?.UpdateScreenSize((int)size.X, (int)size.Y);
+            OnUpdate?.Invoke(milliseconds);
+        }
+
+        private bool lastTextInputDemand;
+
+        // ---- 焦点请求：事件线程写入，渲染线程消费 ----
+        // 用「序号 + 拆分坐标」而不是直接共享一个 Vector2：
+        // Vector2 是 8 字节结构，跨线程写入不保证原子（可能读到半个新值），
+        // 而 float 字段的写入是原子的。
+        private volatile int focusRequestSeq;
+        private int focusConsumedSeq;
+        private volatile float focusRequestX;
+        private volatile float focusRequestY;
+
+        /// <summary>
+        /// 请求把输入焦点交给该屏幕坐标处的控件。
+        /// <para>任何线程可调用；真正的命中测试发生在渲染线程的下一帧开头。</para>
+        /// </summary>
+        public void RequestFocus(Vector2 point)
+        {
+            focusRequestX = point.X;
+            focusRequestY = point.Y;
+
+            // 最后写序号：保证读到新序号的消费者一定也读到新坐标。
+            focusRequestSeq = focusRequestSeq + 1;
         }
 
         /// <summary>
-        /// 触发一轮更新。由 <see cref="UIUpdateThread"/> 调用。
+        /// 取出待处理的焦点请求（只取最新的一个）。
+        /// <para>由渲染线程在每帧开头调用；没有新请求时返回 <c>false</c>。</para>
         /// </summary>
-        internal void RaiseUpdate(double milliseconds) => OnUpdate?.Invoke(milliseconds);
+        public bool TryConsumeFocusRequest(out Vector2 point)
+        {
+            int seq = focusRequestSeq;
+            if (seq == focusConsumedSeq)
+            {
+                point = default;
+                return false;
+            }
+
+            focusConsumedSeq = seq;
+            point = new Vector2(focusRequestX, focusRequestY);
+            return true;
+        }
 
         /// <summary>
         /// 触发一帧渲染回调。由渲染器模块在构建这一帧之前调用 ——
@@ -227,9 +288,6 @@ namespace Line.Framework.Default.App.Modules.UI
 
         protected override void OnDispose()
         {
-            if (windowModule?.Window is { } w)
-                w.Resized -= SyncScreenSize;
-
             // 幂等：正常路径上 OnShutdown 已经停过了，
             // 这里兜住「Init 失败后直接 Dispose」等情况。
             StopUpdateThread();

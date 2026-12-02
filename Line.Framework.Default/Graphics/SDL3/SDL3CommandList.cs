@@ -75,10 +75,22 @@ public sealed class SDL3CommandList : ICommandList
 
     private bool recording;
 
-    /// <summary>连续拿到空交换链纹理的帧数，用于一次性告警。</summary>
+    /// <summary>连续拿到空交换链纹理的帧数。</summary>
     private static int emptyAcquireCount;
 
     /// <summary>
+    /// 是否已进入“持续拿不到交换链纹理”的降级态。
+    /// <para>
+    /// 用状态机而不是“每次连击的第一帧就报”：高帧率下 Wayland 合成器来不及消费，
+    /// 会形成「空 1~5 帧 → 成功 1 帧 → 再空」的锯齿，若每个锯齿都报一条，
+    /// 日志会被 Warning/Debug 交替项塞满 —— 而<b>折叠只合并连续相同的条目</b>，
+    /// 交替出现的两条永远不会被折叠。
+    /// </para>
+    /// </summary>
+    private static bool swapchainDegraded;
+
+    /// <summary>连续空多少帧才算进入降级态（1kHz 下约 30ms，60Hz 下约 0.5s）。</summary>
+    private static readonly int EmptyAcquireDegradeThreshold = 30;    /// <summary>
     /// acquire 超过这个耗时才算「异常」并告警。
     /// <para>
     /// 参考值：交换链有多张图像，渲染快于合成器时 acquire 会阻塞到下一张可用，
@@ -428,10 +440,11 @@ public sealed class SDL3CommandList : ICommandList
         // 真要看节奏请看 RendererModule 的慢帧告警（它测的是整帧）。
         // 这里只报「明显异常」的停顿，并用固定 foldKey 让连续刷屏能折叠。
         if (acquireClock.ElapsedMilliseconds >= AcquireWarnThresholdMs)
-            Log.Warning(
-                $"[SDL3] AcquireGPUSwapchainTexture took {acquireClock.ElapsedMilliseconds}ms "
-                    + $"(ok={acquired})",
-                foldKey: "sdl3.acquire.slow"
+            LogPerfWarn(
+                "sdl3.acquire.slow",
+                () =>
+                    $"[SDL3] AcquireGPUSwapchainTexture took {acquireClock.ElapsedMilliseconds}ms "
+                    + $"(ok={acquired})"
             );
 
         if (!acquired)
@@ -451,27 +464,41 @@ public sealed class SDL3CommandList : ICommandList
             return;
         }
 
-        // 成功但纹理为 0：窗口最小化、尚未真正呈现等情况下正常发生。
+        // 成功但纹理为 0：窗口最小化、尚未真正呈现、或合成器来不及消费等情况下正常发生。
         // 必须放弃本帧 —— 拿 0 去 BeginGPURenderPass 会在原生层直接段错误。
         if (texture == IntPtr.Zero)
         {
             ResetSwapTarget();
+            emptyAcquireCount++;
 
-            if (++emptyAcquireCount == 1)
-                Log.Warning(
-                    "[SDL3] AcquireGPUSwapchainTexture returned a null texture; skipping frame."
-                        + $" driver={SDL.GetCurrentVideoDriver()} "
+            // 短促的空档是正常背压（渲染快于合成器），不报。
+            // 只有持续拿不到才说明真出问题，且只在**进入**降级态时报一次 ——
+            // 退出时再报一次，中间完全静默。
+            if (!swapchainDegraded && emptyAcquireCount >= EmptyAcquireDegradeThreshold)
+            {
+                swapchainDegraded = true;
+                LogPerfWarn(
+                    "sdl3.acquire.empty",
+                    () =>
+                        $"[SDL3] no swapchain texture for {emptyAcquireCount} consecutive frames; "
+                        + "presentation is stalled (compositor not consuming frames?). "
+                        + $"driver={SDL.GetCurrentVideoDriver()} "
                         + $"windowFlags=0x{(ulong)SDL.GetWindowFlags(sc.Window):X} "
                         + $"logical={LogicalSizeText(sc.Window)} "
                         + $"pixel={PixelSizeText(sc.Window)}"
                 );
+            }
             return;
         }
 
-        if (emptyAcquireCount > 0)
+        if (swapchainDegraded)
+        {
+            swapchainDegraded = false;
             Log.Debug(
-                $"[SDL3] swapchain texture recovered (was empty for {emptyAcquireCount} frames)."
+                $"[SDL3] presentation recovered (was stalled for {emptyAcquireCount} frames).",
+                foldKey: "sdl3.acquire.recovered"
             );
+        }
         emptyAcquireCount = 0;
 
         acquiredSwapTarget = sc;
@@ -756,6 +783,55 @@ public sealed class SDL3CommandList : ICommandList
         );
     }
 
+    /// <summary>
+    /// 同一类「性能类」告警的最小间隔。
+    /// <para>
+    /// 这类告警（acquire 慢 / submit 慢）在高帧率下会连着刷屏，而
+    /// <see cref="Log"/> 的折叠只合并<b>连续相同</b>的条目 —— 一旦两种告警交替出现，
+    /// 折叠就完全失效。所以在这里再做一层时间限流：同一 key 每 5 秒最多一条，
+    /// 并附带这 5 秒内被压下去的次数。
+    /// </para>
+    /// </summary>
+    public static TimeSpan PerfWarnInterval { get; set; } = TimeSpan.FromSeconds(5);
+
+    private static readonly Dictionary<string, (long LastMs, int Suppressed)> PerfWarnState = [];
+
+    /// <summary>
+    /// 按 <see cref="PerfWarnInterval"/> 限流地打一条性能告警。
+    /// <para>被压下去的会在下一条里以 <c>(suppressed N)</c> 报出来，不丢信息。</para>
+    /// </summary>
+    /// <returns>本次是否真的输出了。</returns>
+    private static bool LogPerfWarn(string key, Func<string> message)
+    {
+        long now = Environment.TickCount64;
+        long interval = (long)PerfWarnInterval.TotalMilliseconds;
+
+        if (!PerfWarnState.TryGetValue(key, out var state))
+        {
+            // 首次出现：立即输出，让问题能被马上看到。
+            PerfWarnState[key] = (now, 0);
+            Log.Warning(message(), foldKey: key);
+            return true;
+        }
+
+        if (now - state.LastMs < interval)
+        {
+            // 间隔内：只累加，不输出。
+            PerfWarnState[key] = (state.LastMs, state.Suppressed + 1);
+            return false;
+        }
+
+        // 到点了：输出，并带上这期间被压下去的条数 —— 不丢信息。
+        PerfWarnState[key] = (now, 0);
+        Log.Warning(
+            state.Suppressed > 0
+                ? $"{message()} (suppressed {state.Suppressed} in {PerfWarnInterval.TotalSeconds:0}s)"
+                : message(),
+            foldKey: key
+        );
+        return true;
+    }
+
     // ---------------------------------------------------------------- 提交
 
     internal void Submit()
@@ -779,10 +855,11 @@ public sealed class SDL3CommandList : ICommandList
             // 提交里包含呈现，慢下来通常说明交换链图像被耗尽、在等回收。
             // 阈值同样要高于正常背压，并给固定 foldKey 让连续刷屏能折叠。
             if (submitClock.ElapsedMilliseconds >= AcquireWarnThresholdMs)
-                Log.Warning(
-                    $"[SDL3] SubmitGPUCommandBuffer took {submitClock.ElapsedMilliseconds}ms "
-                        + $"(ok={ok})",
-                    foldKey: "sdl3.submit.slow"
+                LogPerfWarn(
+                    "sdl3.submit.slow",
+                    () =>
+                        $"[SDL3] SubmitGPUCommandBuffer took {submitClock.ElapsedMilliseconds}ms "
+                        + $"(ok={ok})"
                 );
 
             if (!ok && !reportedSubmitFailure)

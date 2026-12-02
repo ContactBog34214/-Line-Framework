@@ -17,6 +17,7 @@ public static class Desktop
     /// </summary>
     private static bool UseGraphicsTest = false;
     private static bool UseAppTest = false;
+    private static bool UseNewUISystem = false;
 
     public static async Task Main(string[] args)
     {
@@ -24,6 +25,9 @@ public static class Desktop
             UseGraphicsTest = true;
         else if (args.Contains("--AppTest"))
             UseAppTest = true;
+        else if (args.Contains("--NewUISystem"))
+            UseNewUISystem = true;
+
         if (UseGraphicsTest)
         {
             // 注意：不开 Entry，所以 Entry.DoOnMainThread / AddFunc 在测试期间不可用。
@@ -33,6 +37,13 @@ public static class Desktop
         else if (UseAppTest)
         {
             AppTest t = new();
+            await Entry.Run(async (_, arg) => await t.Main(args: arg), args);
+            return;
+        }
+        else if (UseNewUISystem)
+        {
+            // 新 UIContainer 体系的端到端验证：装配 → 容器树 → 布局 → arena → 渲染。
+            UIContainerTest t = new();
             await Entry.Run(async (_, arg) => await t.Main(args: arg), args);
             return;
         }

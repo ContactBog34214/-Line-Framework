@@ -1,273 +1,299 @@
 using System.Numerics;
+using Line.Framework.IO;
 using Line.Framework.Types;
 
 namespace Line.Framework.UI;
 
-public abstract class UIWidget : UINode
+/// <summary>
+/// 控件（新体系）。
+/// <para>
+/// <b>本类没有 <c>Children</c>。</b>子节点只属于 <see cref="UIContainer"/> ——
+/// 旧体系把 <c>Children</c> 挂在 <c>UINode</c> 上，于是任何控件都能塞子节点，
+/// 而渲染路径又只认特定几种控件，结果是“塞进去了但不显示”这类沉默故障。
+/// </para>
+/// <para>
+/// <b>本类没有绝对坐标。</b><see cref="Position"/> / <see cref="Size"/> 只是
+/// “交给布局管线的原始参数”，真正的矩形由父容器写进 <see cref="UIView"/>。
+/// 控件在屏幕上出现在哪、被谁画，对控件自身都是不可见的。
+/// </para>
+/// <para>
+/// <b>本类没有绘制逻辑。</b>控件只实现 <see cref="BuildContent"/>，产出
+/// “局部空间（左上原点、尺寸等于传入 size）、未乘祖先透明度”的顶点。
+/// 锚点、旋转、平移、透明度累乘、裁剪全部由 view 在每帧完成 ——
+/// 这样滚动与淡入淡出都不会让内容缓存失效。
+/// </para>
+/// </summary>
+public abstract class UIWidget : IDisposable
 {
-    /// <summary>
-    /// 位置
-    /// </summary>
-    public DynamicValue<Coord2> Position { get; set; } = new(new Coord2());
+    /// <summary>名称（查找 / 调试用，不参与布局）。</summary>
+    public string Name { get; set; }
+
+    #region 布局参数
+
+    private DynamicValue<Coord2> _position = new(new Coord2());
+    private DynamicValue<Coord2> _size = new(new Coord2());
+    private DynamicValue<Vector2> _origin = new(Vector2.Zero);
+    private DynamicValue<bool> _visible = new(true, false);
 
     /// <summary>
-    /// 大小
+    /// 位置：<c>offset</c> 是绝对值，<c>scale</c> 是“父容器尺寸的百分比”。
+    /// <para>百分比只能由容器解析（只有它知道自己的尺寸），所以这里存的是原始参数。</para>
     /// </summary>
-    public DynamicValue<Coord2> Size { get; set; } = new(new Coord2());
-
-    /// <summary>
-    /// 锚点(控件中心点)
-    /// </summary>
-    public DynamicValue<Vector2> Anchor { get; set; } = new(new Vector2(0, 0));
-
-    /// <summary>
-    /// 子控件偏移
-    /// </summary>
-    public DynamicValue<Coord2> ChildrenOffset { get; set; } = new Coord2();
-
-    /// <summary>
-    /// 是否可见
-    /// </summary>
-    public DynamicValue<bool> Visible { get; set; } = true;
-
-    /// <summary>
-    /// 获取在屏幕上的绝对位置
-    /// </summary>
-    /// <returns>绝对位置</returns>
-    public Vector2 GetPositionOnScreen()
+    public DynamicValue<Coord2> Position
     {
-        Vector2 si = new(0, 0);
-        Coord2 of = new();
-        UIWidget pa = null;
-        if (Parent != null && Parent is UIWidget i)
+        get => _position;
+        set
         {
-            i = Parent as UIWidget;
-            si = (i?.GetSizeOnScreen() ?? new()) * (i?.Anchor ?? new());
-            pa = i;
-            of = i?.ChildrenOffset ?? new();
+            if (ReferenceEquals(_position, value))
+                return;
+            _position.OnChange -= HandlePositionChanged;
+            _position = value ?? new(new Coord2());
+            _position.OnChange += HandlePositionChanged;
+            NotifyLayoutChanged();
         }
-        return new(
-            s.Value.X * (Position.Value.scale.X + of.scale.X)
-                + of.offset.X
-                + Position.Value.offset.X
-                - GetSizeOnScreen().X * Anchor.Value.X
-                + p.Value.X
-                - si.X,
-            s.Value.Y * (Position.Value.scale.Y + of.scale.Y)
-                + of.offset.Y
-                + Position.Value.offset.Y
-                - GetSizeOnScreen().Y * Anchor.Value.Y
-                + p.Value.Y
-                - si.Y
-        );
+    }
+
+    /// <summary>大小：语义同 <see cref="Position"/>（<c>scale</c> 为父容器尺寸的百分比）。</summary>
+    public DynamicValue<Coord2> Size
+    {
+        get => _size;
+        set
+        {
+            if (ReferenceEquals(_size, value))
+                return;
+            _size.OnChange -= HandleSizeChanged;
+            _size = value ?? new(new Coord2());
+            _size.OnChange += HandleSizeChanged;
+            NotifyLayoutChanged();
+        }
     }
 
     /// <summary>
-    /// 获取在屏幕上的绝对大小
+    /// 是否可见。
+    /// <para>不可见时既不绘制也不参与命中；占位与否由容器的筛选项决定。</para>
     /// </summary>
-    /// <returns>绝对大小</returns>
-    public Vector2 GetSizeOnScreen()
+    public DynamicValue<bool> Visible
     {
-        return new(
-            s.Value.X * Size.Value.scale.X + Size.Value.offset.X,
-            s.Value.Y * Size.Value.scale.Y + Size.Value.offset.Y
-        );
+        get => _visible;
+        set
+        {
+            if (ReferenceEquals(_visible, value))
+                return;
+            _visible.OnChange -= HandleVisibleChanged;
+            _visible = value ?? new(true, false);
+            _visible.OnChange += HandleVisibleChanged;
+            NotifyLayoutChanged();
+        }
     }
 
-    public virtual async Task RendererContext(RendererContextArgs args) { }
+    /// <summary>
+    /// 锚点（0..1），<b>只是旋转支点</b>（对应 WPF 的 <c>RenderTransformOrigin</c>）。
+    /// <para>不影响布局结果，改它不会让容器重跑布局。</para>
+    /// </summary>
+    public DynamicValue<Vector2> Anchor { get; set; } = new(Vector2.Zero);
+
+    /// <summary>
+    /// 原点的对齐方式（0..1）：<see cref="Position"/> 指向<b>自身矩形里这一点</b>。
+    /// <para>
+    /// <c>(0,0)</c>（默认）表示 Position 就是左上角；<c>(0.5,0.5)</c> 表示 Position 是中心，
+    /// 于是「Position = 父中心、Origin = 0.5」就是居中。
+    /// </para>
+    /// <para>
+    /// <b>只作用于“忠于原位”的默认解析</b>（<see cref="UIView.ResetRect"/>）。
+    /// 布局项直接写 <c>Rect</c>，不读本属性 —— 否则每个布局项都得为不同 Origin 的项补偏移。
+    /// </para>
+    /// </summary>
+    public DynamicValue<Vector2> Origin
+    {
+        get => _origin;
+        set
+        {
+            if (ReferenceEquals(_origin, value))
+                return;
+            _origin.OnChange -= HandleOriginChanged;
+            _origin = value ?? new(Vector2.Zero);
+            _origin.OnChange += HandleOriginChanged;
+            NotifyLayoutChanged();
+        }
+    }
+
+    /// <summary>旋转角（度，顺时针为正）。只影响变换与命中，不影响布局。</summary>
+    public DynamicValue<float> Rotation { get; set; } = 0;
+
+    /// <summary>自身不透明度。沿祖先链累乘后写入顶点色 alpha，由 view 负责。</summary>
+    public DynamicValue<float> Opacity { get; set; } = 1;
+
+    /// <summary>命中模式（叶子默认自身与子项都可命中）。</summary>
+    public TouchMode TouchMode { get; set; } = TouchMode.All;
+
+    /// <summary>
+    /// 布局参数（位置 / 大小 / 原点 / 可见性）发生变化。
+    /// <para>
+    /// 容器订阅它来置 <c>LayoutDirty</c>。锚点、旋转、不透明度刻意<b>不</b>触发：
+    /// 它们只是每帧的变换参数，置脏会让滚动/淡入把整棵子树重排一遍。
+    /// </para>
+    /// </summary>
+    public event Action<UIWidget> LayoutParametersChanged;
+
+    private void HandlePositionChanged(Coord2 value) => NotifyLayoutChanged();
+
+    private void HandleSizeChanged(Coord2 value) => NotifyLayoutChanged();
+
+    private void HandleOriginChanged(Vector2 value) => NotifyLayoutChanged();
+
+    private void HandleVisibleChanged(bool value) => NotifyLayoutChanged();
+
+    /// <summary>手动通知布局参数已变化。</summary>
+    protected void NotifyLayoutChanged() => LayoutParametersChanged?.Invoke(this);
+
+    #endregion
+
+    #region 命中
+
+    /// <summary>
+    /// 局部坐标下的形状判定：<paramref name="local"/> 是否落在本控件身上。
+    /// <para>
+    /// <b>参数是局部坐标</b>（原点在自己左上角，范围 <c>0..size</c>）——
+    /// 控件不知道自己的绝对矩形、旋转、裁剪，那些都由 view 负责。
+    /// </para>
+    /// <para>
+    /// 默认实现是「整个矩形」，与 <see cref="UIRect.Contains"/> 的半开区间一致。
+    /// 覆写时（圆形、圆角、细长线条…）建议<b>先</b>用矩形做一次快速否决。
+    /// </para>
+    /// <para>
+    /// 它只回答「几何上打没打中」，<b>不</b>回答「能不能吃掉这次点击」——
+    /// 后者由 <see cref="TouchMode"/> 决定。
+    /// </para>
+    /// </summary>
+    /// <param name="local">局部坐标</param>
+    /// <param name="size">本控件当前尺寸（与 <see cref="BuildContent"/> 收到的一致）</param>
+    protected internal virtual bool HitTest(Vector2 local, Vector2 size) =>
+        local.X >= 0f && local.Y >= 0f && local.X < size.X && local.Y < size.Y;
+
+    #endregion
+
+    #region 内容与脏标记
+
+    /// <summary>
+    /// 内容版本号。任何使“已缓存顶点”失效的自身变化都应 +1
+    /// （文本改了、颜色变了、进度值变了…）。
+    /// </summary>
+    public long ContentVersion { get; private set; }
+
+    /// <summary>
+    /// “缓存不可信”标志。容器在改动了 view 尺寸、或控件被复用等外部原因时置位，
+    /// view 在构建前读取并复位。
+    /// <para>
+    /// <b>语义不是“立刻重建”</b>：view 在同一帧内清标志并重建。
+    /// </para>
+    /// </summary>
+    public bool Refresh { get; protected internal set; }
+
+    private bool _contentIncomplete;
+
+    /// <summary>
+    /// 本次 <see cref="BuildContent"/> 是否“还没准备好”（字体未就绪、纹理未上传…）。
+    /// <para>
+    /// 置位的效果是<b>不缓存这一帧的结果</b>，下一帧重新构建。
+    /// 必须这么做：否则一次“字体还没加载”的空构建会被永久缓存下来，
+    /// 表现为“文字永远不显示，直到别的原因让它重建一次”。
+    /// </para>
+    /// </summary>
+    protected bool ContentIncomplete
+    {
+        get => _contentIncomplete;
+        set => _contentIncomplete = value;
+    }
+
+    /// <summary>让内容缓存失效（版本号 +1）。</summary>
+    protected void InvalidateContent() => ContentVersion++;
+
+    /// <summary>view 在调用 <see cref="BuildContent"/> 前复位本标志。</summary>
+    internal void ResetContentIncomplete() => _contentIncomplete = false;
+
+    /// <summary>view 在调用 <see cref="BuildContent"/> 后读取本标志。</summary>
+    internal bool IsContentIncomplete => _contentIncomplete;
+
+    #endregion
+
+    #region 归属与输入
+
+    /// <summary>所属容器（渲染归属）；为 <c>null</c> 表示尚未挂载。</summary>
+    public UIContainer ParentContainer { get; internal set; }
+
+    /// <summary>子输入管理器：读全局输入，给局部坐标。</summary>
+    public UIWidgetInput Input { get; init; }
+
+    /// <summary>挂载到容器后触发（此时 <see cref="ParentContainer"/> 已就绪）。</summary>
+    protected internal virtual void OnAttached() { }
+
+    /// <summary>从容器摘下后触发。</summary>
+    protected internal virtual void OnDetached() { }
+
+    /// <summary>
+    /// 全局输入管理器被注入 / 清空时触发。
+    /// <para>
+    /// 需要订阅键鼠事件的控件（例如输入框）在这里订阅与退订，
+    /// 而不是在构造期硬取 —— 构造时通常还不知道自己被挂在哪个根下面。
+    /// </para>
+    /// </summary>
+    protected internal virtual void OnInputRootChanged(InputManager root) { }
+
+    #endregion
 
     protected UIWidget()
     {
-        s = new(() =>
-        {
-            if (Parent is UIWidget t)
-                return new(
-                    t.Size.Value.offset.X + t.Size.Value.scale.X * t.s.Value.X,
-                    t.Size.Value.offset.Y + t.Size.Value.scale.Y * t.s.Value.Y
-                );
-            return new Vector2(0);
-        });
-        o = new(() =>
-        {
-            if (Parent is UIWidget a)
-                return a.o * Opacity;
-            return Opacity;
-        });
-        p = new(() =>
-        {
-            if (Parent is UIWidget t)
-                return new(
-                    t.Position.Value.offset.X
-                        + t.Position.Value.scale.X * t.s.Value.X
-                        + t.p.Value.X,
-                    t.Position.Value.offset.Y + t.Position.Value.scale.Y * t.s.Value.Y + t.p.Value.Y
-                );
-            return new Vector2(0, 0);
-        });
+        _position.OnChange += HandlePositionChanged;
+        _size.OnChange += HandleSizeChanged;
+        _origin.OnChange += HandleOriginChanged;
+        _visible.OnChange += HandleVisibleChanged;
+        Input = new UIWidgetInput(this);
     }
 
-    internal float oz = 0;
-    internal DynamicValue<Vector2> s { get; set; }
-    public TouchModes TouchMode { get; set; } = TouchModes.All;
-    internal DynamicValue<Vector2> p { get; set; }
-    internal bool syncOK = false;
-    internal DynamicValue<float> o { get; set; }
+    /// <summary>
+    /// 产出本控件的内容（局部空间）。
+    /// <para>
+    /// 约定：
+    /// <list type="bullet">
+    /// <item>坐标原点在控件左上角，范围 <c>0..size</c>；</item>
+    /// <item>顶点色 alpha 只含控件自身不透明度，<b>不要</b>乘祖先透明度；</item>
+    /// <item>不要读 <c>Position</c> 或任何“屏幕上的大小”，用 <paramref name="size"/>；</item>
+    /// <item>不要自己处理裁剪；超出边界是常态，由容器的裁剪负责；</item>
+    /// <item>资源没就绪时置 <see cref="ContentIncomplete"/>，不要提交半成品。</item>
+    /// </list>
+    /// </para>
+    /// <para>
+    /// 按 <c>IResourceSet</c> <b>分组连续</b>写出：交错写会让渲染器切出 A/B/A 三批，
+    /// 完全失去合批收益。
+    /// </para>
+    /// </summary>
+    protected internal abstract void BuildContent(IVertexWriter writer, Vector2 size);
+
+    #region 焦点
+
+    /// <summary>被“位置焦点”命中（光标 / 触摸点）。</summary>
+    /// <param name="positions">本次命中的 UI 空间坐标，可能多于一个（多点触摸）</param>
+    public virtual void WhenFocus(Vector2[] positions) { }
+
+    /// <summary>被“常焦点”命中（持久焦点名单）。</summary>
+    public virtual void WhenFocus() { }
 
     /// <summary>
-    /// 旋转角度
+    /// 失去全部焦点（位置焦点与常焦点都不再包含本控件）。
+    /// <para>只会在<b>并集</b>意义上的失去时触发一次。</para>
     /// </summary>
-    public DynamicValue<float> Rotation { get; set; } = 0;
+    public virtual void WhenFocusLost() { }
 
-    /// <summary>
-    /// 不透明度
-    /// </summary>
-    public DynamicValue<float> Opacity { get; set; } = 1;
+    #endregion
 
-    /// <summary>
-    /// 获取与鼠标的相对坐标
-    /// </summary>
-    /// <param name="鼠标绝对坐标"></param>
-    /// <returns>相对坐标</returns>
-    public Vector2 MousePosition(Vector2 mousePixel)
+    /// <summary>从所属容器摘下并释放。</summary>
+    public virtual void Dispose()
     {
-        var P = GetPositionOnScreen();
-        var s = GetSizeOnScreen();
-        //到相对
-        var tmp = mousePixel - P - Anchor * s;
+        ParentContainer?.RemoveChild(this);
 
-        //旋转
-        double r = (double)Rotation % 360d;
-        r = -r;
-        double cos = Math.Cos(r * Math.PI / 180f);
-        double sin = Math.Sin(r * Math.PI / 180f);
-        tmp = new((float)(tmp.X * cos - tmp.Y * sin), (float)(tmp.Y * cos + tmp.X * sin));
-
-        return tmp + Anchor * s;
+        // 最后一步：告诉 GC 不必再走终结器。
+        // 本类型目前没有终结器，这一行是「Dispose 收尾」的标准姿势 ——
+        // 派生类一旦加上 ~Foo()，忘记调它就会让对象多活一轮 GC 并重复释放。
+        GC.SuppressFinalize(this);
     }
-
-    /// <summary>
-    /// 判断是否碰到
-    /// </summary>
-    /// <param name="绝对位置"></param>
-    /// <returns>是否碰对</returns>
-    public virtual bool HitTest(Vector2 mousePixel)
-    {
-        var tmp = MousePosition(mousePixel);
-        var S = GetSizeOnScreen();
-        return 0 <= tmp.X && 0 <= tmp.Y && tmp.X <= S.X && tmp.Y <= S.Y;
-    }
-
-    /// <summary>
-    /// 寻找被触碰的UI控件
-    /// </summary>
-    /// <param name="根UI"></param>
-    /// <param name="绝对坐标"></param>
-    /// <returns>被碰到的UI控件</returns>
-    public static UIWidget FindWidgetPointTouched(UIWidget w, Vector2 Point)
-    {
-        UIWidget[] Children = w.Children.OfType<UIWidget>().OrderBy(c => c.Index).ToArray();
-        for (int i = Children.Length; ;)
-        {
-            i--;
-            if (i < 0)
-                break;
-            if (Children[i].HitTest(Point))
-            {
-                switch (Children[i].TouchMode)
-                {
-                    case (TouchModes.All):
-                        return FindWidgetPointTouched(Children[i], Point);
-                    case (TouchModes.Children):
-                        var t = FindWidgetPointTouched(Children[i], Point);
-                        if (t != null && t != Children[i])
-                            return t;
-                        break;
-                }
-            }
-        }
-        return w;
-    }
-
-    /// <summary>
-    /// 判断UI控件是否被无遮挡地碰到
-    /// </summary>
-    /// <param name="根UI"></param>
-    /// <param name="目标UI控件"></param>
-    /// <param name="绝对坐标"></param>
-    /// <returns>是否无遮挡碰到</returns>
-    public static bool IsWidgetPointTouched(UIWidget w, UIWidget t, Vector2 Point)
-    {
-        UIWidget[] Children = w.Children.OfType<UIWidget>().OrderBy(c => c.Index).ToArray();
-        for (int i = Children.Length; ;)
-        {
-            i--;
-            if (i < 0)
-                break;
-            if (Children[i].HitTest(Point))
-            {
-                switch (Children[i].TouchMode)
-                {
-                    case (TouchModes.All):
-                        if (Children[i] == t)
-                            return true;
-                        return IsWidgetPointTouched(Children[i], t, Point);
-                    case (TouchModes.Children):
-                        if (Children[i] == t)
-                            return false;
-                        return IsWidgetPointTouched(Children[i], t, Point);
-                }
-            }
-        }
-        return false;
-    }
-}
-
-public struct RendererContextArgs
-{
-    public double X { get; set; }
-    public double Y { get; set; }
-    public double width { get; set; }
-    public double height { get; set; }
-    public UIDrawCollector Collector { get; set; }
-    public void Reset()
-    {
-        X = Y = width = height = default;
-        Collector = default;
-    }
-    public static RendererContextArgs New(
-        double x = 0,
-        double y = 0,
-        double w = 0,
-        double h = 0,
-        UIDrawCollector c = default
-        )
-    {
-        var result = new RendererContextArgs
-        {
-            X = x,
-            Y = y,
-            width = w,
-            height = h,
-            Collector = c
-        };
-        return result;
-    }
-}
-
-public enum TouchModes
-{
-    /// <summary>
-    /// 不可触碰
-    /// </summary>
-    None,
-
-    /// <summary>
-    /// 仅子UI控件
-    /// </summary>
-    Children,
-
-    /// <summary>
-    /// 子UI控件与本身
-    /// </summary>
-    All,
 }
