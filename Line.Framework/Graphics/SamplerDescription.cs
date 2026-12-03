@@ -9,7 +9,7 @@ namespace Line.Framework.Graphics;
 /// 不传采样器时后端默认就是这个配置。
 /// </para>
 /// </summary>
-public struct SamplerCreateInfo
+public struct SamplerCreateInfo : IEquatable<SamplerCreateInfo>
 {
     /// <summary>缩小（minify）时的过滤方式。</summary>
     public SampleFilter MinFilter { get; set; }
@@ -49,4 +49,46 @@ public struct SamplerCreateInfo
     /// （阴影贴图用的 PCF 采样）。普通纹理采样应保持 null。
     /// </summary>
     public CompareFunction? CompareFunction { get; set; }
+
+    /// <inheritdoc/>
+    public readonly bool Equals(SamplerCreateInfo other) =>
+        other.MinFilter == MinFilter
+        && other.MagFilter == MagFilter
+        && other.MipmapMode == MipmapMode
+        && other.AddressU == AddressU
+        && other.AddressV == AddressV
+        && other.AddressW == AddressW
+        && other.LodBias == LodBias
+        && other.MinLod == MinLod
+        && other.MaxLod == MaxLod
+        && other.AnisotropyEnabled == AnisotropyEnabled
+        && other.MaxAnisotropy == MaxAnisotropy
+        && other.CompareFunction == CompareFunction;
+
+    /// <inheritdoc/>
+    public readonly override bool Equals(object obj) =>
+        obj is SamplerCreateInfo other && Equals(other);
+
+    /// <inheritdoc/>
+    public readonly override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(MinFilter);
+        hash.Add(MagFilter);
+        hash.Add(MipmapMode);
+        hash.Add(AddressU);
+        hash.Add(AddressV);
+        hash.Add(AddressW);
+        hash.Add(LodBias);
+        hash.Add(MinLod);
+        hash.Add(MaxLod);
+        hash.Add(AnisotropyEnabled);
+        hash.Add(MaxAnisotropy);
+        hash.Add(CompareFunction);
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(SamplerCreateInfo a, SamplerCreateInfo b) => a.Equals(b);
+
+    public static bool operator !=(SamplerCreateInfo a, SamplerCreateInfo b) => !a.Equals(b);
 }

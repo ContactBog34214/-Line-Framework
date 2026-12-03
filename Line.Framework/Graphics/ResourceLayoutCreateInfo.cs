@@ -15,8 +15,29 @@ namespace Line.Framework.Graphics
     /// 两个后端（Veldrid 单一 descriptor set、SDL3 按阶段分 set）会得到相同结果。
     /// </para>
     /// </summary>
-    public struct ResourceLayoutCreateInfo
+    public struct ResourceLayoutCreateInfo : IEquatable<ResourceLayoutCreateInfo>
     {
         public ResourceLayoutElement[] Elements { get; set; }
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// <b>顺序有意义</b>：同类资源之间的先后决定 binding 编号
+        /// （见类型注释），所以逐元素顺序比较，不排序。
+        /// </remarks>
+        public readonly bool Equals(ResourceLayoutCreateInfo other) =>
+            GraphicsEquality.ArraysEqual(other.Elements, Elements);
+
+        /// <inheritdoc/>
+        public readonly override bool Equals(object obj) =>
+            obj is ResourceLayoutCreateInfo other && Equals(other);
+
+        /// <inheritdoc/>
+        public readonly override int GetHashCode() => GraphicsEquality.ArrayHash(Elements);
+
+        public static bool operator ==(ResourceLayoutCreateInfo a, ResourceLayoutCreateInfo b) =>
+            a.Equals(b);
+
+        public static bool operator !=(ResourceLayoutCreateInfo a, ResourceLayoutCreateInfo b) =>
+            !a.Equals(b);
     }
 }

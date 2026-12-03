@@ -8,7 +8,7 @@ namespace Line.Framework.Graphics
     /// 需要正确遮挡时，现在的做法是 CPU 端排序后用绘制顺序表达。
     /// </para>
     /// </summary>
-    public struct DepthStencilStateDescription
+    public struct DepthStencilStateDescription : IEquatable<DepthStencilStateDescription>
     {
         /// <summary>是否启用深度测试。</summary>
         public bool DepthTestEnabled { get; set; }
@@ -89,5 +89,48 @@ namespace Line.Framework.Graphics
             DepthWriteEnabled = false,
             DepthComparison = CompareFunction.LessOrEqual,
         };
+
+        public readonly bool Equals(DepthStencilStateDescription other)
+        {
+            return other.DepthComparison == DepthComparison
+                && other.DepthTestEnabled == DepthTestEnabled
+                && other.DepthWriteEnabled == DepthWriteEnabled
+                && other.StencilBack.Equals(StencilBack)
+                && other.StencilFront.Equals(StencilFront)
+                && other.StencilReadMask == StencilReadMask
+                && other.StencilReference == StencilReference
+                && other.StencilTestEnabled == StencilTestEnabled
+                && other.StencilWriteMask == StencilWriteMask;
+        }
+
+        /// <inheritdoc/>
+        public readonly override bool Equals(object obj) =>
+            obj is DepthStencilStateDescription other && Equals(other);
+
+        /// <inheritdoc/>
+        public readonly override int GetHashCode()
+        {
+            var hash = new HashCode();
+            hash.Add(DepthComparison);
+            hash.Add(DepthTestEnabled);
+            hash.Add(DepthWriteEnabled);
+            hash.Add(StencilBack);
+            hash.Add(StencilFront);
+            hash.Add(StencilReadMask);
+            hash.Add(StencilReference);
+            hash.Add(StencilTestEnabled);
+            hash.Add(StencilWriteMask);
+            return hash.ToHashCode();
+        }
+
+        public static bool operator ==(
+            DepthStencilStateDescription a,
+            DepthStencilStateDescription b
+        ) => a.Equals(b);
+
+        public static bool operator !=(
+            DepthStencilStateDescription a,
+            DepthStencilStateDescription b
+        ) => !a.Equals(b);
     }
 }

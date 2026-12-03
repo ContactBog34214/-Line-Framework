@@ -10,7 +10,7 @@ namespace Line.Framework.Graphics;
 /// 后端会用第一项兜底。
 /// </para>
 /// </summary>
-public struct BlendStateDescription
+public struct BlendStateDescription : IEquatable<BlendStateDescription>
 {
     /// <summary>
     /// 混合常量，供 <see cref="BlendFactor.BlendConstant"/> /
@@ -28,26 +28,63 @@ public struct BlendStateDescription
     public bool AlphaToCoverageEnabled { get; set; }
 
     /// <summary>单附件：不透明覆盖。</summary>
-    public static readonly BlendStateDescription SingleOverrideBlend = new BlendStateDescription
+    public static readonly BlendStateDescription SingleOverrideBlend = new()
     {
         AttachmentStates = [BlendAttachmentDescription.OverrideBlend],
     };
 
     /// <summary>单附件：标准 alpha 混合（UI 渲染默认）。</summary>
-    public static readonly BlendStateDescription SingleAlphaBlend = new BlendStateDescription
+    public static readonly BlendStateDescription SingleAlphaBlend = new()
     {
         AttachmentStates = [BlendAttachmentDescription.AlphaBlend],
     };
 
     /// <summary>单附件：相加混合。</summary>
-    public static readonly BlendStateDescription SingleAdditiveBlend = new BlendStateDescription
+    public static readonly BlendStateDescription SingleAdditiveBlend = new()
     {
         AttachmentStates = [BlendAttachmentDescription.AdditiveBlend],
     };
 
     /// <summary>单附件：关闭混合。</summary>
-    public static readonly BlendStateDescription SingleDisabled = new BlendStateDescription
+    public static readonly BlendStateDescription SingleDisabled = new()
     {
         AttachmentStates = [BlendAttachmentDescription.Disabled],
     };
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// 用 <see cref="GraphicsEquality.ArraysEqual{T}"/> 而不是直接取 <c>.Length</c>：
+    /// <see cref="AttachmentStates"/> 允许为 null（表示“用后端默认”），
+    /// 旧实现在这种情况下直接 NRE。
+    /// </remarks>
+    public readonly bool Equals(BlendStateDescription other)
+    {
+        return other.AlphaToCoverageEnabled == AlphaToCoverageEnabled
+            && other.BlendFactor.R == BlendFactor.R
+            && other.BlendFactor.G == BlendFactor.G
+            && other.BlendFactor.B == BlendFactor.B
+            && other.BlendFactor.A == BlendFactor.A
+            && GraphicsEquality.ArraysEqual(other.AttachmentStates, AttachmentStates);
+    }
+
+    /// <inheritdoc/>
+    public readonly override bool Equals(object obj) =>
+        obj is BlendStateDescription other && Equals(other);
+
+    /// <inheritdoc/>
+    public readonly override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(AlphaToCoverageEnabled);
+        hash.Add(BlendFactor.R);
+        hash.Add(BlendFactor.G);
+        hash.Add(BlendFactor.B);
+        hash.Add(BlendFactor.A);
+        hash.Add(GraphicsEquality.ArrayHash(AttachmentStates));
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(BlendStateDescription a, BlendStateDescription b) => a.Equals(b);
+
+    public static bool operator !=(BlendStateDescription a, BlendStateDescription b) => !a.Equals(b);
 }

@@ -2,7 +2,7 @@ using Line.Framework.Types;
 
 namespace Line.Framework.Graphics
 {
-    public struct ResourceLayoutElement : IName
+    public struct ResourceLayoutElement : IName, IEquatable<ResourceLayoutElement>
     {
         public string Name { get; set; }
         public ResourceKind Kind { get; set; }
@@ -21,5 +21,37 @@ namespace Line.Framework.Graphics
         /// </para>
         /// </summary>
         public uint SizeInBytes { get; set; }
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// <see cref="Name"/> 用序数比较（<c>StringComparison.Ordinal</c>）：
+        /// 它是槽位标识而不是本地化文本，用文化敏感的默认比较会让
+        /// 同一份布局在不同 locale 下判不相等。
+        /// </remarks>
+        public readonly bool Equals(ResourceLayoutElement other) =>
+            other.Kind == Kind
+            && other.Stages == Stages
+            && other.SizeInBytes == SizeInBytes
+            && string.Equals(other.Name, Name, StringComparison.Ordinal);
+
+        /// <inheritdoc/>
+        public readonly override bool Equals(object obj) =>
+            obj is ResourceLayoutElement other && Equals(other);
+
+        /// <inheritdoc/>
+        public readonly override int GetHashCode()
+        {
+            var hash = new HashCode();
+            hash.Add(Kind);
+            hash.Add(Stages);
+            hash.Add(SizeInBytes);
+            hash.Add(Name, StringComparer.Ordinal);
+            return hash.ToHashCode();
+        }
+
+        public static bool operator ==(ResourceLayoutElement a, ResourceLayoutElement b) => a.Equals(b);
+
+        public static bool operator !=(ResourceLayoutElement a, ResourceLayoutElement b) =>
+            !a.Equals(b);
     }
 }

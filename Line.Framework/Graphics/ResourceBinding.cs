@@ -12,7 +12,7 @@ namespace Line.Framework.Graphics;
 /// （<see cref="ResourceKind.TextureSampler"/> 的「纹理 + 采样器」在抽象层已是一个元素）。
 /// </para>
 /// </summary>
-public readonly struct ResourceBinding
+public readonly struct ResourceBinding : IEquatable<ResourceBinding>
 {
     /// <summary>TextureSampler 槽位用。</summary>
     public ITexture Texture { get; }
@@ -51,4 +51,31 @@ public readonly struct ResourceBinding
         Buffer is not null
             ? $"Buffer({Buffer.Name ?? Buffer.GetType().Name})"
             : $"Texture({Texture?.Name ?? Texture?.GetType().Name})";
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// 三个载体都按<b>引用</b>比较：纹理 / 采样器 / 缓冲都是 GPU 对象，
+    /// “是不是同一个”才是绑定意义上的相等。
+    /// </remarks>
+    public bool Equals(ResourceBinding other) =>
+        ReferenceEquals(other.Texture, Texture)
+        && ReferenceEquals(other.Sampler, Sampler)
+        && ReferenceEquals(other.Buffer, Buffer);
+
+    /// <inheritdoc/>
+    public override bool Equals(object obj) => obj is ResourceBinding other && Equals(other);
+
+    /// <inheritdoc/>
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(GraphicsEquality.RefHash(Texture));
+        hash.Add(GraphicsEquality.RefHash(Sampler));
+        hash.Add(GraphicsEquality.RefHash(Buffer));
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(ResourceBinding a, ResourceBinding b) => a.Equals(b);
+
+    public static bool operator !=(ResourceBinding a, ResourceBinding b) => !a.Equals(b);
 }

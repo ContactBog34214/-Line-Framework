@@ -25,7 +25,7 @@ namespace Line.Framework.Graphics;
 /// 显式给出时必须与纹理尺寸一致，否则后端会拒绝（附件尺寸必须统一）。
 /// </para>
 /// </summary>
-public struct RenderTargetCreateInfo
+public struct RenderTargetCreateInfo : IEquatable<RenderTargetCreateInfo>
 {
     /// <summary>宽度（像素）。提交已有纹理且尺寸一致时可留 0。</summary>
     public uint Width { get; set; }
@@ -75,4 +75,41 @@ public struct RenderTargetCreateInfo
     /// 提交已有纹理时必须与纹理的采样数一致。
     /// </summary>
     public SampleCount SampleCount { get; set; }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// <see cref="ColorTextures"/> 与 <see cref="DepthTexture"/> 按<b>引用</b>比较，
+    /// 其余按值比较 —— 前者是“用哪块纹理”，后者是“用什么格式建”。
+    /// </remarks>
+    public readonly bool Equals(RenderTargetCreateInfo other) =>
+        other.Width == Width
+        && other.Height == Height
+        && other.SampleCount == SampleCount
+        && other.DepthFormat == DepthFormat
+        && GraphicsEquality.ArraysEqual(other.ColorFormats, ColorFormats)
+        && ReferenceEquals(other.DepthTexture, DepthTexture)
+        && GraphicsEquality.ArraysEqual(other.ColorTextures, ColorTextures);
+
+    /// <inheritdoc/>
+    public readonly override bool Equals(object obj) =>
+        obj is RenderTargetCreateInfo other && Equals(other);
+
+    /// <inheritdoc/>
+    public readonly override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Width);
+        hash.Add(Height);
+        hash.Add(SampleCount);
+        hash.Add(DepthFormat);
+        hash.Add(GraphicsEquality.ArrayHash(ColorFormats));
+        hash.Add(GraphicsEquality.RefHash(DepthTexture));
+        hash.Add(GraphicsEquality.ArrayHash(ColorTextures));
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(RenderTargetCreateInfo a, RenderTargetCreateInfo b) => a.Equals(b);
+
+    public static bool operator !=(RenderTargetCreateInfo a, RenderTargetCreateInfo b) =>
+        !a.Equals(b);
 }

@@ -69,8 +69,8 @@ public sealed class UIClipItem : PipelineItem<LayoutContext>
             return true;
 
         var size = ctx.ContainerSize;
-        Vector2 pos = Position.Value.offset + Position.Value.scale * size;
-        Vector2 dim = Size.Value.offset + Size.Value.scale * size;
+        Vector2 pos = Position.Value.Offset + Position.Value.Scale * size;
+        Vector2 dim = Size.Value.Offset + Size.Value.Scale * size;
 
         var clip = new UIRect(pos, dim);
 

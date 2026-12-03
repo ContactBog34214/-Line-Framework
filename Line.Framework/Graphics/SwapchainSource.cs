@@ -15,7 +15,7 @@ namespace Line.Framework.Graphics
     /// Win32 → Surface = HWND, Connection = HINSTANCE。
     /// </para>
     /// </summary>
-    public struct SwapchainSource
+    public struct SwapchainSource : IEquatable<SwapchainSource>
     {
         /// <summary>主窗口句柄（含义由 <see cref="Kind"/> 决定）。</summary>
         public nint Surface { get; set; }
@@ -25,6 +25,28 @@ namespace Line.Framework.Graphics
 
         /// <summary>窗口来源类型，决定上面两个指针如何解释。</summary>
         public NativeWindowKind Kind { get; set; }
+
+        /// <inheritdoc/>
+        public readonly bool Equals(SwapchainSource other) =>
+            other.Surface == Surface && other.Connection == Connection && other.Kind == Kind;
+
+        /// <inheritdoc/>
+        public readonly override bool Equals(object obj) =>
+            obj is SwapchainSource other && Equals(other);
+
+        /// <inheritdoc/>
+        public readonly override int GetHashCode()
+        {
+            var hash = new HashCode();
+            hash.Add(Surface);
+            hash.Add(Connection);
+            hash.Add(Kind);
+            return hash.ToHashCode();
+        }
+
+        public static bool operator ==(SwapchainSource a, SwapchainSource b) => a.Equals(b);
+
+        public static bool operator !=(SwapchainSource a, SwapchainSource b) => !a.Equals(b);
     }
 
     /// <summary>

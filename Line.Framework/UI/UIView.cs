@@ -123,8 +123,8 @@ public sealed class UIView
     /// </summary>
     public void ResetRect(Vector2 containerSize)
     {
-        Vector2 size = SourceSize.offset + SourceSize.scale * containerSize;
-        Vector2 pos = SourcePosition.offset + SourcePosition.scale * containerSize - Origin * size;
+        Vector2 size = SourceSize.Offset + SourceSize.Scale * containerSize;
+        Vector2 pos = SourcePosition.Offset + SourcePosition.Scale * containerSize - Origin * size;
         Rect = new UIRect(pos, size);
     }
 

@@ -13,7 +13,7 @@ namespace Line.Framework.Graphics;
 /// 这些转换由后端自动完成。
 /// </para>
 /// </summary>
-public struct ShaderCreateInfo
+public struct ShaderCreateInfo : IEquatable<ShaderCreateInfo>
 {
     /// <summary>
     /// 着色器阶段。<b>必须恰好指定一位</b>，否则赋值时就抛异常
@@ -49,4 +49,50 @@ public struct ShaderCreateInfo
     /// </para>
     /// </summary>
     public IResourceLayout ResourceLayout { get; set; }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// <see cref="Bytes"/> 逐字节比较（着色器源码 / SPIR-V 都是不可变输入，
+    /// 内容相等就是可复用）；<see cref="ResourceLayout"/> 是 GPU 对象，按引用比较。
+    /// </remarks>
+    public readonly bool Equals(ShaderCreateInfo other) =>
+        other.Stage == Stage
+        && string.Equals(other.EntryPoint, EntryPoint, StringComparison.Ordinal)
+        && ReferenceEquals(other.ResourceLayout, ResourceLayout)
+        && SpanEquals(other.Bytes, Bytes);
+
+    /// <inheritdoc/>
+    public readonly override bool Equals(object obj) =>
+        obj is ShaderCreateInfo other && Equals(other);
+
+    /// <inheritdoc/>
+    public readonly override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Stage);
+        hash.Add(EntryPoint, StringComparer.Ordinal);
+        hash.Add(GraphicsEquality.RefHash(ResourceLayout));
+
+        if (Bytes is not null)
+        {
+            hash.Add(Bytes.Length);
+            foreach (var b in Bytes)
+                hash.Add(b);
+        }
+
+        return hash.ToHashCode();
+    }
+
+    private static bool SpanEquals(byte[] a, byte[] b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+        if (a is null || b is null)
+            return false;
+        return a.AsSpan().SequenceEqual(b);
+    }
+
+    public static bool operator ==(ShaderCreateInfo a, ShaderCreateInfo b) => a.Equals(b);
+
+    public static bool operator !=(ShaderCreateInfo a, ShaderCreateInfo b) => !a.Equals(b);
 }

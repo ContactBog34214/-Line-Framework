@@ -12,7 +12,7 @@ namespace Line.Framework.Graphics;
 /// </list>
 /// </para>
 /// </summary>
-public struct BufferCreateInfo
+public struct BufferCreateInfo : IEquatable<BufferCreateInfo>
 {
     /// <summary>缓冲大小（字节）。必须显式赋值，0 会被后端拒绝。</summary>
     public ulong SizeInBytes { get; set; }
@@ -25,4 +25,28 @@ public struct BufferCreateInfo
     /// 0 表示不是结构化缓冲。
     /// </summary>
     public uint StructureByteStride { get; set; }
+
+    public bool Equals(BufferCreateInfo other)
+    {
+        return other.SizeInBytes == SizeInBytes
+            && other.StructureByteStride == StructureByteStride
+            && other.Usage == Usage;
+    }
+
+    /// <inheritdoc/>
+    public override bool Equals(object obj) => obj is BufferCreateInfo other && Equals(other);
+
+    /// <inheritdoc/>
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(SizeInBytes);
+        hash.Add(Usage);
+        hash.Add(StructureByteStride);
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(BufferCreateInfo a, BufferCreateInfo b) => a.Equals(b);
+
+    public static bool operator !=(BufferCreateInfo a, BufferCreateInfo b) => !a.Equals(b);
 }
