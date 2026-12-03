@@ -261,10 +261,7 @@ public class UIInput : UIContainer
     private void UpdateTextShift()
     {
         // 只在文本或字号变化时重算（要建字形纹理，别每帧来一次）。
-        if (
-            ReferenceEquals(_shiftCacheText, _textValue)
-            && _shiftCacheFontSize == FontSize
-        )
+        if (ReferenceEquals(_shiftCacheText, _textValue) && _shiftCacheFontSize == FontSize)
             return;
 
         _shiftCacheText = _textValue;
@@ -314,10 +311,7 @@ public class UIInput : UIContainer
     /// </summary>
     private Vector2 ContentSize()
     {
-        if (
-            ReferenceEquals(_contentCacheText, _textValue)
-            && _contentCacheFontSize == FontSize
-        )
+        if (ReferenceEquals(_contentCacheText, _textValue) && _contentCacheFontSize == FontSize)
             return _contentSizeCache;
 
         // 字体没就绪时度量恒为 0，不能把这份假结果缓存下来。
@@ -357,10 +351,7 @@ public class UIInput : UIContainer
         float maxX = MathF.Max(0f, content.X - viewSize.X + CursorWidth);
         float maxY = MathF.Max(0f, content.Y - viewSize.Y);
 
-        var clamped = new Vector2(
-            Math.Clamp(Offset.X, 0f, maxX),
-            Math.Clamp(Offset.Y, 0f, maxY)
-        );
+        var clamped = new Vector2(Math.Clamp(Offset.X, 0f, maxX), Math.Clamp(Offset.Y, 0f, maxY));
 
         // 只在真的变化时写：Offset 的 setter 会一路传到 UIText.Offset，
         // 那里会让内容缓存失效。
@@ -378,9 +369,7 @@ public class UIInput : UIContainer
         var viewSize = view.Rect.Size;
         var content = ContentSize();
 
-        return horizontal
-            ? content.X - viewSize.X + CursorWidth > 0f
-            : content.Y - viewSize.Y > 0f;
+        return horizontal ? content.X - viewSize.X + CursorWidth > 0f : content.Y - viewSize.Y > 0f;
     }
 
     #endregion
@@ -490,16 +479,12 @@ public class UIInput : UIContainer
         // 按住 Shift 交换滚动轴：竖滚当横滚、横滚当竖滚。
         // 很多鼠标只有竖直滚轮，这是横向查看长行的唯一手段（与终端 / 浏览器一致）。
         bool swapAxis =
-            _root != null
-            && (_root.IsKeyDown(KeyCode.LShift) || _root.IsKeyDown(KeyCode.RShift));
+            _root != null && (_root.IsKeyDown(KeyCode.LShift) || _root.IsKeyDown(KeyCode.RShift));
 
         if (swapAxis)
             delta = new Vector2(delta.Y, delta.X);
 
-        Offset = new Vector2(
-            Offset.X + delta.X * ScrollRate,
-            Offset.Y - delta.Y * ScrollRate
-        );
+        Offset = new Vector2(Offset.X + delta.X * ScrollRate, Offset.Y - delta.Y * ScrollRate);
 
         // 滚轮是最容易越界的入口：不夹的话会一路滚出内容区。
         ClampOffset();
@@ -791,9 +776,10 @@ public class UIInput : UIContainer
             return _textValue.Length;
 
         // 优先用已记住的列偏好；没有就取当前光标的文本空间 X。
-        float x = _desiredColumnX >= 0f
-            ? _desiredColumnX
-            : _text.GetWhereIndexCharIs(_textValue, _caretIndex).X;
+        float x =
+            _desiredColumnX >= 0f
+                ? _desiredColumnX
+                : _text.GetWhereIndexCharIs(_textValue, _caretIndex).X;
 
         _desiredColumnX = x;
 
@@ -1064,11 +1050,11 @@ public class UIInput : UIContainer
     private static void SetSlot(UIWidget w, Vector2 pos, Vector2 size, bool visible)
     {
         var curPos = w.Position.Value;
-        if (curPos.offset != pos || curPos.scale != Vector2.Zero)
+        if (curPos.Offset != pos || curPos.Scale != Vector2.Zero)
             w.Position = new Coord2(pos, Vector2.Zero);
 
         var curSize = w.Size.Value;
-        if (curSize.offset != size || curSize.scale != Vector2.Zero)
+        if (curSize.Offset != size || curSize.Scale != Vector2.Zero)
             w.Size = new Coord2(size, Vector2.Zero);
 
         if (w.Visible.Value != visible)

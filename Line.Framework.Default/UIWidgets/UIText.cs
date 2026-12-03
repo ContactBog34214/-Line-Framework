@@ -38,7 +38,79 @@ public sealed class UIText : UIWidget
     private bool _reportedNoGlyph;
 
     private DynamicValue<string> _text = new("");
-    private DynamicValue<float> _fontSize = 48;
+
+    private DynamicValue<float?> _displaySize;
+
+    /// <summary>
+    /// 显示字号：文本<b>实际画出来</b>多大。
+    /// <para>
+    /// 与 <see cref="FontSize"/> 的分工：
+    /// <list type="bullet">
+    /// <item><see cref="FontSize"/> 是<b>构建</b>字号 —— 字形按它光栅化，排版按它计算；</item>
+    /// <item>本属性是<b>显示</b>字号 —— 只把最终顶点等比缩放，不重新光栅化。</item>
+    /// </list>
+    /// 所以改本属性<b>不会产生新的字形纹理</b>，适合做平滑动画；
+    /// 而改 <see cref="FontSize"/> 会按新尺寸重新光栅化（更清晰，但会新增缓存项）。
+    /// </para>
+    /// <para>为 <c>null</c>（默认）或不大于 0 时，显示字号等于 <see cref="FontSize"/>。</para>
+    /// </summary>
+    /// <remarks>
+    /// 只影响绘制与度量，<b>不影响</b> <see cref="AutoBreakLine"/> 的断行结果 ——
+    /// 断行在构建空间判定，缩放比例是等比的，所以换行位置不会跳。
+    /// </remarks>
+    public DynamicValue<float?> DisplaySize
+    {
+        get => _displaySize;
+        set
+        {
+            if (ReferenceEquals(_displaySize, value))
+                return;
+
+            // 换实例要搬家：否则旧的 lambda / 值会继续被 OnChange 引用。
+            if (_displaySize != null)
+                _displaySize.OnChange -= HandleDisplaySizeChanged;
+
+            _displaySize = value;
+
+            if (_displaySize != null)
+                _displaySize.OnChange += HandleDisplaySizeChanged;
+
+            NotifyDisplaySizeChanged();
+        }
+    }
+
+    private void HandleDisplaySizeChanged(float? value) => NotifyDisplaySizeChanged();
+
+    private void NotifyDisplaySizeChanged() => InvalidateContent();
+
+    /// <summary>
+    /// 显示 / 构建的比例。<c>1</c> 表示两者一致。
+    /// <para>
+    /// 布局与度量都在「构建空间」里算（用 <see cref="FontSize"/>），
+    /// 最后写顶点时统一乘这个比例。所以改它<b>不会重新光栅化字形</b>，
+    /// 也不会新建纹理缓存 —— 只是顶点坐标与尺寸等比放大缩小。
+    /// </para>
+    /// </summary>
+    private float DisplayScale
+    {
+        get
+        {
+            var display = _displaySize?.Value;
+            if (display is not { } d || d <= 0f)
+                return 1f;
+
+            return d / BuildFontSize;
+        }
+    }
+
+    /// <summary>
+    /// 构建字号：字形光栅化与排版的基准，等于 <see cref="FontSize"/>。
+    /// <para>
+    /// <b>不要用它算“画出来多大”</b> —— 那要乘 <see cref="DisplayScale"/>。
+    /// 所有度量函数都已经处理过这层换算，外部直接用公开 API 即可。
+    /// </para>
+    /// </summary>
+    private float BuildFontSize => MathF.Max(_fontSize.Value, 1f);
 
     public UIText(ResourceManager manager)
     {
@@ -65,16 +137,50 @@ public sealed class UIText : UIWidget
         }
     }
 
+    private DynamicValue<float> _fontSize = 48;
+
     /// <summary>字号（支持浮点）。改动会让内容失效。</summary>
+    /// <remarks>
+    /// 这里订阅了 <c>OnChange</c>：<see cref="DynamicValue{T}"/> 可以是 lambda，
+    /// 每帧取值不同 —— 不订阅的话「字号随动画变化」永远渲染不出来。
+    /// </remarks>
     public DynamicValue<float> FontSize
     {
         get => _fontSize;
         set
         {
+            if (ReferenceEquals(_fontSize, value))
+                return;
+
+            if (_fontSize != null)
+                _fontSize.OnChange -= HandleFontSizeChanged;
+
             _fontSize = value ?? new(48f);
+            _fontSize.OnChange += HandleFontSizeChanged;
+
             InvalidateContent();
         }
     }
+
+    private void HandleFontSizeChanged(float value) => InvalidateContent();
+
+    /// <summary>取消 <see cref="DisplaySize"/>，恢复「显示 = 构建」。</summary>
+    public void ClearDisplaySize() => DisplaySize = null;
+
+    /// <summary>
+    /// 按倍数设置显示字号（相对当前的 <see cref="FontSize"/>）。
+    /// <para>
+    /// 注意这是<b>一次性快照</b>：它把 <c>FontSize × scale</c> 算成绝对值写进
+    /// <see cref="DisplaySize"/>。之后改 <see cref="FontSize"/> 不会让倍数跟着变 ——
+    /// 想要“始终是 1.5 倍”请每次改字号后重新调用，或直接用
+    /// <c>DisplaySize = new(() =&gt; FontSize.Value * 1.5f)</c> 这种 lambda。
+    /// </para>
+    /// </summary>
+    /// <param name="scale">倍数，例如 1.5f 表示放大 50%</param>
+    public void SetDisplayScale(float scale) =>
+        DisplaySize = new DynamicValue<float?>(
+            BuildFontSize * MathF.Max(scale, 0.01f)
+        );
 
     /// <summary>文本内容。</summary>
     public DynamicValue<string> Text
@@ -152,8 +258,6 @@ public sealed class UIText : UIWidget
             InvalidateContent();
         }
     }
-
-    private float RequestedFontSize => MathF.Max(_fontSize.Value, 1f);
 
     #endregion
 
@@ -242,26 +346,33 @@ public sealed class UIText : UIWidget
 
     #region 度量
 
-    /// <summary>单行文本框高度（ascender - descender）。</summary>
-    public float GetLineBoxHeight()
+    // 说明：本区所有 <c>Build*</c> 私有方法返回「构建空间」的值（按 FontSize 排版）；
+    // 公开方法把它们乘上 DisplayScale，返回「显示空间」的值 ——
+    // 也就是调用方真正看到、能用来做布局与命中判定的尺寸。
+
+    /// <summary>构建空间的单行框高度（ascender - descender）。</summary>
+    private float BuildLineBoxHeight()
     {
         var font = FirstLoadedFont();
         if (font == null)
             return 0;
 
-        float fs = RequestedFontSize;
+        float fs = BuildFontSize;
         return font.GetAscender(fs) - font.GetDescender(fs);
     }
 
-    /// <summary>基线到字体声明顶端（ascender）的距离。</summary>
+    /// <summary>单行文本框高度（显示空间）。</summary>
+    public float GetLineBoxHeight() => BuildLineBoxHeight() * DisplayScale;
+
+    /// <summary>基线到字体声明顶端（ascender）的距离（显示空间）。</summary>
     public float GetAscender()
     {
         var font = FirstLoadedFont();
-        return font == null ? 0f : font.GetAscender(RequestedFontSize);
+        return font == null ? 0f : font.GetAscender(BuildFontSize) * DisplayScale;
     }
 
     /// <summary>
-    /// 一段文本的字形相对基线最多往上超出多少（正值表示高于基线）。
+    /// 一段文本的字形相对基线最多往上超出多少（显示空间，正值表示高于基线）。
     /// <para>
     /// <b>为什么不能直接用 ascender</b>：<c>BearingY</c> 是字形位图框相对基线的偏移，
     /// 它可以超出字体在 hhea 里声明的 ascender 线 —— CJK 字体尤其明显
@@ -280,7 +391,7 @@ public sealed class UIText : UIWidget
         if (first == null)
             return 0f;
 
-        float fs = RequestedFontSize;
+        float fs = BuildFontSize;
         float minBearingY = 0f;
 
         foreach (char c in line)
@@ -303,29 +414,31 @@ public sealed class UIText : UIWidget
                 minBearingY = bearing;
         }
 
-        // 字形顶端 = 基线 + BearingY；取负得到“高出基线多少”。
-        return -minBearingY;
+        // 字形顶端 = 基线 + BearingY；取负得到“高出基线多少”，再换算到显示空间。
+        return -minBearingY * DisplayScale;
     }
 
-    /// <summary>行与行之间的 baseline 前进量。</summary>
-    public float GetLineStep()
+    /// <summary>构建空间的行距。</summary>
+    private float BuildLineStep()
     {
         var font = FirstLoadedFont();
         if (font == null)
             return 0;
 
-        float fs = RequestedFontSize;
-        return font.GetLineHeight(fs) * LineSpacing;
+        return font.GetLineHeight(BuildFontSize) * LineSpacing;
     }
 
-    /// <summary>测量一段文本（不读自身 Size，因此不会与布局形成循环依赖）。</summary>
-    public Vector2 GetTextSize(string s)
+    /// <summary>行与行之间的 baseline 前进量（显示空间）。</summary>
+    public float GetLineStep() => BuildLineStep() * DisplayScale;
+
+    /// <summary>构建空间的文本尺寸。</summary>
+    private Vector2 BuildTextSize(string s)
     {
         var first = FirstLoadedFont();
         if (first == null)
             return Vector2.Zero;
 
-        float fs = RequestedFontSize;
+        float fs = BuildFontSize;
 
         if (string.IsNullOrEmpty(s))
             return new Vector2(0, first.GetAscender(fs) - first.GetDescender(fs));
@@ -361,7 +474,12 @@ public sealed class UIText : UIWidget
         return new Vector2(maxWidth, height);
     }
 
-    /// <summary>第 <paramref name="index"/> 个字符之前的插入点位置（局部空间）。</summary>
+    /// <summary>
+    /// 测量一段文本（显示空间；不读自身 Size，因此不会与布局形成循环依赖）。
+    /// </summary>
+    public Vector2 GetTextSize(string s) => BuildTextSize(s) * DisplayScale;
+
+    /// <summary>第 <paramref name="index"/> 个字符之前的插入点位置（显示空间）。</summary>
     public Vector2 GetWhereIndexCharIs(string text, int index)
     {
         if (string.IsNullOrEmpty(text))
@@ -374,13 +492,17 @@ public sealed class UIText : UIWidget
 
         string currentLine = lines.Length > 0 ? lines[^1] : "";
 
-        float x = GetTextSize(currentLine).X;
-        float y = Math.Max(lines.Length - 1, 0) * GetLineStep();
+        float x = BuildTextSize(currentLine).X * DisplayScale;
+        float y = Math.Max(lines.Length - 1, 0) * BuildLineStep() * DisplayScale;
 
         return new Vector2(x, y);
     }
 
-    /// <summary>按控件宽度自动换行（只用字体度量，不建字形纹理）。</summary>
+    /// <summary>
+    /// 按控件宽度自动换行（只用字体度量，不建字形纹理）。
+    /// </summary>
+    /// <param name="source">原文</param>
+    /// <param name="availableWidth">可用宽度（<b>显示空间</b>）</param>
     public string BreakLines(string source, float availableWidth)
     {
         if (!AutoBreakLine || string.IsNullOrEmpty(source) || availableWidth <= 0)
@@ -390,7 +512,11 @@ public sealed class UIText : UIWidget
         if (first == null)
             return source;
 
-        float fs = RequestedFontSize;
+        // 断行在构建空间判定：把显示空间的可用宽度换算回去。
+        // 缩放是等比的，所以换行位置不随 DisplaySize 变化 —— 动画时不会跳行。
+        float buildWidth = availableWidth / MathF.Max(DisplayScale, 1e-4f);
+
+        float fs = BuildFontSize;
         var sb = new System.Text.StringBuilder(source.Length + 16);
         float current = 0;
 
@@ -413,7 +539,7 @@ public sealed class UIText : UIWidget
 
             float advance = AdvanceOf(font, c, fs);
 
-            if (current > 0 && current + advance > availableWidth)
+            if (current > 0 && current + advance > buildWidth)
             {
                 sb.Append('\n');
                 current = 0;
@@ -465,7 +591,17 @@ public sealed class UIText : UIWidget
 
         _reportedNoFont = false;
 
-        float fs = RequestedFontSize;
+        // ---- 构建空间排版，最后统一缩放到显示空间 ----
+        //
+        // 全部计算都在「构建空间」里进行（字号 = BuildFontSize，尺寸 = buildSize），
+        // 只在写出顶点时乘 displayScale。这样改 DisplaySize 不会重新光栅化，
+        // 也不会让行距 / 断行结果跟着抖。
+        float fs = BuildFontSize;
+        float displayScale = DisplayScale;
+
+        // 传入的 size / offset 是显示空间 → 换算回构建空间
+        var buildSize = size / MathF.Max(displayScale, 1e-4f);
+        var buildOffset = offset / MathF.Max(displayScale, 1e-4f);
 
         string text = BreakLines(_text.Value ?? "", size.X);
         string[] lines = text.Split('\n');
@@ -478,12 +614,13 @@ public sealed class UIText : UIWidget
         float blockHeight = ascender - descender + (lines.Length - 1) * lineStep;
 
         float baselineY =
-            YAlignment == Alignment.Center ? (size.Y - blockHeight) / 2f + ascender
-            : YAlignment == Alignment.Right ? size.Y + descender - (lines.Length - 1) * lineStep
+            YAlignment == Alignment.Center ? (buildSize.Y - blockHeight) / 2f + ascender
+            : YAlignment == Alignment.Right
+                ? buildSize.Y + descender - (lines.Length - 1) * lineStep
             : ascender;
 
         var baseline = new Vector2(0, baselineY);
-        ResetLineX(lines[0], ref baseline, size);
+        ResetLineX(lines[0], ref baseline, buildSize);
 
         int lineIndex = 0;
         bool skipLine = false;
@@ -499,7 +636,7 @@ public sealed class UIText : UIWidget
                     break;
 
                 baseline.Y += lineStep;
-                ResetLineX(lines[lineIndex], ref baseline, size);
+                ResetLineX(lines[lineIndex], ref baseline, buildSize);
                 skipLine = false;
                 continue;
             }
@@ -507,16 +644,17 @@ public sealed class UIText : UIWidget
             if (skipLine)
                 continue;
 
-            // 整行已在控件上方之外
-            if (baseline.Y + offset.Y + descender < 0)
+            // 整行已在控件上方之外（构建空间判定）
+            if (baseline.Y + buildOffset.Y + descender < 0)
                 continue;
 
             if (c == ' ')
             {
                 var spaceFont = SelectFont(c);
-                baseline.X += spaceFont != null
-                    ? spaceFont.SpaceWidth * fs * LetterSpacing
-                    : fs * 0.25f * LetterSpacing;
+                baseline.X +=
+                    spaceFont != null
+                        ? spaceFont.SpaceWidth * fs * LetterSpacing
+                        : fs * 0.25f * LetterSpacing;
                 continue;
             }
 
@@ -532,37 +670,43 @@ public sealed class UIText : UIWidget
                 continue;
             }
 
-            // glyph 的 bitmap 按 ceil(fontSize) 光栅化，这里换算到目标字号。
-            float scale = fs / MathF.Max(glyph.FontSize, 1f);
+            // glyph 的 bitmap 按 ceil(buildFontSize) 光栅化，这里换算到构建字号。
+            float glyphScale = fs / MathF.Max(glyph.FontSize, 1f);
 
-            var position =
+            var buildPos =
                 new Vector2(
-                    baseline.X + glyph.BearingX * scale,
-                    baseline.Y + glyph.BearingY * scale
-                ) + offset;
+                    baseline.X + glyph.BearingX * glyphScale,
+                    baseline.Y + glyph.BearingY * glyphScale
+                ) + buildOffset;
 
-            var glyphSize = new Vector2(glyph.Width * scale, glyph.Height * scale);
+            var buildGlyphSize = new Vector2(glyph.Width * glyphScale, glyph.Height * glyphScale);
 
             bool draw = true;
-            if (position.X > size.X)
+            if (buildPos.X > buildSize.X)
             {
                 draw = false;
                 skipLine = true;
             }
-            if (position.X + glyphSize.X < 0)
+            if (buildPos.X + buildGlyphSize.X < 0)
                 draw = false;
-            if (position.Y + glyphSize.Y < 0)
+            if (buildPos.Y + buildGlyphSize.Y < 0)
                 draw = false;
-            if (position.Y > size.Y)
+            if (buildPos.Y > buildSize.Y)
                 draw = false;
 
             if (draw && glyph.ResourceSet != null)
             {
-                writer.Quad(position, glyphSize, col, glyph.ResourceSet);
+                // 唯一一处换算到显示空间：位置与尺寸一起乘。
+                writer.Quad(
+                    buildPos * displayScale,
+                    buildGlyphSize * displayScale,
+                    col,
+                    glyph.ResourceSet
+                );
                 anyGlyphDrawn = true;
             }
 
-            baseline.X += glyph.Advance * scale * LetterSpacing;
+            baseline.X += glyph.Advance * glyphScale * LetterSpacing;
         }
 
         // 有文字却一个字形都没画出来（字体句柄为空 / 纹理未就绪）：
@@ -585,7 +729,8 @@ public sealed class UIText : UIWidget
         }
     }
 
-    private void ResetLineX(string line, ref Vector2 baseline, Vector2 size)
+    /// <summary>按对齐方式设定一行的起始 X（<paramref name="size"/> 与结果是构建空间）。</summary>
+    private void ResetLineX(string line, ref Vector2 baseline, Vector2 buildSize)
     {
         if (XAlignment == Alignment.Left)
         {
@@ -593,8 +738,9 @@ public sealed class UIText : UIWidget
             return;
         }
 
-        float width = GetTextSize(line).X;
-        baseline.X = XAlignment == Alignment.Center ? (size.X - width) / 2f : size.X - width;
+        float width = BuildTextSize(line).X;
+        baseline.X =
+            XAlignment == Alignment.Center ? (buildSize.X - width) / 2f : buildSize.X - width;
     }
 
     #endregion
