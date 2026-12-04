@@ -76,6 +76,37 @@ public sealed class UIView
     /// <summary>是否绘制与参与命中（筛选项可改它）。</summary>
     public bool Visible = true;
 
+    /// <summary>
+    /// 缩放倍数，<b>只用于内容构建</b>（让文字按比例放大字号）。
+    /// <para>
+    /// 几何缩放已经由 <see cref="ResetRect"/> 在解析 <c>offset</c> 时完成，
+    /// 所以 <see cref="Rect"/> 就是最终矩形，绘制与命中都直接用它。
+    /// </para>
+    /// <para>
+    /// <b>含祖先累积</b>：嵌套容器的内层文字也要按总倍数重新光栅化，
+    /// 否则深层文字会是被拉伸的糊图。
+    /// </para>
+    /// </summary>
+    public float ContentScale = 1f;
+
+    /// <summary>
+    /// 实际占据的矩形 —— <b>就是 <see cref="Rect"/> 本身</b>。
+    /// <para>
+    /// 保留这个属性名是为了让命中测试的代码读起来更清楚（“命中用的范围”），
+    /// 数值上与 <see cref="Rect"/> 完全一致：缩放已在解析阶段折进矩形了。
+    /// </para>
+    /// </summary>
+    public UIRect HitRect => Rect;
+
+    /// <summary>
+    /// 内容构建时使用的尺寸。
+    /// <para>
+    /// 几何（<see cref="Rect"/>）已包含缩放 —— 容器在 <see cref="ResetRect"/>
+    /// 时就把 offset 乘上了缩放倍数，所以这里直接返回 <see cref="Rect"/>.Size。
+    /// </para>
+    /// </summary>
+    public Vector2 RenderSize => Rect.Size;
+
     #endregion
 
     #region 交互状态（view 独占）
@@ -117,20 +148,66 @@ public sealed class UIView
 
     /// <summary>
     /// 把未解析的位置 / 尺寸参数按容器尺寸解析成矩形（“忠于原位”）。
-    /// <para>
-    /// 解析顺序是<b>先尺寸、后位置</b> —— 位置要减掉 <c>Origin * 自身尺寸</c>。
-    /// </para>
     /// </summary>
-    public void ResetRect(Vector2 containerSize)
+    /// <param name="containerSize">容器尺寸（<b>布局空间</b>，未缩放）</param>
+    /// <param name="offsetScale">
+    /// 缩放倍数（来自父容器的累积 <c>Scale</c>）。
+    /// <para>
+    /// <b>整个矩形都乘它</b>，包括 <c>Coord2.scale</c> 部分。原因：
+    /// </para>
+    /// <para>
+    /// 如果只乘 offset，矩形的三个项会落在两种空间里
+    /// （<c>offset×S</c> 在缩放空间、<c>scale×容器尺寸</c> 在未缩放空间），
+    /// 相减得到的 <see cref="Rect"/> 坐标没有一致语义 —— 表现为
+    /// 「用百分比铺满的子项比父容器小一圈」「点击位置对不上」。
+    /// </para>
+    /// <para>
+    /// 全乘之后，<see cref="Rect"/> 完全处在「缩放空间」（= 屏幕空间），
+    /// 而 <see cref="LayoutSize"/> 保留未缩放值供内部排版使用。
+    /// 「整体沿一个方向拉大」的问题由根容器的布局尺寸除 <c>S</c> 解决
+    /// （见 <c>UIRendererModule</c>），而不是靠混用两种空间。
+    /// </para>
+    /// </param>
+    public void ResetRect(Vector2 containerSize, float offsetScale = 1f)
     {
-        Vector2 size = SourceSize.Offset + SourceSize.Scale * containerSize;
-        Vector2 pos = SourcePosition.Offset + SourcePosition.Scale * containerSize - Origin * size;
-        Rect = new UIRect(pos, size);
+        // 布局空间（未缩放）下的裸矩形。容器的子项在这个空间里排版，
+        // 百分比（Coord2.scale）的基准就是它。
+        Vector2 rawSize = SourceSize.Offset + SourceSize.Scale * containerSize;
+        Vector2 rawPos =
+            SourcePosition.Offset + SourcePosition.Scale * containerSize - Origin * rawSize;
+
+        LayoutSize = rawSize;
+        Rect = new UIRect(rawPos * offsetScale, rawSize * offsetScale);
     }
 
+    /// <summary>
+    /// 布局空间尺寸（<b>未缩放</b>）。
+    /// <para>
+    /// 与 <see cref="Rect"/>.Size 的关系：<c>Rect.Size</c> 的 offset 部分被乘了
+    /// 缩放倍数，本属性没有。容器往下传给子容器时必须用它，否则子项会被缩放两次。
+    /// </para>
+    /// </summary>
+    public Vector2 LayoutSize { get; private set; }
+
     /// <summary>计算本 view 的局部 → 屏幕变换，并写入最终不透明度。</summary>
+    /// <remarks>
+    /// 两条路径：
+    /// <list type="bullet">
+    /// <item><b>可缩放</b>：几何本身就按 <see cref="HitRect"/> 算好了，矩阵不含 S ——
+    ///       顶点即最终位置，内容按大尺寸重画，清晰。</item>
+    /// <item><b>不可缩放</b>：几何仍是 <see cref="Rect"/>，在矩阵里补一个 S 把整个
+    ///       内容（含子树）拉到目标大小。用矩阵而不是逐顶点乘，是为了让
+    ///       <see cref="Matrix"/> 始终等于真实变换 —— 命中测试与输入换算都靠它。</item>
+    /// </list>
+    /// <para>
+    /// <b>容器是例外</b>：它 <see cref="UIWidget.CanScale"/> 为 <c>false</c>，
+    /// 但缩放已经通过 <c>inheritedScale</c> 分发给了它的子项 —— 若这里再乘一次 S，
+    /// 整棵子树会被缩放两遍。所以容器也走「几何已缩放」那条路，矩阵不含 S。
+    /// </para>
+    /// </remarks>
     public void UpdateTransform(in Matrix3x2 parentTransform, float parentOpacity)
     {
+        // Rect 已经是最终几何（缩放折在 offset 里），所以这里不再有任何缩放分支。
         Vector2 pivot = Rect.Size * Anchor;
 
         // p' = R(p - anchor*size) + anchor*size + position
@@ -171,13 +248,24 @@ public sealed class UIView
     /// <summary>裁剪用的工作缓冲，整帧复用（见 <see cref="VertexClipper"/> 的说明）。</summary>
     private static readonly VertexClipper SharedClipper = new();
 
-    /// <summary>把父容器坐标系的点换算到本 view 的局部坐标。</summary>
+    /// <summary>把父容器坐标系的点换算到本 view 的局部坐标（<b>显示空间</b>）。</summary>
+    /// <remarks>
+    /// 用 <see cref="HitRect"/> 而不是 <see cref="Rect"/>：缩放后控件实际占的是
+    /// 缩放后的范围，用原始矩形换算会让命中点整体偏移（表现为“看着在这儿、点不着”）。
+    /// <para>
+    /// 返回的局部坐标范围是 <c>0..HitRect.Size</c>（已含缩放），
+    /// 所以形状判定必须传 <see cref="HitRect"/>.Size —— 两处用同一个基准。
+    /// </para>
+    /// </remarks>
     public Vector2 ToLocal(Vector2 containerPoint) =>
-        Rect.ToLocal(containerPoint, Rotation, Anchor);
+        HitRect.ToLocal(containerPoint, Rotation, Anchor);
 
-    /// <summary>局部坐标是否落在本 view 的矩形内（半开区间，AABB 快速判定）。</summary>
-    public bool ContainsLocal(Vector2 local) =>
-        local.X >= 0f && local.Y >= 0f && local.X < Rect.Size.X && local.Y < Rect.Size.Y;
+    /// <summary>局部坐标（显示空间）是否落在本 view 内。</summary>
+    public bool ContainsLocal(Vector2 local)
+    {
+        var s = HitRect.Size;
+        return local.X >= 0f && local.Y >= 0f && local.X < s.X && local.Y < s.Y;
+    }
 
     /// <summary>
     /// 把<b>父容器坐标系</b>的点交给控件做形状判定（含裁剪）。
@@ -185,13 +273,14 @@ public sealed class UIView
     /// </summary>
     public bool WidgetHitTest(Vector2 parentPoint)
     {
-        if (Widget == null || !Visible || Rect.IsEmpty)
+        if (Widget == null || !Visible || HitRect.IsEmpty)
             return false;
 
         if (HasClip && !ClipRect.Contains(parentPoint))
             return false;
 
-        return Widget.HitTest(ToLocal(parentPoint), Rect.Size);
+        // 形状判定用显示空间尺寸：控件在屏幕上就是这么大。
+        return Widget.HitTest(ToLocal(parentPoint), HitRect.Size);
     }
 
     /// <summary>
@@ -204,24 +293,32 @@ public sealed class UIView
     /// </summary>
     public bool HitTestScreen(Vector2 screenPoint)
     {
-        if (Widget == null || !Visible || Rect.IsEmpty)
+        if (Widget == null || !Visible || HitRect.IsEmpty)
             return false;
 
         if (!Matrix3x2.Invert(Matrix, out var inverse))
             return false;
 
-        return Widget.HitTest(Vector2.Transform(screenPoint, inverse), Rect.Size);
+        return Widget.HitTest(Vector2.Transform(screenPoint, inverse), HitRect.Size);
     }
 
     /// <summary>确保内容缓存可用（必要时调 <see cref="UIWidget.BuildContent"/> 重建）。</summary>
     public bool EnsureContent()
     {
-        Vector2 size = Rect.Size;
+        // 缓存键用「构建尺寸」：可缩放控件是缩放后的大小（换个 scale 就重建，
+        // 于是重画出来仍然清晰）；不可缩放控件是原始大小（跨 scale 复用，只靠矩阵拉伸）。
+        Vector2 size = RenderSize;
 
         if (Cache.IsValid(Widget.ContentVersion, size))
             return Cache.HasContent;
 
         Widget.ResetContentIncomplete();
+
+        // 把缩放交给控件：可缩放控件据此把字号等乘进去，重画出正确尺寸。
+        // 用 ContentScale（累积值）—— 深层嵌套的文字也要按总倍数光栅化。
+        float previousScale = Widget.RenderScale;
+        Widget.RenderScale = Widget.CanScale ? ContentScale : 1f;
+
         var sink = Cache.BeginBuild(Widget.ContentVersion, size);
         try
         {
@@ -246,6 +343,12 @@ public sealed class UIView
             );
             return false;
         }
+        finally
+        {
+            // 一律复位：RenderScale 只在 BuildContent 期间有效，
+            // 布局阶段若读到残留值会按错误尺寸算。
+            Widget.RenderScale = previousScale;
+        }
     }
 
     /// <summary>把缓存里的局部顶点变换后写入 arena。</summary>
@@ -257,7 +360,7 @@ public sealed class UIView
     {
         LastWrittenVertices = 0;
 
-        if (!Visible || FinalOpacity <= 0f || Rect.IsEmpty)
+        if (!Visible || FinalOpacity <= 0f || HitRect.IsEmpty)
             return;
 
         // 被完全裁掉：一个顶点都不写，比“写完之后回滚”便宜。

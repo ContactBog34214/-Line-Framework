@@ -55,6 +55,10 @@ public class PerformanceChart : UIWidget
     /// <summary>每个单位采样对应多少像素高度。</summary>
     public double Multiple { get; set; } = 20;
 
+    /// <inheritdoc/>
+    /// <remarks>柱状图与刻度线都按尺寸现算，放大时重画更清晰。</remarks>
+    public override bool CanScale => true;
+
     /// <summary>
     /// 分类颜色表。
     /// <para>

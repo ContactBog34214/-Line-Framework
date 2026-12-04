@@ -37,6 +37,12 @@ public class UICircle : UIWidget
     public Vector2 Middle { get; set; } = new(0.5f);
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// 扇形是按尺寸现算的，放大时重画能得到更平滑的圆弧 —— 拉伸反而会露出多边形棱角。
+    /// </remarks>
+    public override bool CanScale => true;
+
+    /// <inheritdoc/>
     protected override void BuildContent(IVertexWriter writer, Vector2 size)
     {
         uint precision = Precision.Value;

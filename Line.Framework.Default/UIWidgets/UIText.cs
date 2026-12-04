@@ -99,18 +99,29 @@ public sealed class UIText : UIWidget
             if (display is not { } d || d <= 0f)
                 return 1f;
 
-            return d / BuildFontSize;
+            // 显示字号同样跟着容器缩放走：DisplaySize × RenderScale。
+            // 与构建字号用同一个倍数，所以“显示 / 构建”的比例保持不变 ——
+            // 缩放时不会出现“字变大了但粗细/间距比例变了”。
+            float scaledDisplay = d * MathF.Max(RenderScale, 0.01f);
+            return scaledDisplay / BuildFontSize;
         }
     }
 
     /// <summary>
-    /// 构建字号：字形光栅化与排版的基准，等于 <see cref="FontSize"/>。
+    /// 构建字号：字形光栅化与排版的基准。
     /// <para>
-    /// <b>不要用它算“画出来多大”</b> —— 那要乘 <see cref="DisplayScale"/>。
-    /// 所有度量函数都已经处理过这层换算，外部直接用公开 API 即可。
+    /// 等于 <see cref="FontSize"/> × <see cref="UIWidget.RenderScale"/>：
+    /// 父容器把 Scale 放大到 2 倍时，这里也跟着翻倍 —— 于是字是按新尺寸
+    /// <b>重新光栅化</b>的，放大后依然清晰，而不是把旧纹理拉糊。
+    /// </para>
+    /// <para>
+    /// <b>不要用它算“画出来多大”</b> —— 那要再乘 <see cref="DisplayScale"/>。
     /// </para>
     /// </summary>
-    private float BuildFontSize => MathF.Max(_fontSize.Value, 1f);
+    private float BuildFontSize => MathF.Max(_fontSize.Value, 1f) * MathF.Max(RenderScale, 0.01f);
+
+    /// <inheritdoc/>
+    public override bool CanScale => true;
 
     public UIText(ResourceManager manager)
     {

@@ -24,6 +24,10 @@ public interface IUIContainerCompositor
     /// <param name="size">根容器尺寸（UI 空间）</param>
     /// <param name="frame">帧号（view 回收用；同一帧内多次调用应传同一个值）</param>
     /// <returns>本次写入的区间 <c>(start, count)</c></returns>
+    /// <remarks>
+    /// 根容器之上没有祖先，所以实现里传给 <c>Compose</c> 的 <c>inheritedScale</c>
+    /// 用默认的 1 —— 根自己的 <see cref="UIContainer.Scale"/> 会从这一层开始向下累乘。
+    /// </remarks>
     (int start, int count) Composite(UIContainer root, IArenaWriter arena, Vector2 size, int frame);
 }
 
@@ -42,6 +46,8 @@ public sealed class DefaultUIContainerCompositor : IUIContainerCompositor
     )
     {
         ArgumentNullException.ThrowIfNull(root);
+
+        // inheritedScale 留默认 1：根之上没有祖先。
         return root.Compose(arena, Matrix3x2.Identity, size, 1f, frame);
     }
 }

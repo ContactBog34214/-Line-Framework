@@ -57,6 +57,13 @@ public class UIImage : UIWidget
     public DynamicValue<RgbaFloat> Color { get; set; } = new(new RgbaFloat(1f, 1f, 1f, 1f));
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// 重画 = 把纹理铺到更大的矩形上，采样在更高分辨率下进行；拉伸路径虽然结果接近，
+    /// 但会和父级非等比缩放叠加，容易出现模糊。选 <c>true</c> 与 <see cref="UIBox"/> 保持一致。
+    /// </remarks>
+    public override bool CanScale => true;
+
+    /// <inheritdoc/>
     protected override void BuildContent(IVertexWriter writer, Vector2 size)
     {
         writer.Quad(Vector2.Zero, size, BackgroundColor.Value);

@@ -63,7 +63,7 @@ public class UIButton : UIBox
 
     private void HandleCursorDown(ICursor cursor)
     {
-        if (!Enabled || cursor == null || !HitScreen(cursor.Position))
+        if (!Enabled || !HitScreen(Input.CursorPosition))
             return;
 
         _pressing.Add(cursor);

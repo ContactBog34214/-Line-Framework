@@ -42,6 +42,22 @@ namespace Line.Framework.Default.App.Modules.UI
         /// <summary>上一帧写入的顶点数（诊断用）。</summary>
         public int LastVertexCount { get; private set; }
 
+        /// <summary>
+        /// 根容器 Scale 的生效值（非法值按 1）。
+        /// <para>
+        /// 指针坐标要按它换算：Scale 把内容压进逻辑空间的左上一块，
+        /// 屏幕坐标却是全屏，两者相差就是这个倍数。
+        /// </para>
+        /// </summary>
+        public float RootPointerScale
+        {
+            get
+            {
+                float s = ui?.Root?.Scale?.Value ?? 1f;
+                return s > 0f && !float.IsNaN(s) ? s : 1f;
+            }
+        }
+
         protected override void Init()
         {
             // 先解析依赖，再 base.Init()：base 会在末尾注册渲染节拍线程，
@@ -79,6 +95,14 @@ namespace Line.Framework.Default.App.Modules.UI
             if (screen.X <= 0 || screen.Y <= 0 || target.Width == 0 || target.Height == 0)
                 return;
 
+            // 根容器的「布局尺寸」= 屏幕尺寸 / 根 Scale。
+            //
+            // 子项的 Rect 全部乘了 Scale（见 UIView.ResetRect），所以：
+            //   布局尺寸 × Scale = 屏幕尺寸  →  正好铺满，不会沿某个方向溢出。
+            // 用屏幕尺寸直接当布局尺寸，Scale>1 时内容会超出屏幕右/下边界。
+            float rootScale = RootPointerScale;
+            var layoutSize = screen / MathF.Max(rootScale, 1e-6f);
+
             if (!ReferenceEquals(arenaOwner, into))
             {
                 arenaOwner = into;
@@ -96,13 +120,14 @@ namespace Line.Framework.Default.App.Modules.UI
 
             try
             {
-                var (_, count) = Compositor.Composite(ui.Root, arena, screen, frame);
+                var (_, count) = Compositor.Composite(ui.Root, arena, layoutSize, frame);
                 LastVertexCount = count;
 
                 // 第 2 帧起布局才真正可用（第 1 帧 PrepareViews 刚建 view）。
                 if (frame == 2 || frame % 600 == 0)
                     Log.Debug(
-                        $"[UIRenderer] frame={frame} arena={into.Count} ui={screen.X}x{screen.Y} "
+                        $"[UIRenderer] frame={frame} arena={into.Count} "
+                            + $"screen={screen.X}x{screen.Y} layout={layoutSize.X}x{layoutSize.Y} s={rootScale} "
                             + $"focus=[{string.Join(",", ui.Root.Focus.Select(w => w.Name))}]"
                     );
 

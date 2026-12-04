@@ -72,7 +72,13 @@ public sealed class UIClipItem : PipelineItem<LayoutContext>
         Vector2 pos = Position.Value.Offset + Position.Value.Scale * size;
         Vector2 dim = Size.Value.Offset + Size.Value.Scale * size;
 
-        var clip = new UIRect(pos, dim);
+        // 上面算出来的是<b>布局空间</b>（未缩放）的矩形，而 ClipRect 的每个消费者
+        // —— 绘制裁剪（UIView.BuildScreenClipPolygon，用父变换）、命中
+        // （ClipRect.Contains(父空间点)）—— 拿到的都是<b>显示器空间</b>的坐标
+        // （view.Rect 已乘过缩放）。所以这里必须乘上同一个累积缩放，
+        // 否则 Scale<1 时裁剪框比实际画面大一圈，滚出可视区的行照样能被点中。
+        float scale = Container?.LayoutScale ?? 1f;
+        var clip = new UIRect(pos * scale, dim * scale);
 
         foreach (var view in ctx.Views)
         {

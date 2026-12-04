@@ -27,9 +27,29 @@ public sealed class UIWidgetInput
     /// </summary>
     public InputManager Root { get; set; }
 
+    /// <summary>
+    /// 屏幕坐标 → 逻辑坐标的折算倍数，由根容器下发。
+    /// <para>
+    /// <b>当前不参与坐标换算</b>：容器的 <c>Rect</c> 已经把缩放折进去了
+    /// （见 <c>UIView.ResetRect</c>），也就是说控件矩形本身就处在屏幕空间，
+    /// 于是命中测试与输入都直接吃屏幕坐标即可。
+    /// </para>
+    /// <para>
+    /// 保留这个属性是为了将来做「逻辑坐标与屏幕坐标分离」时用；
+    /// 现在它只作为<b>诊断/信息</b>存在，不要拿它去除坐标。
+    /// </para>
+    /// </summary>
+    public float CoordinateScale { get; set; } = 1f;
+
     private UIView View => _owner.ParentContainer?.FindView(_owner);
 
-    /// <summary>光标在 UI 空间的绝对坐标（未换算）。</summary>
+    /// <summary>
+    /// 光标坐标（屏幕空间）。
+    /// <para>
+    /// 与 <see cref="UIView.Rect"/> 同一空间 —— 后者已经把容器缩放折进
+    /// offset，所以这里的原始值可以直接参与命中测试与局部坐标换算。
+    /// </para>
+    /// </summary>
     public Vector2 CursorPosition => Root?.CursorPosition ?? default;
 
     /// <summary>

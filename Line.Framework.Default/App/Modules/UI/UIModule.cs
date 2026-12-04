@@ -172,12 +172,23 @@ namespace Line.Framework.Default.App.Modules.UI
             // 会命中根节点并让焦点永远不为空。
             Root = new UIContainer { Name = "root", TouchMode = TouchMode.Children };
             Root.PropagateRootInput(Input);
+            propagatedCoordinateScale = RootCoordinateScale;
+
+            // Root.Scale 变化要重新下发坐标换算倍数，否则「看得见但点不着」。
+            //
+            // 注意这条只覆盖「同一个 DynamicValue 的值被改」（Scale.SetValue）。
+            // `Root.Scale = 0.8f` 是<b>整体换成另一个 DynamicValue</b>，
+            // 旧对象的回调从此再也收不到 —— 所以真正的兜底在 RaiseRender 里按帧比对。
+            Root.Scale.OnChange += _ => Root.PropagateRootInput(Input);
 
             // 点击时转移输入焦点。
             //
             // 这里是**事件线程**（Wayland 下是 Application 循环线程），
             // 而命中测试要读渲染线程拥有的布局快照 —— 所以只记下坐标，
             // 由渲染线程在下一帧开头真正执行（见 TryConsumeFocusRequest）。
+            //
+            // 坐标直接用屏幕值：容器的 Rect 已经把缩放折进去（ResetRect），
+            // 命中测试吃的是屏幕坐标。
             Input.CursorDown += cursor => RequestFocus(cursor.Position);
 
             updateThread = new UIUpdateThread(this)
@@ -213,6 +224,22 @@ namespace Line.Framework.Default.App.Modules.UI
         }
 
         private bool lastTextInputDemand;
+
+        /// <summary>
+        /// 根容器的坐标折算倍数（屏幕像素 → UI 逻辑坐标）。
+        /// <para>
+        /// 与 <see cref="UIWidgetInput.CoordinateScale"/> 同一个值 ——
+        /// 两处必须一致，否则焦点与控件自己算的命中位置会差一个倍数。
+        /// </para>
+        /// </summary>
+        public float RootCoordinateScale
+        {
+            get
+            {
+                float s = Root?.Scale?.Value ?? 1f;
+                return s > 0f && !float.IsNaN(s) ? s : 1f;
+            }
+        }
 
         // ---- 焦点请求：事件线程写入，渲染线程消费 ----
         // 用「序号 + 拆分坐标」而不是直接共享一个 Vector2：
@@ -259,7 +286,26 @@ namespace Line.Framework.Default.App.Modules.UI
         /// 顺序很重要：UI 的逐帧逻辑（动画、滚动）必须先跑完，
         /// 合成器接下来采到的才是这一帧该有的状态。
         /// </summary>
-        public void RaiseRender(double milliseconds) => OnRender?.Invoke(milliseconds);
+        public void RaiseRender(double milliseconds)
+        {
+            // 坐标倍数按帧校验：`Root.Scale` 可以被赋值成<b>另一个</b>
+            // DynamicValue 实例（`ui.Root.Scale = 0.8f` 走的就是隐式转换），
+            // 那种情况下 Init 里挂的 OnChange 再也收不到通知，
+            // CoordinateScale 会永远停在旧值 —— 表现是「命中框跟着旧倍数走」。
+            //
+            // 比对一次 float 的代价可以忽略，而 PropagateRootInput 只在真的变了才跑
+            // （它会重新订阅每个控件的输入事件，不能每帧来）。
+            float current = RootCoordinateScale;
+            if (current != propagatedCoordinateScale)
+            {
+                propagatedCoordinateScale = current;
+                Root.PropagateRootInput(Input);
+            }
+
+            OnRender?.Invoke(milliseconds);
+        }
+
+        private float propagatedCoordinateScale = float.NaN;
 
         /// <summary>
         /// <b>拆除第一步：停掉更新线程。</b>

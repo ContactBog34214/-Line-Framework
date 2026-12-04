@@ -170,6 +170,7 @@ public static class SimpleGameMain
     static void BuildUI(Line.Framework.Resource.ResourceManager res)
     {
         var root = ui.Root;
+        ui.Root.Scale = 0.6f;
 
         // ---- 背景 ----
         var background = new UIBox
@@ -184,6 +185,11 @@ public static class SimpleGameMain
 
         // ---- 旋转组合：容器旋转会把子项一起带走 ----
         // 这是新体系相对旧版最直观的能力：父级变换自动叠加到子级。
+        //
+        // 子项直接在初始化器里给（Children 的顺序就是绘制顺序）。
+        // 判据很窄：「这个容器在创建的那一刻就完整拥有这几个子项」才这么写 ——
+        // 底盘与图标是同时诞生、一起旋转的一对，所以放在一起读得最清楚。
+        // 其它地方（叶子控件、根容器、后来才建的东西）仍然用 AddChild。
         var spinnerGroup = new UIContainer
         {
             Name = "SpinnerBox",
@@ -192,30 +198,27 @@ public static class SimpleGameMain
             Origin = new Vector2(0.5f, 0.5f),
             Anchor = new Vector2(0.5f, 0.5f),
             TouchMode = TouchMode.None,
+            Children =
+            [
+                new UIBox
+                {
+                    Name = "SpinnerPlate",
+                    color = new RgbaFloat(153f / 255f, 153f / 255f, 1f, 1f),
+                    Position = new Coord2(Vector2.Zero, Vector2.Zero),
+                    Size = new Coord2(Vector2.Zero, Vector2.One),
+                    TouchMode = TouchMode.None,
+                },
+                new UIImage(res)
+                {
+                    Name = "SpinnerImage",
+                    TextureId = "Icon",
+                    Position = new Coord2(new Vector2(20), Vector2.Zero),
+                    Size = new Coord2(new Vector2(SpinnerBoxSize - 40), Vector2.Zero),
+                    TouchMode = TouchMode.None,
+                },
+            ],
         };
         root.AddChild(spinnerGroup);
-
-        spinnerGroup.AddChild(
-            new UIBox
-            {
-                Name = "SpinnerPlate",
-                color = new RgbaFloat(153f / 255f, 153f / 255f, 1f, 1f),
-                Position = new Coord2(Vector2.Zero, Vector2.Zero),
-                Size = new Coord2(Vector2.Zero, Vector2.One),
-                TouchMode = TouchMode.None,
-            }
-        );
-
-        spinnerGroup.AddChild(
-            new UIImage(res)
-            {
-                Name = "SpinnerImage",
-                TextureId = "Icon",
-                Position = new Coord2(new Vector2(20), Vector2.Zero),
-                Size = new Coord2(new Vector2(SpinnerBoxSize - 40), Vector2.Zero),
-                TouchMode = TouchMode.None,
-            }
-        );
 
         // ---- 标题 ----
         var title = new UIText(res)
@@ -243,7 +246,7 @@ public static class SimpleGameMain
             Text = "点击这里输入，支持 Ctrl+V / 选区拖拽\n第二行",
             Hint = "Type something...",
             CursorColor = new RgbaFloat(1f, 1f, 1f, 0.6f),
-            Position = new Coord2(new Vector2(0, -30), new Vector2(0.34f, 1f)),
+            Position = new Coord2(new Vector2(0, -30), new Vector2(0.5f, 1f)),
             Origin = new Vector2(0.5f, 1f),
             Size = new Coord2(new Vector2(600, 180), Vector2.Zero),
         };
@@ -391,9 +394,12 @@ public static class SimpleGameMain
                     continue;
                 }
 
+                // 与光标同理：触摸点是 UI 空间坐标，写进 Position 前要换算到布局空间。
+                Vector2 dotPos = touchLayer.ToLayout(position);
+
                 if (touchDots.TryGetValue(id, out var dot))
                 {
-                    dot.Position = new Coord2(position, Vector2.Zero);
+                    dot.Position = new Coord2(dotPos, Vector2.Zero);
                     continue;
                 }
 
@@ -403,7 +409,7 @@ public static class SimpleGameMain
                     color = new RgbaFloat(1f, 1f, 1f, 0.5f),
                     Size = new Coord2(new Vector2(48), Vector2.Zero),
                     Origin = new Vector2(0.5f, 0.5f),
-                    Position = new Coord2(position, Vector2.Zero),
+                    Position = new Coord2(dotPos, Vector2.Zero),
                     TouchMode = TouchMode.None,
                 };
 
@@ -421,7 +427,12 @@ public static class SimpleGameMain
                 cursor.Visible = ui.EnableMouseRelative;
 
             if (ui.EnableMouseRelative)
-                cursor.Position = new Coord2(ui.Input.Mouse.Position, Vector2.Zero);
+            {
+                // 指针是 UI 空间坐标（窗口坐标 × UIModule.Scale），而 Position.offset
+                // 是「未缩放布局空间」—— 子项的 rect 会在布局最后乘上容器的 Scale。
+                // 所以必须先反解一次，否则 Scale<1 时光标只会走到右下角 80% 的位置。
+                cursor.Position = new Coord2(root.ToLayout(ui.Input.Mouse.Position), Vector2.Zero);
+            }
 
             float r = (float)sw.ElapsedSeconds % SpinnerBoxSpeed * 360f / SpinnerBoxSpeed;
             spinnerGroup.Rotation.SetValue(r);

@@ -43,6 +43,34 @@ public class UIContainer : UIWidget
     /// </summary>
     private Vector2 _layoutSize = new(float.NaN, float.NaN);
 
+    /// <summary>
+    /// 上一次跑布局时使用的缩放倍数。
+    /// <para>
+    /// 缩放折进了每个 view 的 Rect（<c>offset × Scale</c>），所以它和尺寸一样
+    /// 属于“布局输入”—— 变化必须重跑管线。
+    /// </para>
+    /// </summary>
+    private float _layoutScale = float.NaN;
+
+    /// <summary>
+    /// 本次布局要用的「祖先累积缩放」，由 <see cref="Compose"/> 在调
+    /// <see cref="RunLayoutIfDirty"/> 之前写入。
+    /// <para>
+    /// 单独一个字段而不是参数，是因为 <see cref="EnsurePrepared"/>（焦点路径）
+    /// 也要用同一个值 —— 焦点用的矩形必须与绘制完全一致。
+    /// </para>
+    /// </summary>
+    private float _pendingOffsetScale = 1f;
+
+    /// <summary>
+    /// 本容器的<b>布局空间尺寸</b>（未缩放），由 <see cref="Compose"/> 写入。
+    /// <para>
+    /// 与 <c>_selfView.Rect.Size</c> 的区别：后者是屏幕上实际占的大小（已缩放）。
+    /// 布局必须用未缩放的那个，否则子项的 <c>Coord2.scale</c> 百分比会被放大。
+    /// </para>
+    /// </summary>
+    private Vector2 _selfViewLayoutSize;
+
     public UIContainer()
     {
         LayoutPipeline = new Pipeline<LayoutContext>();
@@ -97,6 +125,98 @@ public class UIContainer : UIWidget
     /// </para>
     /// </summary>
     public bool LayoutDirty { get; protected internal set; } = true;
+
+    private DynamicValue<float> _scale = new(1f, false);
+
+    /// <summary>
+    /// 子项的缩放倍数，默认 1。
+    /// <para>
+    /// <b>只作用在矩形与原点的偏移上</b>（<c>offset × Scale</c>），不影响
+    /// <see cref="UIWidget.Size"/> 里的百分比部分 —— 百分比是“父尺寸的占比”，
+    /// 已经被父尺寸表达过一次，再乘一次会重复放大。
+    /// </para>
+    /// <para>
+    /// 应用时机是布局管线的固定最后一步：管线全部在未缩放空间里跑完，
+    /// 再把每个 view 的 <c>offset</c> 乘上缩放。所以管线内部的常量
+    /// （间距、内边距、对齐）不会因为缩放而失真。
+    /// </para>
+    /// <para>
+    /// 会触发重跑布局：缩放折进了 view 的 <see cref="UIView.Rect"/>，
+    /// 与“位置/尺寸改变”同级。想逐帧动画缩放也可以，代价是每帧重排。
+    /// </para>
+    /// </summary>
+    public DynamicValue<float> Scale
+    {
+        get => _scale;
+        set
+        {
+            if (ReferenceEquals(_scale, value))
+                return;
+
+            if (_scale != null)
+                _scale.OnChange -= HandleScaleChanged;
+
+            _scale = value ?? new(1f, false);
+            _scale.OnChange += HandleScaleChanged;
+
+            InvalidateContent();
+        }
+    }
+
+    private void HandleScaleChanged(float value)
+    {
+        // 缩放折进了每个 view 的 Rect（offset 部分），所以它<b>是</b>布局输入，
+        // 变化必须重跑管线 —— 与“位置/尺寸改变”同级。
+        LayoutDirty = true;
+    }
+
+    /// <summary>
+    /// 当前生效的缩放倍数，非法值（&lt;=0 / NaN）按 1 处理。
+    /// </summary>
+    protected float EffectiveScale
+    {
+        get
+        {
+            float s = _scale.Value;
+            return s > 0f && !float.IsNaN(s) ? s : 1f;
+        }
+    }
+
+    /// <summary>
+    /// 子项 <see cref="UIWidget.Position"/> 的 <c>offset</c> 所在空间相对 UI 空间的倍数
+    /// （祖先累积 × <see cref="EffectiveScale"/>）。
+    /// <para>
+    /// 布局管线全部在<b>未缩放空间</b>里跑（见 <c>RunLayoutIfDirty</c>），只在最后一步
+    /// 把每个 view 的 offset 乘上这个倍数。所以用「绝对屏幕坐标」定位直接子项时，
+    /// 必须先把坐标除以它，再写进 <c>Position</c>；直接写指针坐标会被再缩一次，
+    /// 表现为 Scale=0.8 时光标只能走到右下角 80% 的位置。
+    /// </para>
+    /// <para>
+    /// <b>命中测试不需要它</b>：<see cref="UIView.Rect"/> 已经是乘过缩放的结果，
+    /// 与指针坐标同空间（这正是两套「scale」容易搞混的地方）。
+    /// </para>
+    /// </summary>
+    public float LayoutScale => _pendingOffsetScale * EffectiveScale;
+
+    /// <summary>
+    /// UI 空间（指针 / 屏幕）坐标 → 本容器子项 <c>Position.offset</c> 所在的布局空间。
+    /// <para>
+    /// <b>只处理缩放，不处理平移</b>：适用于「用绝对屏幕坐标定位、且父级没有偏移/旋转」
+    /// 的直接子项，例如自绘光标、触摸点。父级有平移或旋转时请改用 view 的逆矩阵
+    /// （见 <see cref="UIWidgetInput"/>）。
+    /// </para>
+    /// </summary>
+    public Vector2 ToLayout(Vector2 uiPoint)
+    {
+        float s = LayoutScale;
+        return s > 0f ? uiPoint / s : uiPoint;
+    }
+
+    /// <summary>
+    /// 容器自身「按缩放重画」没有意义（它不是图形，而子项各有各的
+    /// <see cref="UIWidget.CanScale"/>）—— 恒为 <c>false</c>，整棵子树走拉伸路径。
+    /// </summary>
+    public override bool CanScale => true;
 
     /// <summary>追加一个子控件（已挂在别的容器下时会先摘下）。</summary>
     public void AddChild(UIWidget child) => InsertChild(_children.Count, child);
@@ -191,9 +311,14 @@ public class UIContainer : UIWidget
     private void DescribeSelf(System.Text.StringBuilder sb, int depth)
     {
         sb.Append(new string(' ', depth * 2))
-            .Append('"').Append(Name ?? GetType().Name).Append('"')
-            .Append('[').Append(GetType().Name).Append(']')
-            .Append(" self=").Append(_selfView.LastWrittenVertices)
+            .Append('"')
+            .Append(Name ?? GetType().Name)
+            .Append('"')
+            .Append('[')
+            .Append(GetType().Name)
+            .Append(']')
+            .Append(" self=")
+            .Append(_selfView.LastWrittenVertices)
             .Append('\n');
     }
 
@@ -212,15 +337,26 @@ public class UIContainer : UIWidget
             sb.Append(indent)
                 .Append("- \"")
                 .Append(w.Name ?? w.GetType().Name)
-                .Append("\" [").Append(w.GetType().Name).Append(']')
-                .Append(" rect=(").Append(r.Position.X.ToString("0.#"))
-                .Append(',').Append(r.Position.Y.ToString("0.#"))
-                .Append(',').Append(r.Size.X.ToString("0.#"))
-                .Append(',').Append(r.Size.Y.ToString("0.#")).Append(')')
-                .Append(" verts=").Append(view.LastWrittenVertices)
-                .Append(" vis=").Append(view.Visible)
-                .Append(" op=").Append(view.FinalOpacity.ToString("0.##"))
-                .Append(" cache=").Append(view.Cache.HasContent ? "ok" : "MISS")
+                .Append("\" [")
+                .Append(w.GetType().Name)
+                .Append(']')
+                .Append(" rect=(")
+                .Append(r.Position.X.ToString("0.#"))
+                .Append(',')
+                .Append(r.Position.Y.ToString("0.#"))
+                .Append(',')
+                .Append(r.Size.X.ToString("0.#"))
+                .Append(',')
+                .Append(r.Size.Y.ToString("0.#"))
+                .Append(')')
+                .Append(" verts=")
+                .Append(view.LastWrittenVertices)
+                .Append(" vis=")
+                .Append(view.Visible)
+                .Append(" op=")
+                .Append(view.FinalOpacity.ToString("0.##"))
+                .Append(" cache=")
+                .Append(view.Cache.HasContent ? "ok" : "MISS")
                 .Append('\n');
 
             if (w is UIContainer child)
@@ -269,6 +405,7 @@ public class UIContainer : UIWidget
 
             view.Stamp = frame;
             view.SyncFromWidget();
+
             _ordered.Add(view);
         }
 
@@ -286,19 +423,30 @@ public class UIContainer : UIWidget
 
     private void RunLayoutIfDirty()
     {
-        var size = _selfView.Rect.Size;
+        // 用<b>布局空间尺寸</b>（未缩放），不能用 _selfView.Rect.Size ——
+        // 后者的 offset 已被缩放，拿它当容器尺寸会让子项的百分比参数被放大。
+        var size = _selfViewLayoutSize;
 
-        // 尺寸变化也是脏：子项的 Coord2.scale 是“父尺寸的百分比”，
-        // 只有在跑布局时才会被解析成像素。
-        if (!LayoutDirty && _layoutSize == size)
+        // offsetScale = 祖先累积 × 本层 Scale。
+        //
+        // 累积（而不是只用本层值）是必须的：子容器的子项也是用绝对 offset 描述的，
+        // 不做累积的话，外层缩小一半后，子容器内部的内容会按原尺寸画出来并溢出。
+        float offsetScale = _pendingOffsetScale * EffectiveScale;
+
+        // 尺寸或缩放变化都要重跑：缩放折进了每个 view 的 Rect（offset 部分），
+        // 所以它<b>是</b>布局的一部分。
+        if (!LayoutDirty && _layoutSize == size && _layoutScale == offsetScale)
             return;
 
         // 唯一重置矩形的地方：把参数复原成“忠于原位”作为管线起点。
+        //
+        // offsetScale 只乘 offset，不影响 Coord2.scale（父尺寸百分比）——
+        // 于是「居中 + 固定尺寸」的控件会原地缩小，而不是整体挪到左上角。
+        //
         // 裁剪也一并复位 —— 它同样是「布局产物」，由 UIClipItem 每轮重新写入。
-        // 不复位的话，上一次布局留下的裁剪会一直在（改参数后裁掉的内容不再回来）。
         foreach (var view in _ordered)
         {
-            view.ResetRect(size);
+            view.ResetRect(size, offsetScale);
             view.HasClip = false;
         }
 
@@ -309,8 +457,10 @@ public class UIContainer : UIWidget
         _layoutContext.LayoutVersion = ++_layoutVersion;
 
         LayoutPipeline.Run(_layoutContext);
+
         LayoutDirty = false;
         _layoutSize = size;
+        _layoutScale = offsetScale;
     }
 
     #endregion
@@ -325,26 +475,47 @@ public class UIContainer : UIWidget
     /// 典型用途：把自己的内部状态（光标位置、滚动偏移）映射成子控件槽位。
     /// </para>
     /// <para>
+    /// <paramref name="scale"/> 是<b>本容器内所有子项共用的缩放倍数</b>
+    /// （祖先累积 × 本层）。若要按子控件的尺寸做度量（例如文本行高、光标位置），
+    /// <b>必须</b>用这个倍数 —— 子控件是按它绘制的，用 1 去算必然错位。
+    /// </para>
+    /// <para>
     /// 只在真的变化时才写：每次赋值都会触发 <c>LayoutParametersChanged</c>
     /// 并把容器标脏，无差别回写等于每帧重排。
     /// </para>
     /// </summary>
-    protected virtual void OnComposing(Vector2 size) { }
+    /// <param name="size">本容器的布局尺寸（未缩放）</param>
+    /// <param name="scale">子项的缩放倍数（祖先累积 × 本层）</param>
+    protected virtual void OnComposing(Vector2 size, float scale) { }
 
     /// <summary>
     /// 把本容器的全部内容写进 arena，返回自己占用的顶点区间。
     /// </summary>
     /// <param name="arena">共享顶点缓冲（渲染线程独占）</param>
     /// <param name="transform">本容器局部的变换（父容器已把位移/旋转烤进来）</param>
-    /// <param name="size">本容器尺寸（解析子项百分比用）</param>
+    /// <param name="size">
+    /// 本容器的<b>布局空间尺寸</b>（未缩放）。
+    /// <para>
+    /// 容器在它里面排子项，再按 <see cref="Scale"/> 把子项的 offset 缩放。
+    /// 传已缩放的尺寸会让整棵子树被缩放两次。
+    /// </para>
+    /// </param>
     /// <param name="opacity">父链累乘后的不透明度</param>
     /// <param name="frame">帧号（view 回收用）</param>
+    /// <param name="inheritedScale">
+    /// 祖先链累积下来的缩放倍数（<b>不含</b>本容器的 <see cref="Scale"/>）。
+    /// <para>
+    /// 本容器会乘上自己的 <see cref="Scale"/> 再传给子项，于是嵌套容器的缩放
+    /// 是<b>累乘</b>的：外层 2 倍 + 内层 1.5 倍 → 最内层按 3 倍重画，文字依然清晰。
+    /// </para>
+    /// </param>
     public (int start, int count) Compose(
         IArenaWriter arena,
         in Matrix3x2 transform,
         Vector2 size,
         float opacity,
-        int frame
+        int frame,
+        float inheritedScale = 1f
     )
     {
         ArgumentNullException.ThrowIfNull(arena);
@@ -364,11 +535,28 @@ public class UIContainer : UIWidget
             // widget 的参数抄进 view，RunLayoutIfDirty 再用 view 的参数算矩形。
             // 放到 BuildContent 里就晚了一帧（BuildContent 在布局之后执行），
             // 表现为「打字时光标落后一帧」。
-            OnComposing(size);
+            //
+            // 两个字段先写：它们不碰 view，但决定本帧的缩放倍数。
+            // 这样 <see cref="LayoutScale"/> 在 OnComposing 里就已经是本帧的值，
+            // 派生容器用它做度量时不会读到上一帧的遗留（首帧也不会是默认的 1）。
+            _pendingOffsetScale = inheritedScale;
+            _selfViewLayoutSize = size;
+
+            // 传 LayoutScale 而不是 inheritedScale * EffectiveScale 的另一份表达式：
+            // 派生容器与 RunLayoutIfDirty 必须用<b>同一个</b>数，否则
+            // 「内容按 A 度量、矩形按 B 摆放」，光标/选区就会整体错位。
+            OnComposing(size, LayoutScale);
 
             PrepareViews(frame, size);
 
-            _selfView.Rect = new UIRect(Vector2.Zero, size);
+            // ---- 自身内容 ----
+            // size 是本容器的<b>布局空间尺寸</b>（未缩放）。
+            // 自身背景要覆盖屏幕上的实际范围 = size × 累积缩放。
+            // 累积缩放在上面已经写进 _pendingOffsetScale 了，这里直接复用。
+            float selfScale = LayoutScale;
+            _selfView.ContentScale = selfScale;
+            _selfView.Rect = new UIRect(Vector2.Zero, size * selfScale);
+
             RunLayoutIfDirty();
 
             if (Refresh)
@@ -378,19 +566,29 @@ public class UIContainer : UIWidget
             }
 
             _selfView.Matrix = transform;
-            _selfView.FinalOpacity = Math.Clamp(opacity * Math.Clamp(Opacity.Value, 0f, 1f), 0f, 1f);
+            _selfView.FinalOpacity = Math.Clamp(
+                opacity * Math.Clamp(Opacity.Value, 0f, 1f),
+                0f,
+                1f
+            );
             _selfView.Visible = true;
 
-            // 自身内容的裁剪矩形（如果有）同样在「父空间」，所以传的也是 transform。
             _selfView.WriteVertices(arena, transform);
 
             float childOpacity = _selfView.FinalOpacity;
+
+            // 子项的内容缩放 = 祖先累积 × 本层 Scale（用于文字重新光栅化）。
+            // 几何缩放已经在 ResetRect 里折进 Rect 了，这里不再重复。
+            // 用 LayoutScale 而不是再写一遍 inheritedScale * EffectiveScale：
+            // 两处必须是同一个数，否则「按 A 重建字形、按 B 摆矩形」。
+            float childContentScale = LayoutScale;
 
             foreach (var view in _ordered)
             {
                 if (view.Widget == null)
                     continue;
 
+                view.ContentScale = childContentScale;
                 view.UpdateTransform(transform, childOpacity);
 
                 if (!view.Visible)
@@ -398,8 +596,17 @@ public class UIContainer : UIWidget
 
                 if (view.Widget is UIContainer container)
                 {
-                    // 子容器自己负责合并它那段；本容器只是把它接在后面。
-                    container.Compose(arena, view.Matrix, view.Rect.Size, view.FinalOpacity, frame);
+                    // 传<b>布局空间尺寸</b>（LayoutSize，未缩放）：
+                    // 子容器内部再用自己的 offsetScale 缩放它的子项。
+                    // 传 Rect.Size（已缩放）会让整棵子树被缩放两次。
+                    container.Compose(
+                        arena,
+                        view.Matrix,
+                        view.LayoutSize,
+                        view.FinalOpacity,
+                        frame,
+                        childContentScale
+                    );
                 }
                 else
                 {
@@ -423,21 +630,38 @@ public class UIContainer : UIWidget
     #region 输入
 
     /// <summary>
-    /// 把全局输入管理器向下传播给整棵子树（含自身）。
+    /// 把全局输入管理器与坐标换算倍数向下传播给整棵子树（含自身）。
     /// <para>由持有输入的一侧（UIModule / 根容器）调用一次即可。</para>
     /// </summary>
-    public void PropagateRootInput(InputManager root)
+    /// <param name="root">全局输入管理器</param>
+    /// <param name="coordinateScale">
+    /// <b>祖先</b>累积的缩放倍数（不含本层）。首层调用传 <c>0</c> 或负值，
+    /// 表示“没有祖先”。递归时由上一次调用传入累积值。
+    /// </param>
+    public void PropagateRootInput(InputManager root, float coordinateScale = 0f)
     {
+        // coordinateScale 表示「祖先累积的缩放」，首层调用时没有祖先，所以是 1。
+        //
+        // ⚠️ 不要在这里用 EffectiveScale 当默认值：那会让本容器自身和子项都
+        // 多算一次自己的 Scale（子项拿到 S×S），表现为「鼠标位置偏得越来越远」。
+        float inherited = coordinateScale > 0f ? coordinateScale : 1f;
+
+        // 本容器内的坐标已经被「祖先 × 本层」缩放过了，折算倍率就是它。
+        float cumulative = inherited * EffectiveScale;
+
         Input.Root = root;
+        Input.CoordinateScale = cumulative;
         OnInputRootChanged(root);
 
         foreach (var child in _children)
         {
             child.Input.Root = root;
+            child.Input.CoordinateScale = cumulative;
             child.OnInputRootChanged(root);
 
+            // 子容器递归时传 cumulative 作为新的 inherited，它内部再乘自己的 Scale。
             if (child is UIContainer container)
-                container.PropagateRootInput(root);
+                container.PropagateRootInput(root, cumulative);
         }
     }
 
@@ -463,7 +687,7 @@ public class UIContainer : UIWidget
             var view = _ordered[i];
             var widget = view.Widget;
 
-            if (!view.Visible || widget == null || view.Rect.IsEmpty)
+            if (!view.Visible || widget == null || view.HitRect.IsEmpty)
                 continue;
 
             // 裁剪：与绘制同一判定，否则“滚出可视区的列表项仍能被点中”。
@@ -489,7 +713,7 @@ public class UIContainer : UIWidget
                 if (container.TouchMode != TouchMode.All)
                     continue;
 
-                if (!container.HitTest(local, view.Rect.Size))
+                if (!container.HitTest(local, view.HitRect.Size))
                     continue;
 
                 hitView = view;
@@ -500,7 +724,7 @@ public class UIContainer : UIWidget
             if (widget.TouchMode != TouchMode.All)
                 continue;
 
-            if (!widget.HitTest(local, view.Rect.Size))
+            if (!widget.HitTest(local, view.HitRect.Size))
                 continue;
 
             hitView = view;
@@ -694,7 +918,34 @@ public class UIContainer : UIWidget
     {
         int frame = _preparedFrame < 0 ? 0 : _preparedFrame;
         PrepareViews(frame, _preparedSize);
-        _selfView.Rect = new UIRect(Vector2.Zero, _preparedSize);
+
+        // 焦点可能在任何一帧 Compose 之前被问到。此时 _pendingOffsetScale
+        // 还是初始值 1 —— 但祖先可能已经缩放过（例如外层容器 Scale=0.5），
+        // 用 1 会让命中矩形比实际绘制的小一圈。
+        //
+        // <b>优先用上一次真实布局用过的倍数</b>（_layoutScale）：
+        // 它就是「屏幕上现在这个矩形是怎么摆出来的」那个值，和绘制完全一致。
+        //
+        // 退回到 Input.CoordinateScale 只在「还没跑过任何一次布局」时才有意义，
+        // 而且那个值是 PropagateRootInput 推下来的 —— 它依赖调用方及时重跑。
+        // 若调用方用 `Root.Scale = 0.8f`（整体换一个 DynamicValue）赋值，
+        // 旧的接缝就断了、CoordinateScale 会一直停在 1，
+        // 于是这里会算出 offsetScale = 1 的布局：命中矩形比实际大 1/0.8 倍，
+        // 表现为「点击输入框，光标落到别处」「文字框比看到的框大一整圈」。
+        if (!float.IsNaN(_layoutScale))
+            _pendingOffsetScale = _layoutScale / MathF.Max(EffectiveScale, 1e-6f);
+        else if (Input.CoordinateScale > 0f)
+            _pendingOffsetScale = Input.CoordinateScale / MathF.Max(EffectiveScale, 1e-6f);
+
+        // 焦点可能在 Compose 之前被问到，用 PrepareViews 记录的尺寸当布局尺寸。
+        _selfViewLayoutSize = _preparedSize;
+
+        // 自身内容与 Compose 保持同一套几何（尺寸 × 累积缩放）。
+        float selfScale = (_pendingOffsetScale * EffectiveScale);
+        _selfView.Rect = new UIRect(Vector2.Zero, _preparedSize * selfScale);
+
+        // 布局没跑过的话 Rect 还是空的，命中测试会全部落空 —— 这里补跑一次
+        // （RunLayoutIfDirty 内部会把 offsetScale 乘进去，与绘制完全一致）。
         RunLayoutIfDirty();
     }
 

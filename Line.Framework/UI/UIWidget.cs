@@ -28,6 +28,43 @@ public abstract class UIWidget : IDisposable
     /// <summary>名称（查找 / 调试用，不参与布局）。</summary>
     public string Name { get; set; }
 
+    /// <summary>
+    /// 本控件的内容是否支持「按缩放重画」。
+    /// <para>
+    /// <b>几何永远会被正确缩放</b>（容器把缩放折进 view 的 <c>Rect</c>），
+    /// 本属性只决定<b>内容</b>怎么处理：
+    /// </para>
+    /// <list type="bullet">
+    /// <item><b><c>true</c></b>：<see cref="BuildContent"/> 收到的是缩放后的尺寸，
+    ///       且 <see cref="RenderScale"/> 有效 —— 控件应当据此重新生成内容
+    ///       （<c>UIText</c> 放大字号后重新光栅化，放大后依然清晰）。</item>
+    /// <item><b><c>false</c></b>：内容按 <see cref="RenderScale"/> = 1 构建，
+    ///       绘制时<b>被整体拉伸</b>到目标尺寸。位图类内容属于这一类 —— 拉伸会糊，
+    ///       但成本更低。</item>
+    /// </list>
+    /// <para>
+    /// 容器恒为 <c>false</c>：它自己不画“图形”，几何缩放由父容器折进
+    /// <c>Rect</c> 完成，与内容无关。
+    /// </para>
+    /// </summary>
+    public abstract bool CanScale { get; }
+
+    /// <summary>
+    /// 构建内容时使用的缩放倍数。
+    /// <para>
+    /// view 在调用 <see cref="BuildContent"/> 前写入、调用后复位为 1。
+    /// 可缩放控件应当把它乘进“构建尺寸”里（例如 <c>UIText</c> 用它放大字号），
+    /// 这样重画出来的内容本身就是缩放后的尺寸。
+    /// </para>
+    /// <para>
+    /// <b>公开可写是刻意的</b>：容器型控件（<see cref="UIContainer"/> 的派生类）
+    /// 需要在自己的 <c>OnComposing</c> 里按同一倍数度量内部子控件，
+    /// 否则「子控件按 S 绘制、父控件按 1 计算位置」，坐标必然错位。
+    /// 普通控件不要自己改它。
+    /// </para>
+    /// </summary>
+    public float RenderScale { get; set; } = 1f;
+
     #region 布局参数
 
     private DynamicValue<Coord2> _position = new(new Coord2());

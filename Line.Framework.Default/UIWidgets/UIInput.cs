@@ -257,15 +257,22 @@ public class UIInput : UIContainer
 
     private string _shiftCacheText;
     private float _shiftCacheFontSize = float.NaN;
+    private float _shiftCacheScale = float.NaN;
 
     private void UpdateTextShift()
     {
-        // 只在文本或字号变化时重算（要建字形纹理，别每帧来一次）。
-        if (ReferenceEquals(_shiftCacheText, _textValue) && _shiftCacheFontSize == FontSize)
+        // 只在文本 / 字号 / 缩放变化时重算（要建字形纹理，别每帧来一次）。
+        // 缩放也算 —— 度量结果全部随它变化。
+        if (
+            ReferenceEquals(_shiftCacheText, _textValue)
+            && _shiftCacheFontSize == FontSize
+            && _shiftCacheScale == _text.RenderScale
+        )
             return;
 
         _shiftCacheText = _textValue;
         _shiftCacheFontSize = FontSize;
+        _shiftCacheScale = _text.RenderScale;
 
         string firstLine = FirstLine(_textValue);
         float overshoot = _text.GetAscentOvershoot(firstLine);
@@ -300,18 +307,27 @@ public class UIInput : UIContainer
     private Vector2 _contentSizeCache;
     private string _contentCacheText;
     private float _contentCacheFontSize = float.NaN;
+    private float _contentCacheScale = float.NaN;
 
     /// <summary>
-    /// 文本内容的完整尺寸（不夹到可视区）。
+    /// 文本内容的完整尺寸（不夹到可视区，<b>显示空间</b>）。
     /// <para>
-    /// 缓存键是 <c>(Text, FontSize)</c>：度量要遍历字符取字体度量，
+    /// 缓存键是 <c>(Text, FontSize, RenderScale)</c>：度量要遍历字符取字体度量，
     /// 每帧算一次在 1kHz 下会成为可观开销。文本用引用比较 ——
     /// <see cref="Text"/> 的 setter 只在值真的变化时才换实例。
+    /// </para>
+    /// <para>
+    /// <b>必须带 RenderScale</b>：尺寸是随缩放变化的（字号跟着放大），
+    /// 漏了它会导致缩放变化后滚动范围仍按旧倍数算。
     /// </para>
     /// </summary>
     private Vector2 ContentSize()
     {
-        if (ReferenceEquals(_contentCacheText, _textValue) && _contentCacheFontSize == FontSize)
+        if (
+            ReferenceEquals(_contentCacheText, _textValue)
+            && _contentCacheFontSize == FontSize
+            && _contentCacheScale == _text.RenderScale
+        )
             return _contentSizeCache;
 
         // 字体没就绪时度量恒为 0，不能把这份假结果缓存下来。
@@ -320,6 +336,7 @@ public class UIInput : UIContainer
 
         _contentCacheText = _textValue;
         _contentCacheFontSize = FontSize;
+        _contentCacheScale = _text.RenderScale;
         _contentSizeCache = _text.GetTextSize(_textValue);
         return _contentSizeCache;
     }
@@ -336,6 +353,17 @@ public class UIInput : UIContainer
     /// 不留这一条的话「光标停在行尾」时会有一半被裁掉。
     /// </para>
     /// </summary>
+    /// <summary>
+    /// 光标在<b>显示空间</b>的宽度（= <see cref="CursorWidth"/> × 累积缩放）。
+    /// <para>
+    /// 这个类里有三种空间：布局空间（SetSlot 写的东西）、显示空间（所有
+    /// <c>_text.Get…()</c> 度量与 <c>view.Rect</c>）、UI/屏幕空间（指针）。
+    /// <b>同一个量只能用同一套</b> —— 之前光标宽度一半按显示空间用（裁剪余量、
+    /// 滚动限位），一半按 UI 空间写（SetSlot），于是 Scale≠1 时彼此差一个倍数。
+    /// </para>
+    /// </summary>
+    private float CaretDisplayWidth => CursorWidth * MathF.Max(_text.RenderScale, 0.01f);
+
     private void ClampOffset()
     {
         var view = ParentContainer?.FindView(this);
@@ -348,7 +376,7 @@ public class UIInput : UIContainer
 
         var content = ContentSize();
 
-        float maxX = MathF.Max(0f, content.X - viewSize.X + CursorWidth);
+        float maxX = MathF.Max(0f, content.X - viewSize.X + CaretDisplayWidth);
         float maxY = MathF.Max(0f, content.Y - viewSize.Y);
 
         var clamped = new Vector2(Math.Clamp(Offset.X, 0f, maxX), Math.Clamp(Offset.Y, 0f, maxY));
@@ -369,7 +397,7 @@ public class UIInput : UIContainer
         var viewSize = view.Rect.Size;
         var content = ContentSize();
 
-        return horizontal ? content.X - viewSize.X + CursorWidth > 0f : content.Y - viewSize.Y > 0f;
+        return horizontal ? content.X - viewSize.X + CaretDisplayWidth > 0f : content.Y - viewSize.Y > 0f;
     }
 
     #endregion
@@ -430,6 +458,18 @@ public class UIInput : UIContainer
         }
     }
 
+    /// <summary>
+    /// 全局输入管理器。
+    /// <para>
+    /// 优先用注入的那个；万一 <see cref="OnInputRootChanged"/> 还没被调用
+    /// （挂载顺序问题），退回 <see cref="UIWidget.Input"/> 上注入的值，避免整个控件哑掉。
+    /// </para>
+    /// </summary>
+    private InputManager RootInput => _root ?? Input.Root;
+
+    /// <summary>当前光标位置（屏幕空间；拿不到输入源时为 <c>null</c>）。</summary>
+    private Vector2? CursorPoint => RootInput?.CursorPosition;
+
     private bool HitScreen(Vector2 point) =>
         ParentContainer?.FindView(this)?.HitTestScreen(point) ?? false;
 
@@ -446,32 +486,48 @@ public class UIInput : UIContainer
 
     private void OnCursorDown(ICursor cursor)
     {
-        if (!Enabled || !HitScreen(cursor.Position))
+        Vector2 point = CursorPoint ?? default;
+
+        if (!Enabled || !HitScreen(point))
             return;
 
         _pressing = true;
-
-        // 鼠标点击重新定位，列偏好作废。
+        _dragging = true;
         _desiredColumnX = -1f;
 
         // 点击：锚点与活动端重合，清空选区并把光标放到落点。
-        SetCaret(GetIndexOnCur(ToLocal(cursor.Position)), extend: false);
+        SetCaret(GetIndexOnCur(ToLocal(point)), extend: false);
     }
 
-    private void OnCursorUp(ICursor cursor) => _pressing = false;
+    private void OnCursorUp(ICursor cursor)
+    {
+        _pressing = false;
+        _dragging = false;
+    }
 
     private void OnCursorMove(ICursor cursor)
     {
-        if (!_pressing)
+        if (!_dragging)
             return;
 
-        // 拖拽扩选：锚点保持按下时的位置，只移动活动端。
-        SetCaret(GetIndexOnCur(ToLocal(cursor.Position)), extend: true);
+        // 松开事件可能丢（窗口外松开、设备切换…），所以额外校对一次真实按键状态。
+        // 只靠 Down/Up 配对时，一次丢失就会让控件永久停在“按下”态。
+        if (RootInput is { } im && !im.IsMouseButtonDown(MouseButton.Left))
+        {
+            _pressing = false;
+            _dragging = false;
+            return;
+        }
+
+        SetCaret(GetIndexOnCur(ToLocal(CursorPoint ?? default)), extend: true);
     }
+
+    /// <summary>当前是否处于「本控件发起的拖选」。</summary>
+    private bool _dragging;
 
     private void OnWheel(IMouse mouse)
     {
-        if (!CanScrollByCursor || !HitScreen(mouse.Position))
+        if (!CanScrollByCursor || !HitScreen(CursorPoint ?? default))
             return;
 
         var delta = mouse.WheelDelta;
@@ -785,8 +841,9 @@ public class UIInput : UIContainer
 
         float lineStep = MathF.Max(_text.GetLineStep(), 1f);
 
-        // 取目标行的**垂直中点**：直接给行首 y 会被 floor 到上一行（浮点误差）。
-        var probe = new Vector2(x, target * lineStep + lineStep * 0.5f);
+        // 给目标行的 baseline 位置：行判定以 baseline 为原点，
+        // 所以直接用 ascender + target*lineStep 会精确落在该行。
+        var probe = new Vector2(x, _text.GetAscender() + target * lineStep);
         return GetIndexOnTextPoint(probe);
     }
 
@@ -809,7 +866,18 @@ public class UIInput : UIContainer
 
         float lineStep = MathF.Max(_text.GetLineStep(), 1f);
 
-        int line = (int)MathF.Floor(point.Y / lineStep);
+        // 行判定用「行中部」为分界，而不是行顶。
+        //
+        // 用 floor(y / lineStep) 时，一行的判定区间是 [0, lineStep)，
+        // 而字形往往比行距更高（CJK 尤其明显：lineHeight ≈ fontSize 时，
+        // 字形上下各溢出几像素）。于是「视觉上还在第一行的字」被判到第二行，
+        // 表现为「点第一行文字却落到第二行」。
+        //
+        // 改成以第一行 baseline（= ascender）为原点、四舍五入到最近的行，
+        // 边界落在两行文字的中间，与视觉一致。
+        float ascender = _text.GetAscender();
+        int line = (int)MathF.Round((point.Y - ascender) / lineStep);
+
         line = Math.Clamp(line, 0, LineCount - 1);
 
         int lineStart = LineStart(line);
@@ -857,7 +925,7 @@ public class UIInput : UIContainer
         if (x < 0)
             Offset = new Vector2(caret.X, Offset.Y);
         else if (x > size.X)
-            Offset = new Vector2(caret.X - size.X + CursorWidth, Offset.Y);
+            Offset = new Vector2(caret.X - size.X + CaretDisplayWidth, Offset.Y);
 
         // 按光标算出来的位置可能超出内容边界（例如光标在最后一行、
         // 而内容本身比可视区还矮），统一夹一次，避免滚出空白。
@@ -885,8 +953,14 @@ public class UIInput : UIContainer
     /// 因此打字时光标不会落后一帧。
     /// </para>
     /// </summary>
-    protected override void OnComposing(Vector2 size)
+    protected override void OnComposing(Vector2 size, float scale)
     {
+        // 排版器的度量方法（GetTextSize / GetLineStep / GetWhereIndexCharIs …）
+        // 全部乘 RenderScale，因此它们返回的是<b>显示空间</b>的值。
+        // 而本方法的 size 参数是布局空间 —— 用它做度量基准会差一个倍数。
+        _text.RenderScale = scale;
+        Vector2 displaySize = size * scale;
+
         // 排版器还没有可用字体：让它整帧重试，别把空结果缓存下来。
         bool ready = _text.HasUsableFont;
         bool showHint = string.IsNullOrEmpty(_textValue);
@@ -917,6 +991,12 @@ public class UIInput : UIContainer
                 _text.Offset = TextOrigin;
         }
 
+        // SetSlot 写的是<b>布局空间</b>的 Position/Size（子项 ResetRect 会再乘缩放），
+        // 而上面所有度量结果都是显示空间 —— 所以这里统一除回去。
+        //
+        // 漏掉这一步的后果：光标/选区位置被乘两次缩放，越偏越远。
+        float inv = scale > 1e-6f ? 1f / scale : 1f;
+
         SetSlot(_text, Vector2.Zero, size, visible: ready);
 
         // ---- 光标 ----
@@ -930,10 +1010,16 @@ public class UIInput : UIContainer
 
             var caret = _text.GetWhereIndexCharIs(_textValue, _caretIndex);
 
+            // 宽度按 <b>UI 空间</b>算，和字号一起随容器缩放（Scale=0.8 时 2 → 1.6）。
+            // 之前这里直接写 CursorWidth，于是屏幕上恒为 2px：
+            // 收缩后文字变小而光标条不变粗，看着就是「光标不跟着缩放」。
+            // 想要「屏幕恒定粗细」的话，把 scale 换成 1f 即可。
+            float caretWidth = CursorWidth * scale;
+
             SetSlot(
                 _caretBox,
-                new Vector2(caret.X + TextOrigin.X, caret.Y + inset + TextOrigin.Y),
-                new Vector2(CursorWidth, caretHeight),
+                new Vector2(caret.X + TextOrigin.X, caret.Y + inset + TextOrigin.Y) * inv,
+                new Vector2(caretWidth, caretHeight) * inv,
                 visible: true
             );
         }
@@ -953,7 +1039,7 @@ public class UIInput : UIContainer
             float blockHeight = MathF.Min(lineHeight, lineStep);
             float blockInset = (lineHeight - blockHeight) * 0.5f;
 
-            SyncSelectionRows(a, b, lineStep, blockHeight, blockInset);
+            SyncSelectionRows(a, b, lineStep, blockHeight, blockInset, inv);
         }
         else
         {
@@ -967,7 +1053,8 @@ public class UIInput : UIContainer
         int b,
         float lineStep,
         float blockHeight,
-        float blockInset
+        float blockInset,
+        float invScale
     )
     {
         _pendingRects.Clear();
@@ -990,8 +1077,8 @@ public class UIInput : UIContainer
 
                 _pendingRects.Add(
                     (
-                        new Vector2(x0 + TextOrigin.X, y + TextOrigin.Y),
-                        new Vector2(MathF.Max(x1 - x0, 1f), blockHeight)
+                        new Vector2(x0 + TextOrigin.X, y + TextOrigin.Y) * invScale,
+                        new Vector2(MathF.Max(x1 - x0, 1f), blockHeight) * invScale
                     )
                 );
             }

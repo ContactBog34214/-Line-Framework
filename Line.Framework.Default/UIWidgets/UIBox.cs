@@ -39,6 +39,10 @@ public class UIBox : UIWidget
     public IResourceSet Texture { get; set; }
 
     /// <inheritdoc/>
+    /// <remarks>矩形是按尺寸现画的，放大时重画就是矢量效果，不会糊。</remarks>
+    public override bool CanScale => true;
+
+    /// <inheritdoc/>
     protected override void BuildContent(IVertexWriter writer, Vector2 size)
     {
         // size 有 0 分量时 writer 自己会跳过，这里不必再判断。
