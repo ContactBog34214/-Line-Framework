@@ -42,6 +42,9 @@ public sealed class UIWindow : UIWidget, IWindow, IGraphicsDevice, IHost
     /// <summary>事件队列上限。超过后丢弃最旧的一条。</summary>
     public const int MaxQueuedEvents = 65536;
 
+    /// <summary>因超过上限而被丢弃的事件数（诊断用）。</summary>
+    public long DroppedEventCount { get; private set; }
+
     private const int VertexSizeInBytes = 32;
 
     private const string NestedVertexCode =
@@ -129,7 +132,7 @@ void main()
     private readonly IResourceLayout sampleLayout;
     private readonly WindowAttributes attributes = new();
     private readonly object eventGate = new();
-    private readonly List<IWindowEvent> events = [];
+    private readonly Queue<IWindowEvent> events = new();
     private readonly InputManager nestedInput;
     private readonly Dictionary<ulong, Vector2> touchScreenPositions = [];
     private Func<IWindowEvent, Task> onEvent;
@@ -414,7 +417,11 @@ void main()
     public WindowAttributes Attributes => attributes;
 
     /// <summary>只发通知，不释放任何东西。</summary>
-    public void RequestClose() => CloseRequested?.Invoke();
+    public void RequestClose()
+    {
+        EnqueueEvent(new WindowCloseEvent(this, Now));
+        CloseRequested?.Invoke();
+    }
 
     /// <summary>
     /// UI 窗口没有自己的 OS 事件队列需要泵；事件由父级 UI 输入路由注入。
@@ -426,21 +433,28 @@ void main()
     /// </summary>
     public bool PollEvent(out IWindowEvent evt, Func<IWindowEvent, bool> filter = null)
     {
+        evt = null;
+
         lock (eventGate)
         {
-            for (int i = 0; i < events.Count; i++)
+            // 队列只能从头取；带 filter 时把它轮转一圈：
+            // 命中的取出，未命中的按原顺序放回队尾。
+            int count = events.Count;
+            for (int i = 0; i < count; i++)
             {
-                if (filter != null && !filter(events[i]))
-                    continue;
+                var candidate = events.Dequeue();
 
-                evt = events[i];
-                events.RemoveAt(i);
-                return true;
+                if (evt == null && (filter == null || filter(candidate)))
+                {
+                    evt = candidate;
+                    continue;
+                }
+
+                events.Enqueue(candidate);
             }
         }
 
-        evt = null;
-        return false;
+        return evt != null;
     }
 
     /// <summary>UI 窗口没有前置概念。</summary>
@@ -505,9 +519,12 @@ void main()
         lock (eventGate)
         {
             if (events.Count >= MaxQueuedEvents)
-                events.RemoveAt(0);
+            {
+                events.Dequeue();
+                DroppedEventCount++;
+            }
 
-            events.Add(windowEvent);
+            events.Enqueue(windowEvent);
         }
 
         var handler = onEvent;
