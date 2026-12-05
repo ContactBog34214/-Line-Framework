@@ -9,6 +9,13 @@ namespace Line.Framework.Default.App
     /// <para>
     /// 三档的差别只在<b>这个阈值</b>上，其余逻辑（粗睡 + 自旋）完全相同。
     /// </para>
+    /// <para>
+    /// <b>注意</b>：阈值只决定「什么时候停止睡眠」。节拍的<b>下限</b>由
+    /// <see cref="Application.MinSleep"/>（默认 0 = 不设下限）与调度决定，
+    /// 与档位无关。当目标间隔本身小于阈值时（例如 0.2ms 的更新节拍），
+    /// 任何档位都会全程自旋 —— 这时唯一有意义的是自旋原语本身
+    /// （纯 <c>Thread.SpinWait</c>，不礼让）。
+    /// </para>
     /// </summary>
     public enum ThreadWaitMode
     {

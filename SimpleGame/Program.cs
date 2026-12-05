@@ -30,9 +30,38 @@ namespace SimpleGame;
 /// </summary>
 public static class SimpleGameMain
 {
+    /// <summary>
+    /// 排障用例：一个「每次执行都很慢」的线程（<c>Do</c> 里睡 16ms）。
+    /// <para>
+    /// 用来验证两件事：多线程模式下它只拖自己，不堵应用循环；
+    /// 单线程模式下它会直接压住整条应用循环 —— 因为那时它就是在应用循环里跑的。
+    /// </para>
+    /// <para>
+    /// 注意 <c>Do</c> 里<b>只有</b>「一次执行」的代码：周期由 <see cref="AppThread.Interval"/>
+    /// 和调度方管，这里不该写循环、也不该自己算时间。
+    /// </para>
+    /// <para>
+    /// 修饰符必须是 <c>private</c>/<c>internal</c>：外层类是 static，
+    /// 而 static 类等价于 sealed，里面不允许声明 <c>protected</c> 成员（CS0628）。
+    /// </para>
+    /// </summary>
+    private sealed class SleepThread : AppThread
+    {
+        protected override Task Do(CancellationToken token)
+        {
+            Thread.Sleep(16);
+            return Task.CompletedTask;
+        }
+
+        protected override void OnDispose() { }
+
+        protected override void OnStart() { }
+    }
+
     static Application app;
     static SDL3WindowModule windowModule;
-    static SDL3GPUModule gpuModule;
+    static GPUModule gpuModule;
+    static InputModule inputModule;
     static UIModule ui;
     static UIRendererModule rendererModule;
     static ResourceModule resourceModule;
@@ -40,6 +69,12 @@ public static class SimpleGameMain
     static readonly Stopwatch sw = new();
     static readonly float SpinnerBoxSpeed = 3.5f;
     static readonly float SpinnerBoxSize = 400;
+
+    /// <summary>
+    /// 自托管逻辑更新的频率（Hz）。<b>框架不再提供这个旋钮</b> ——
+    /// 它只是本示例自己起的那条线程的目标速率。
+    /// </summary>
+    static readonly float UpdatePerSecond = 1000f;
 
     static readonly List<string> Fonts = ["GenJyuuGothic", "Noto"];
 
@@ -58,6 +93,21 @@ public static class SimpleGameMain
             ? ThreadWaitMode.PowerSaving
             : ThreadWaitMode.Immediate;
 
+        // 排障开关：--singleThread 让<b>所有能串的活</b>都回到应用循环线程上跑。
+        //
+        // 生效范围：更新线程、渲染线程、事件泵（非 Wayland 时）—— 一切
+        // 不要求应用线程的线程。渲染之所以也能串，是因为 GPU 设备会在
+        // 应用循环线程上创建（见 RenderWorkerThread.Start），
+        // 「GPU 调用必须同线程」依然成立。
+        // 唯一的例外是 Wayland 下的事件泵：wl_display 与创建窗口的线程绑定，
+        // 跨线程 dispatch 会卡死，所以它永远留在应用循环上。
+        if (args.Contains("--singleThread"))
+            app.MultiThread = false;
+
+        // 慢 tick 用例：多线程模式下它只拖自己；单线程模式下会压住应用循环。
+        SleepThread wt = new() { Interval = TimeSpan.FromMilliseconds(1), Priority = 1 };
+        //app.RegisterThreads([wt]);
+
         // ---- 1. 窗口 ----
         windowModule = new SDL3WindowModule(
             new WindowCreateInfo
@@ -73,23 +123,28 @@ public static class SimpleGameMain
                 args.Contains("--multiThreadPump") ? true
                 : args.Contains("--singleThreadPump") ? false
                 : null,
-            EventPumpInterval = TimeSpan.FromMilliseconds(1),
+            EventPumpInterval = TimeSpan.FromMilliseconds(0.8),
         };
 
         // ---- 2. 图形设备 + 主交换链 ----
-        gpuModule = new SDL3GPUModule { Backend = GraphicBackend.Vulkan };
+        gpuModule = new VeldridGPUModule { Backend = GraphicBackend.Vulkan };
 
-        // ---- 3. UI 宿主：输入 / 缩放 / 根容器 / 逐帧节拍 ----
+        // ---- 3. 输入：InputManager + 事件泵线程（消费 window 模块的事件） ----
+        inputModule = new InputModule();
+
+        // ---- 4. UI 宿主：缩放 / 根容器 ----
+        // 它依赖 InputModule（输入管理器在那里），所以必须排在它后面。
         ui = new UIModule();
 
-        // ---- 4. 合成 + 绘制 ----
+        // ---- 5. 合成 + 绘制 ----
         rendererModule = new UIRendererModule { FramePerSecond = 1000 };
 
-        // ---- 5. 资产 ----
+        // ---- 6. 资产 ----
         resourceModule = new ResourceModule();
 
         app.AddModule(windowModule);
         app.AddModule(gpuModule);
+        app.AddModule(inputModule);
         app.AddModule(ui);
         app.AddModule(rendererModule);
         app.AddModule(resourceModule);
@@ -157,6 +212,21 @@ public static class SimpleGameMain
         windowModule.Window.FocusGained += () => gpuModule.RequestVSync(false, 200);
         windowModule.Window.FocusLost += () => gpuModule.RequestVSync(true, 500);
 
+        inputModule.Input.KeyDown += keyCode =>
+        {
+            switch (keyCode)
+            {
+                // 线程模式热切换：MultiThread 由 OnProcess 每轮实时判断，
+                // 所以切完下一轮就能看到效果（日志前缀会整体变化）。
+                //
+                // 切到单线程后，每条「有自己线程」的线程都由应用循环点名：
+                // 跑完一轮才轮到下一条，顺序确实是串行的。
+                case KeyCode.T:
+                    app.MultiThread = !app.MultiThread;
+                    break;
+            }
+        };
+
         bool quit = false;
         windowModule.Window.CloseRequested += () => quit = true;
 
@@ -170,7 +240,7 @@ public static class SimpleGameMain
     static void BuildUI(Line.Framework.Resource.ResourceManager res)
     {
         var root = ui.Root;
-        ui.Root.Scale = 0.6f;
+        ui.Root.Scale = 1f;
 
         // ---- 背景 ----
         var background = new UIBox
@@ -268,23 +338,32 @@ public static class SimpleGameMain
         };
         root.AddChild(perfText);
 
-        float renderFps = 0;
-        float updateMs = 0;
-        float lastRenderPeriod = 16f;
+        // ---- 性能计数：渲染线程只计数，更新线程按「时间窗口」结算 ----
+        //
+        // 原实现每帧做一次 EMA（renderFps += (1000/period - renderFps)/200），
+        // 系数是「帧数」而不是「时间」：
+        //   - 1000fps 时窗长约 0.2s，60fps 时要 200 帧 ≈ 3.3s 才追上真实值，
+        //     掉帧之后数字严重滞后，看起来永远「回不来」；
+        //   - 且 renderFps 在渲染线程写、更新线程读，float 没有可见性保证。
+        //
+        // 现在渲染线程只做一次原子自增（不做任何格式化），更新线程用
+        // 「帧数差 / 时间差」结算，天然就是窗口平均值，没有收敛滞后，
+        // 也不存在跨线程共享的可变浮点。
+        long renderFrames = 0;
+        ui.OnRender += _ => Interlocked.Increment(ref renderFrames);
 
-        ui.OnRender += period =>
-        {
-            lastRenderPeriod = (float)period;
-            renderFps += (1000f / lastRenderPeriod - renderFps) / 200f;
-        };
+        // 结算窗口：250ms（4Hz）。字符串重排版也跟着收敛到这个节奏 ——
+        // 原来更新线程 1kHz、每个 tick 都改 Text，等于每秒 1000 次整段
+        // 重排版 + 字形重建，纯属拿自己的帧时间换一个没人看得清的读数。
+        const long StatsWindowMs = 250;
 
-        ui.OnUpdate += period =>
-        {
-            updateMs += ((float)period - updateMs) / 200f;
-            perfText.Text =
-                $"{(int)renderFps}/{rendererModule.FramePerSecond:0}FPS\n"
-                + $"{updateMs:0.0}/{1000f / Math.Max(ui.UpdatePerSecond, 1f):0.0}Ms";
-        };
+        // 用 <see cref="Environment.TickCount64"/>（单调、毫秒级、无锁）而不是
+        // 共享的 sw：sw 是「可暂停/可变速」的计时器，每次读都要抢一把锁，
+        // 而渲染线程每帧也在读它（转盘动画）—— 统计没必要时时读它。
+        long statsWindowStartMs = Environment.TickCount64;
+        long statsWindowFrames = Interlocked.Read(ref renderFrames);
+        double updateMsSum = 0;
+        int updateMsCount = 0;
 
         // ---- 性能曲线：右上 / 右下，互不重叠 ----
         // Position.scale 是指“父尺寸的百分比”，(1,0) 是右上角、(1,1) 是右下角；
@@ -323,7 +402,55 @@ public static class SimpleGameMain
         root.AddChild(updateChart);
 
         ui.OnRender += renderChart.Update;
-        ui.OnUpdate += updateChart.Update;
+
+        // ---- 自托管逻辑更新线程 ----
+        // 框架不再提供更新节拍：UIModule 既没有 OnUpdate 也没有 UpdatePerSecond。
+        // 「逻辑跑多快」是程序自己的策略，所以这里自己起一条线程，
+        // 用 AppThread 的现成实现（累加目标时刻 + 粗睡/自旋 + 异常隔离）。
+        //
+        // 刻意让 updateChart 挂更新线程、renderChart 挂渲染线程：
+        // 两条曲线各自反映一条时间线的健康度，混在一起就看不出是谁在拖。
+        var updateThread = new GameUpdateThread(
+            period =>
+            {
+                // 更新线程自己也在被统计：把这一轮的周期累计进当前窗口。
+                // 窗口内取算术平均，而不是逐 tick 的 EMA —— 两者都是低通，
+                // 但时间窗口的滞后是固定的 250ms，与目标频率无关。
+                updateMsSum += period;
+                updateMsCount++;
+
+                long nowMs = Environment.TickCount64;
+                if (nowMs - statsWindowStartMs >= StatsWindowMs)
+                {
+                    long frames = Interlocked.Read(ref renderFrames);
+                    double elapsed = nowMs - statsWindowStartMs;
+
+                    double fps = (frames - statsWindowFrames) * 1000.0 / elapsed;
+                    double avgMs = updateMsCount > 0 ? updateMsSum / updateMsCount : 0;
+
+                    // 只有「窗口到期」才写 Text：`Text` 的 setter 会整段重排版
+                    // + 重建字形，按 1kHz 写等于把文字渲染开销放大一千倍。
+                    perfText.Text =
+                        $"{fps:0}/{rendererModule.FramePerSecond:0}FPS\n"
+                        + $"{avgMs:0.0}/{1000f / UpdatePerSecond:0.0}Ms";
+
+                    statsWindowStartMs = nowMs;
+                    statsWindowFrames = frames;
+                    updateMsSum = 0;
+                    updateMsCount = 0;
+                }
+
+                // 曲线要的是逐拍样本，这个仍然每个 tick 都喂。
+                updateChart.Update(period);
+            },
+            UpdatePerSecond
+        )
+        {
+            Priority = 150,
+            Interval = TimeSpan.FromMilliseconds(1000d / UpdatePerSecond),
+        };
+
+        app.RegisterThreads([updateThread]);
 
         // ---- 触摸点可视化：动态增删子控件 ----
         var touchLayer = new UIContainer
@@ -444,7 +571,6 @@ public static class SimpleGameMain
         ui.MouseSpeedScale = 1f;
 
         ui.Scale = 1f;
-        ui.UpdatePerSecond = 960;
     }
 
     public static Stream ConvertImageStream(Stream img)

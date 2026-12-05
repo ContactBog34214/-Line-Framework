@@ -3,9 +3,9 @@ namespace Line.Framework.Default.App
     /// <summary>
     /// 精确等待工具。
     /// <para>
-    /// 单独抽出来是因为两条路径都要用：<see cref="AppThread"/> 的独占循环，
-    /// 以及 <see cref="Application"/> 自己的调度循环。放在任一方的
-    /// <c>protected</c> 里，另一方就只能复制一份。
+    /// 单独抽出来是因为两处都要用：<see cref="Application"/> 的调度循环，
+    /// 以及 <see cref="AppThread.HibernateUntil"/>（线程侧按需精确等待）。放在
+    /// 任一方的 <c>protected</c> 里，另一方就只能复制一份。
     /// </para>
     /// </summary>
     public static class ThreadWaiter
@@ -25,9 +25,7 @@ namespace Line.Framework.Default.App
                 ThreadWaitMode.Standard => TimeSpan.FromMilliseconds(2),
                 // 节能：从不自旋。
                 _ => TimeSpan.Zero,
-            };
-
-        /// <summary>
+            };        /// <summary>
         /// 精确等待到 <paramref name="target"/>。
         /// <para>
         /// <b>为什么不能只用 <c>Thread.Sleep</c></b>：Linux 上它受系统定时器
@@ -67,7 +65,10 @@ namespace Line.Framework.Default.App
 
                     try
                     {
-                        Thread.Sleep(remaining);
+                        // 不足 1ms 的部分没法用 Sleep 表达（Sleep 只有整毫秒）——
+                        // 请求 0 会直接返回、请求 1 又会过冲，所以让出去后立刻重判。
+                        int ms = (int)remaining.TotalMilliseconds;
+                        Thread.Sleep(ms > 0 ? ms : 0);
                     }
                     catch (ThreadInterruptedException)
                     {
@@ -75,6 +76,10 @@ namespace Line.Framework.Default.App
                     }
                 }
             }
+
+            // 自旋用的 pause 次数，逐次加大以减少循环开销（上限 64：
+            // 一次 pause 是几十纳秒量级，64 次也才几微秒，不会越过目标）。
+            int pause = 1;
 
             while (true)
             {
@@ -85,30 +90,55 @@ namespace Line.Framework.Default.App
                 if (remaining <= TimeSpan.Zero)
                     return true;
 
-                // 差得还多：先让出 CPU 睡一段，留出阈值余量。
+                // 差得还多：先睡一段，留给自旋一个阈值余量。
+                //
+                // <b>必须向下取整到整毫秒</b>。Thread.Sleep 只接受整毫秒，
+                // 传 1.4ms 实际会睡 ≥2ms（.NET 会向上取整）——
+                // 于是「本想留 2ms 自旋余量」变成「醒来已经过冲」。表现是
+                // 目标 0.2ms 却稳定跑在 1.0~1.1ms，而且越靠近目标越准不了。
                 if (remaining > spinThreshold)
                 {
-                    var sleep = remaining - spinThreshold;
-                    try
+                    int ms = (int)(remaining - spinThreshold).TotalMilliseconds;
+
+                    if (ms >= 1)
                     {
-                        Thread.Sleep(sleep);
+                        try
+                        {
+                            Thread.Sleep(ms);
+                        }
+                        catch (ThreadInterruptedException)
+                        {
+                            return false;
+                        }
+                        continue;
                     }
-                    catch (ThreadInterruptedException)
-                    {
-                        return false;
-                    }
-                    continue;
+
+                    // 剩下的不足 1ms，睡不了 —— 直接落到下面的自旋。
                 }
 
-                // 进入自旋区：SpinWait 会在适当时机自己 yield，
-                // 既比裸 while 省电，又比 Sleep 精确。
-                SpinWait sw = default;
+                // 进入自旋区。<b>只做纯暂停，绝不礼让</b>。
+                //
+                // 这里曾经用 `SpinWait.SpinOnce()`，那是为「锁竞争」设计的序列：
+                // 前约 10 次 Thread.SpinWait，之后每次 Thread.Sleep(0)（放弃时间片），
+                // 并且每 20 次插一次 Thread.Sleep(1)。
+                //
+                // 在毫秒以下量级的节拍上那个 Sleep(1) 是致命的：Linux 上它
+                // 至少睡 1ms（还要加 hrtimer slack），于是
+                //   - 目标 0.2ms → 实测 ~1.1ms（撞上 Sleep(1)）
+                //   - 目标 1.04ms → 实测也是 ~1.1ms
+                // 表现为「图表一条平线、永远到不了 0.2」，而且跟目标值无关。
+                //
+                // Thread.SpinWait 走的是 CPU 的 pause 指令：占住时间片不放弃，
+                // 因此能真正踩到亚毫秒。代价是这段时间一个核在空转 ——
+                // 这正是自旋区本来就要付的账，只是过去还被礼让拖慢了。
                 while (clock.Elapsed < target)
                 {
                     if (token.IsCancellationRequested)
                         return false;
 
-                    sw.SpinOnce();
+                    Thread.SpinWait(pause);
+                    if (pause < 64)
+                        pause++;
                 }
                 return true;
             }

@@ -6,31 +6,33 @@ using Line.Framework.UI;
 namespace Line.Framework.Default.App.Modules.UI
 {
     /// <summary>
-    /// UI 宿主模块：输入 + 缩放 + UI 根 + 逐帧节拍。
+    /// UI 模块：缩放 + UI 根容器 + 逐帧渲染节拍。
     /// <para>
-    /// <b>它接管的正是旧 <c>WindowType</c> 里与渲染无关的那一半</b>：
-    /// 输入管理器、<c>Scale</c>、<c>Root</c>、<c>OnUpdate</c> / <c>OnRender</c>。
-    /// 之所以合成一个模块而不是拆成 InputModule + RootModule：这四样东西
-    /// 在语义上是同一件事 ——「用户看到并操作的那块画布」。
-    /// 拆开之后每个消费方都要同时取两个模块才能用，反而更难装配。
+    /// <b>它只负责「这一帧画什么」</b>：<see cref="Root"/>、<see cref="Scale"/>、
+    /// 焦点请求的中转，以及每帧一次的 <see cref="RaiseRender"/>。
+    /// 它<b>不再</b>持有输入管理器（归 <see cref="InputModule"/>），
+    /// 也<b>不再</b>养更新线程（逻辑更新由使用方自己起 <see cref="AppThread"/>）。
     /// </para>
     /// <para>
-    /// 它实现 <see cref="IHost"/>，因此 <c>UIScreen</c> 与 <c>InputManager</c>
-    /// 完全不知道窗口是 SDL3 还是 SDL2、也不知道 App 存不存在。
+    /// 这样拆的理由：这三件事的时间线本来就不同 —— 输入跟硬件、
+    /// 渲染跟交换链、逻辑跟玩法。原来合成一个模块，等于强行让它们共用一个节拍。
     /// </para>
     /// <para>
-    /// 挂载顺序：<b>必须在 <see cref="WindowModule"/> 之后</b>（要拿它的窗口与事件流）。
+    /// 挂载顺序：<b>在 <see cref="WindowModule"/> 与 <see cref="InputModule"/> 之后</b>。
     /// </para>
     /// </summary>
-    public sealed class UIModule : AppModule, IHost
+    public sealed class UIModule : AppModule
     {
         public override Type Group => typeof(UIModule);
 
         private WindowModule windowModule;
-        private UIUpdateThread updateThread;
+        private InputModule inputModule;
 
-        /// <summary>输入管理器。由本模块创建并持有。</summary>
-        public InputManager Input { get; private set; }
+        /// <summary>
+        /// 输入管理器 —— <b>由 <see cref="InputModule"/> 创建并持有</b>，这里只是转发，
+        /// 让原有的 <c>ui.Input.…</c> 写法继续有效。
+        /// </summary>
+        public InputManager Input => inputModule?.Input;
 
         /// <summary>UI 控件树根节点。</summary>
         public UIContainer Root { get; private set; }
@@ -64,6 +66,11 @@ namespace Line.Framework.Default.App.Modules.UI
                     return;
 
                 scale = value;
+
+                // 输入换算要用同一个数：窗口坐标 × Scale = UI 坐标。
+                // 两处各算一遍是「鼠标偏一点」这类 bug 的温床，所以只留一个字段。
+                if (inputModule != null)
+                    inputModule.Scale = value;
             }
         }
 
@@ -132,27 +139,18 @@ namespace Line.Framework.Default.App.Modules.UI
         /// <summary>每呈现一帧一次，参数为该帧周期（毫秒）。由渲染器模块触发。</summary>
         public event Action<double> OnRender;
 
-        /// <summary>每更新一次，参数为该轮周期（毫秒）。由本模块的节拍线程触发。</summary>
-        public event Action<double> OnUpdate;
-
-        /// <summary>
-        /// 更新频率。<b>读的是当前节拍线程的间隔</b>，写会重排线程所在的桶。
-        /// </summary>
-        public float UpdatePerSecond
-        {
-            get => updatePerSecond;
-            set
-            {
-                if (value <= 0 || value == updatePerSecond)
-                    return;
-
-                updatePerSecond = value;
-                if (updateThread != null)
-                    updateThread.Interval = TimeSpan.FromMilliseconds(1000.0 / value);
-            }
-        }
-
-        private float updatePerSecond = 1000f;
+        // ⚠️ 这里刻意<b>没有</b> OnUpdate / UpdatePerSecond：
+        //
+        // 「逻辑更新多快」是使用方的策略，不是 UI 层的。框架曾经替它养一条
+        // 1000Hz 的线程，结果反而把使用者自己的逻辑（动画、游戏状态）挤到了
+        // 别人的节拍上 —— 而它想要的速率往往与 UI 无关。
+        //
+        // 现在：需要逐帧逻辑的地方自己 new 一个 AppThread（见 SimpleGame 的
+        // GameUpdateThread），注册到 Application 上即可。渲染节拍仍然由
+        // UIRendererModule 驱动（OnRender），因为「画一帧」天然有驱动者。
+        //
+        // 唯一跟着更新线程一起消失的框架职责是「输入框有焦点时开窗口文本输入」，
+        // 它被挪进了 RaiseRender（见下），因为它本质上属于「UI 状态变化」。
 
         protected override void Init()
         {
@@ -161,11 +159,16 @@ namespace Line.Framework.Default.App.Modules.UI
                     "UIModule requires a WindowModule (any backend)."
                 );
 
-            windowModule = w;
+            if (!TargetApplication.TryGetModule<InputModule>(out var im) || !im.Inited)
+                throw new InvalidOperationException(
+                    "UIModule requires an InputModule (add it before UIModule)."
+                );
 
-            // InputManager 以本模块为宿主 —— 它只会读 Scale / Size /
-            // EnableMouseRelative / OnEvent，都是本类提供的。
-            Input = new InputManager(this);
+            windowModule = w;
+            inputModule = im;
+
+            // 缩放是「UI 怎么排版」，但输入的坐标换算也用同一个数 —— 由本模块写进去。
+            inputModule.Scale = scale;
 
             // 根容器：自身不画内容，尺寸每帧由渲染模块传入。
             // TouchMode 设成 Children —— 根不是可点区域，否则“点在空白处”
@@ -183,7 +186,7 @@ namespace Line.Framework.Default.App.Modules.UI
 
             // 点击时转移输入焦点。
             //
-            // 这里是**事件线程**（Wayland 下是 Application 循环线程），
+            // 这里是**事件线程**（InputModule 的泵线程），
             // 而命中测试要读渲染线程拥有的布局快照 —— 所以只记下坐标，
             // 由渲染线程在下一帧开头真正执行（见 TryConsumeFocusRequest）。
             //
@@ -191,39 +194,8 @@ namespace Line.Framework.Default.App.Modules.UI
             // 命中测试吃的是屏幕坐标。
             Input.CursorDown += cursor => RequestFocus(cursor.Position);
 
-            updateThread = new UIUpdateThread(this)
-            {
-                Priority = 150,
-                Interval = TimeSpan.FromMilliseconds(1000.0 / updatePerSecond),
-            };
-            TargetApplication.RegisterThreads([updateThread]);
-
-            Log.Debug(
-                $"[UIModule] ready: scale={scale}, "
-                    + $"uiSize={RootSize.X}x{RootSize.Y}, "
-                    + $"update={updatePerSecond}Hz"
-            );
+            Log.Debug($"[UIModule] ready: scale={scale}, uiSize={RootSize.X}x{RootSize.Y}");
         }
-
-        /// <summary>
-        /// 触发一轮更新。由 <see cref="UIUpdateThread"/> 调用。
-        /// </summary>
-        internal void RaiseUpdate(double milliseconds)
-        {
-            // 文本输入开关跟着“当前是否有输入框获得焦点”走。
-            // 放在这里而不是输入框自己设置：只有 UIModule 知道宿主（IHost）是谁。
-            bool needTextInput =
-                Line.Framework.Default.UIWidgets.UIInput.FocusedInput != null;
-            if (needTextInput != lastTextInputDemand)
-            {
-                lastTextInputDemand = needTextInput;
-                TextInput = needTextInput;
-            }
-
-            OnUpdate?.Invoke(milliseconds);
-        }
-
-        private bool lastTextInputDemand;
 
         /// <summary>
         /// 根容器的坐标折算倍数（屏幕像素 → UI 逻辑坐标）。
@@ -302,119 +274,88 @@ namespace Line.Framework.Default.App.Modules.UI
                 Root.PropagateRootInput(Input);
             }
 
+            // 文本输入开关跟着「当前是否有输入框获得焦点」走。
+            //
+            // 这件事原本在更新线程里做。挪到这里是因为它本质上是
+            // 「UI 状态变化 → 通知窗口」，而渲染是唯一每帧都会跑的节拍。
+            // 更动的频率极低（点进/点出输入框各一次），但比对不能省 ——
+            // 每帧写一次窗口属性会走后端调用。
+            bool needTextInput = Line.Framework.Default.UIWidgets.UIInput.FocusedInput != null;
+            if (needTextInput != lastTextInputDemand)
+            {
+                lastTextInputDemand = needTextInput;
+                TextInput = needTextInput;
+            }
+
             OnRender?.Invoke(milliseconds);
         }
 
         private float propagatedCoordinateScale = float.NaN;
-
-        /// <summary>
-        /// <b>拆除第一步：停掉更新线程。</b>
-        /// <para>
-        /// 必须早于资源释放。逆序拆除是 Resource → Renderer → UI，
-        /// 资源先被释放；如果此时更新线程还在跑 <c>OnUpdate</c>，
-        /// 回调里一旦碰到字体 / 纹理（例如 <c>UIText.GetTextSize</c>），
-        /// 就会拿到已 Dispose 的 <c>FontBackend</c> —— ObjectDisposedException，
-        /// 严重时是野指针访问。
-        /// </para>
-        /// </summary>
-        protected internal override void OnShutdown()
-        {
-            StopUpdateThread();
-            base.OnShutdown();
-        }
-
-        private void StopUpdateThread()
-        {
-            if (updateThread == null)
-                return;
-
-            TargetApplication?.UnRegisterThread(updateThread);
-            updateThread = null;
-        }
+        private bool lastTextInputDemand;
 
         protected override void OnDispose()
         {
-            // 幂等：正常路径上 OnShutdown 已经停过了，
-            // 这里兜住「Init 失败后直接 Dispose」等情况。
-            StopUpdateThread();
-
             Root?.Dispose();
             Root = null;
-            Input = null;
+            inputModule = null;
             windowModule = null;
         }
     }
 
     /// <summary>
-    /// UI 更新节拍：独占一条线程。
+    /// 逻辑更新节拍：<b>已从框架移出</b>，由使用方自己实现。
     /// <para>
-    /// <b>为什么独占</b>：UI 逻辑（动画、布局、输入响应）每轮只有不到 1ms，
-    /// 但它是「用户能感知到延迟」的那部分。挂在 Application 循环上时，
-    /// 一轮里任何慢活都会推后它；独立出去后节拍稳定。
+    /// 保留一个现成的参考实现 —— 需要「每帧跑自己的游戏/动画逻辑」时，
+    /// 直接 <c>new GameUpdateThread(tick, hz)</c> 注册到 Application 即可。
     /// </para>
     /// <para>
-    /// 注意线程边界：这里只跑纯逻辑（<c>OnUpdate</c> 回调）。
-    /// 任何 GPU 操作（上传纹理、改交换链）都必须投递到渲染线程。
+    /// <b><see cref="Do"/> 只做一次更新</b>：算 dt、回调、返回。周期由
+    /// <see cref="AppThread.Interval"/> 与调度方决定 ——
+    /// <c>Application.MultiThread</c> 为真时跑在自己的线程上，
+    /// 为假时串到应用循环上（「单线程模式」名副其实）。
+    /// </para>
+    /// <para>
+    /// <b>不要</b>在 tick 里做 GPU 操作：纹理上传、交换链改动必须投递到渲染线程。
     /// </para>
     /// </summary>
-    public sealed class UIUpdateThread : AppThread
+    public sealed class GameUpdateThread : AppThread
     {
-        private readonly UIModule module;
+        private readonly Action<double> tick;
         private readonly Line.Framework.Types.Stopwatch clock =
             Line.Framework.Types.Stopwatch.StartNew();
         private double last;
 
-        public override bool IsDedicated => true;
-
-        public UIUpdateThread(UIModule module)
+        /// <param name="tick">每轮回调，参数为该轮周期（毫秒）。</param>
+        /// <param name="perSecond">目标频率；默认 1000。</param>
+        public GameUpdateThread(Action<double> tick, float perSecond = 1000f)
         {
-            this.module = module ?? throw new ArgumentNullException(nameof(module));
+            this.tick = tick ?? throw new ArgumentNullException(nameof(tick));
+            Interval = TimeSpan.FromMilliseconds(1000.0 / Math.Max(perSecond, 0.001f));
+            Name = "GameUpdate";
         }
 
         protected internal override void OnStart() { }
 
         /// <summary>
-        /// 更新循环。<b>同步</b>，不用 <c>Task.Delay</c> ——
-        /// 后者受系统定时器粒度限制，会让节拍在 1ms / 2ms 之间跳，
-        /// 表现出来就是 update 图表上的锯齿。
+        /// <b>一轮</b>更新：算周期 → 回调 → 返回。
+        /// <para>
+        /// 这里绝不能写成 <c>while (...)</c>：「等待」是调度方的职责
+        /// （见 <see cref="Application.OnProcess"/>），塞进 <c>Do</c> 就等于
+        /// 把一轮变成一个死循环 —— 多线程模式下这条线程再也不接受新的请求，
+        /// 单线程模式下会直接冻住应用循环（事件泵、Invoke 全部停摆）。
+        /// </para>
+        /// <para>
+        /// 异常不在这里 catch：调度方（<see cref="Application.OnProcess"/> /
+        /// 线程侧 <c>RunWorker</c>）已经统一隔离并记日志，这里再包一层只会重复。
+        /// </para>
         /// </summary>
         protected internal override Task Do(CancellationToken token)
         {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
+            double now = clock.ElapsedSeconds * 1000.0;
+            double dt = now - last;
+            last = now;
 
-            // 目标时刻是**累加**的（每轮 +Interval），不是「现在 +Interval」：
-            // 后者会把每轮的误差累积下去，频率越跑越偏。
-            var target = Interval;
-
-            while (!token.IsCancellationRequested)
-            {
-                ProcessMessages();
-
-                double now = clock.ElapsedSeconds * 1000.0;
-                double dt = now - last;
-                last = now;
-
-                try
-                {
-                    module.RaiseUpdate(dt);
-                }
-                catch (Exception ex)
-                {
-                    // 单个回调出错不该让整条线程退出 —— 否则界面会「冻结」。
-                    Log.Error($"[{Name}] update callback threw: {ex}");
-                }
-
-                // 精确等到目标时刻（粗睡 + 自旋）。
-                if (!HibernateUntil(sw, target, token))
-                    break;
-
-                // 下一轮目标。落后太多就重新对齐，避免「补课」式狂奔：
-                // 一次补上十几帧既没意义，又会让 dt 变成一串 0。
-                target += Interval;
-                if (target < sw.Elapsed)
-                    target = sw.Elapsed + Interval;
-            }
-
+            tick(dt);
             return Task.CompletedTask;
         }
 

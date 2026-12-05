@@ -178,9 +178,9 @@ namespace Line.Framework.Default.App.Modules.Graphics
 
         protected override void Init()
         {
-            // 注意：这里**不能**记下当前线程 —— 此刻还在调用方的线程上，
-            // 而设备会在下面的渲染线程上创建。DeviceThreadId 在
-            // Thread.Start 之后赋值（见下方）。
+            // 注意：这里**不能**先记下当前线程 —— 多线程模式下设备会在
+            // 渲染线程上创建。DeviceThreadId 在 Thread.Start 之后赋值（见下方）；
+            // 单线程模式下 Start 会认领当前线程，那时当前线程才是设备线程。
 
             // 创建期的 vsync 偏好作为「最近一次请求」的初值，
             // 否则第一次 RequestVSync 会误判为「值没变」而不生效。
@@ -228,14 +228,15 @@ namespace Line.Framework.Default.App.Modules.Graphics
             //
             // <b>顺序是硬性的</b>：设备建在哪条线程，之后所有 GPU 调用
             //（管线、纹理、命令缓冲、交换链）就只能在同一条线程。
-            // 因此线程必须先起好，Device 才能在它上面创建。
+            // 因此线程必须先就绪，Device 才能在它上面创建。
+            //
+            // 渲染线程声明了 RequiresOwnThread，所以两种模式下 Start 都会把
+            // 它那条线程真正起起来（等 ThreadId 就绪），设备因此总在它上面创建。
             Thread = new RenderWorkerThread();
             Thread.Start(TargetApplication);
             ThreadId = Thread.ThreadId;
 
-            // 设备线程 = 渲染线程。必须在 Start 之后取 —— Start 之前
-            // ThreadId 还是 0，而当前线程是调用方（应用线程），记错会让
-            // AssertDeviceThread 把所有正确的调用都报成误用。
+            // 设备线程 = 渲染线程。必须在 Start 之后取 —— Start 之前 ThreadId 还是 0。
             DeviceThreadId = Thread.ThreadId;
 
             try

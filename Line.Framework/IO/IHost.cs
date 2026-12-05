@@ -53,14 +53,10 @@ public interface IHost
     /// </summary>
     event Func<IWindowEvent, Task> OnEvent;
 
-    /// <summary>
-    /// 每呈现一帧时触发，参数是该帧的周期（毫秒）。
-    /// <c>UIScreen</c> 用它驱动 UI 的逐帧逻辑。
-    /// </summary>
-    event Action<double> OnRender;
-
-    /// <summary>
-    /// 每更新一次时触发，参数是该轮的周期（毫秒）。
-    /// </summary>
-    event Action<double> OnUpdate;
+    // 刻意<b>没有</b> OnUpdate / OnRender：
+    //
+    // 输入与 UI 的逐帧节拍不该是同一条线。渲染节拍归渲染模块（谁画谁驱动），
+    // 逻辑更新由使用方自己起线程（<c>AppThread</c>）—— 框架没有资格替它决定速率。
+    // 早期把 OnUpdate 放在这个契约里，直接导致「UIModule 被迫养一条更新线程」，
+    // 而那正是使用者自己的逻辑该占的位置。
 }
