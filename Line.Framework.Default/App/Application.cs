@@ -820,7 +820,7 @@ namespace Line.Framework.Default.App
                 multiThread = value;
 
                 Log.Info(
-                    $"[Application] 线程模式 → {(value ? "multi（各自线程）" : "single（应用循环串行）")}"
+                    $"[Application] Thread mode -> {(value ? "multi (dedicated threads)" : "single (serialized on app loop)")}"
                 );
             }
         }
@@ -1105,8 +1105,8 @@ namespace Line.Framework.Default.App
 
                     if (doClock.Elapsed > TimeSpan.FromSeconds(1))
                         Log.Warning(
-                            $"[{i.GetType().Name}] '{i.Name}' 的内联 Do 耗时 "
-                                + $"{doClock.ElapsedMilliseconds}ms —— 期间应用循环（含事件泵）被完全占住。"
+                            $"[{i.GetType().Name}] Inline Do for '{i.Name}' took "
+                                + $"{doClock.ElapsedMilliseconds}ms; the app loop (including event pump) was blocked."
                         );
                 }
                 catch (Exception ex)
@@ -1202,9 +1202,9 @@ namespace Line.Framework.Default.App
                 {
                     lastSlowProcessLog = time;
                     Log.Warning(
-                        $"[Application] OnProcess 本轮耗时 {processMs:0.00}ms"
-                            + $"（due={dueCount}/{snapshot.Length}、"
-                            + $"multi={multiThread}、累计 {lastSlowProcessMs:0.0}ms）。"
+                        $"[Application] OnProcess took {processMs:0.00}ms"
+                            + $" (due={dueCount}/{snapshot.Length}, "
+                            + $"multi={multiThread}, cumulative {lastSlowProcessMs:0.0}ms)."
                     );
                     lastSlowProcessMs = 0;
                 }

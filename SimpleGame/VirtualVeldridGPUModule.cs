@@ -44,7 +44,7 @@ public sealed class VirtualVeldridGPUModule : GPUModule
 
         Virtual = new VirtualGPUDevice(RealDevice, "SimpleGame.VirtualGPU");
 
-        Log.Info(
+        Log.Debug(
             $"[VirtualGPU test] device wrapped: real='{RealDevice.Name}', "
                 + $"virtual='{Virtual.Name}', swapchain={(swapchain != null ? "ok" : "none")}"
         );
@@ -54,7 +54,7 @@ public sealed class VirtualVeldridGPUModule : GPUModule
 
     protected override void OnDispose()
     {
-        Log.Info(
+        Log.Debug(
             $"[VirtualGPU test] before dispose: tracked={Virtual?.TrackedResourceCount}, "
                 + $"virtualDisposed={Virtual?.IsDisposed}"
         );
@@ -63,7 +63,7 @@ public sealed class VirtualVeldridGPUModule : GPUModule
         // 都会在这里被逆序回收（父设备仍活着，因此走 DisposeWhenIdle）。
         base.OnDispose();
 
-        Log.Info(
+        Log.Debug(
             $"[VirtualGPU test] after virtual dispose: tracked={Virtual?.TrackedResourceCount}, "
                 + $"virtualDisposed={Virtual?.IsDisposed}"
         );
@@ -96,7 +96,7 @@ public sealed class VirtualVeldridGPUModule : GPUModule
 
             RealDevice?.Dispose();
 
-            Log.Info(
+            Log.Debug(
                 $"[VirtualGPU test] parent-driven cleanup: trackedBefore={trackedBefore}, "
                     + $"probeDisposed={probe.IsDisposed}, trackedAfter={probe.TrackedResourceCount}"
             );

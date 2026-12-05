@@ -388,7 +388,7 @@ namespace Line.Framework.Default.App
                 // 上一个请求还没被消费（理论上被 roundInFlight 挡住了，这里是兜底）。
                 // 绝不能让它冒泡 —— 它会让 OnProcess 抛异常，而 RunLoop 捕获后
                 // 会按 DefaultInterval 睡一整轮，表现为「周期固定卡在 10ms」。
-                Log.Error($"[{Name}] 上一轮的请求还未被消费（SemaphoreFull），本轮并入。");
+                Log.Error($"[{Name}] Previous round request was not consumed (SemaphoreFull); merging into this round.");
             }
 
             if (tcs == null)
@@ -406,7 +406,7 @@ namespace Line.Framework.Default.App
                     if (waited.Elapsed > TimeSpan.FromSeconds(5))
                     {
                         Log.Error(
-                            $"[{Name}] 点名超过 5s 未完成，放弃这一拍（ThreadId={ThreadId}）。"
+                            $"[{Name}] Round did not finish within 5s; skipping this tick (ThreadId={ThreadId})."
                         );
                         return false;
                     }
@@ -415,7 +415,7 @@ namespace Line.Framework.Default.App
                     {
                         logged = waited.Elapsed;
                         Log.Warning(
-                            $"[{Name}] 应用循环等待这一轮完成已 {logged.TotalSeconds:0.#}s。"
+                            $"[{Name}] App loop has been waiting {logged.TotalSeconds:0.#}s for this round to finish."
                         );
                     }
                 }
