@@ -10,6 +10,7 @@ using Line.Framework.Default.App.Modules.IO;
 using Line.Framework.Default.App.Modules.Resource;
 using Line.Framework.Default.App.Modules.UI;
 using Line.Framework.Default.UIWidgets;
+using Line.Framework.Default.UIWidgets.Virtual;
 using Line.Framework.Graphics;
 using Line.Framework.IO;
 using Line.Framework.Resource.Graphic;
@@ -85,6 +86,9 @@ public static class SimpleGameMain
     /// <summary>是否用 <c>ShaderContainer</c> 包住旋转组合（<c>--shaderContainer</c>）。</summary>
     static bool useShaderContainer;
 
+    /// <summary>是否叠一个 UIWindow 套娃演示（<c>--uiWindow</c>）。</summary>
+    static bool useUIWindow;
+
     /// <summary>ShaderContainer 演示：顶点着色器原样透传，额外把屏幕坐标传给片元。</summary>
     private const string ShaderContainerVertexCode =
         @"
@@ -158,6 +162,7 @@ void main()
             app.MultiThread = false;
 
         useShaderContainer = args.Contains("--shaderContainer");
+        useUIWindow = args.Contains("--uiWindow");
 
         // 慢 tick 用例：多线程模式下它只拖自己；单线程模式下会压住应用循环。
         SleepThread wt = new() { Interval = TimeSpan.FromMilliseconds(1), Priority = 1 };
@@ -632,6 +637,73 @@ void main()
         };
 
         app.RegisterThreads([updateThread]);
+
+        // ---- UIWindow 套娃演示 ----
+        // 窗口本身只是父 UI 里的一个叶子控件；它的 Root 是独立的 UI 树，
+        // 先渲染到交换链材质，再作为一张纹理合成回父级。
+        if (useUIWindow)
+        {
+            var nestedWindow = new UIWindow(
+                gpuModule.Device,
+                rendererModule.ResourceLayout,
+                "NestedDemo"
+            )
+            {
+                Position = new Coord2(Vector2.Zero, new Vector2(0.72f, 0.5f)),
+                Origin = new Vector2(0.5f, 0.5f),
+                TouchMode = TouchMode.None,
+            };
+
+            ((IWindow)nestedWindow).Size = new Vector2(300f, 220f);
+
+            nestedWindow.Root.AddChild(
+                new UIBox
+                {
+                    Name = "nestedBg",
+                    color = new RgbaFloat(0.10f, 0.12f, 0.20f, 1f),
+                    Size = new Coord2(Vector2.Zero, Vector2.One),
+                    TouchMode = TouchMode.None,
+                }
+            );
+            nestedWindow.Root.AddChild(
+                new UIText(res)
+                {
+                    Name = "nestedTitle",
+                    FontId = Fonts,
+                    FontSize = 24,
+                    color = new RgbaFloat(0.6f, 0.9f, 1f, 1f),
+                    Text = "Nested UIWindow",
+                    Position = new Coord2(new Vector2(14, 10), Vector2.Zero),
+                    Size = new Coord2(new Vector2(272, 40), Vector2.Zero),
+                    TouchMode = TouchMode.None,
+                }
+            );
+            nestedWindow.Root.AddChild(
+                new UIBox
+                {
+                    Name = "nestedBlock",
+                    color = new RgbaFloat(0.25f, 0.75f, 1f, 1f),
+                    Position = new Coord2(new Vector2(14, 60), Vector2.Zero),
+                    Size = new Coord2(new Vector2(80, 80), Vector2.Zero),
+                    TouchMode = TouchMode.None,
+                }
+            );
+            nestedWindow.Root.AddChild(
+                new UIText(res)
+                {
+                    Name = "nestedHint",
+                    FontId = Fonts,
+                    FontSize = 18,
+                    Text = "独立 Root\n输入/焦点下一步接入",
+                    Position = new Coord2(new Vector2(110, 64), Vector2.Zero),
+                    Size = new Coord2(new Vector2(170, 70), Vector2.Zero),
+                    TouchMode = TouchMode.None,
+                }
+            );
+
+            root.AddChild(nestedWindow);
+            Log.Info("[SimpleGame] UIWindow demo enabled for NestedDemo.");
+        }
 
         // ---- 触摸点可视化：动态增删子控件 ----
         var touchLayer = new UIContainer

@@ -565,30 +565,29 @@ public sealed class ShaderContainer : UIContainer
             materialRenderSize.Y / MathF.Max(materialTargetSize.Y, 1f)
         );
 
-        // 离屏内容按 y 向下写入纹理，而纹理坐标原点在左上；
-        // 采样时把 V 翻过来，与 GraphicsTest 的离屏演示一致。
+        // 离屏目标里 UI 顶部对应纹理 v=0（NDC y=+1），采样时不需要 V 翻转。
         var topLeft = new Vertex(
             Vector2.Transform(Vector2.Zero, transform),
             color,
-            new Vector2(0f, uvMax.Y),
+            new Vector2(0f, 0f),
             materialSet
         );
         var topRight = new Vertex(
             Vector2.Transform(new Vector2(pixelSize.X, 0f), transform),
             color,
-            new Vector2(uvMax.X, uvMax.Y),
+            new Vector2(uvMax.X, 0f),
             materialSet
         );
         var bottomLeft = new Vertex(
             Vector2.Transform(new Vector2(0f, pixelSize.Y), transform),
             color,
-            new Vector2(0f, 0f),
+            new Vector2(0f, uvMax.Y),
             materialSet
         );
         var bottomRight = new Vertex(
             Vector2.Transform(pixelSize, transform),
             color,
-            new Vector2(uvMax.X, 0f),
+            new Vector2(uvMax.X, uvMax.Y),
             materialSet
         );
 
