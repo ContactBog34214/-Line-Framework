@@ -48,7 +48,7 @@ public static class Desktop
             return;
         }
 
-        Func<CancellationToken, string[], Task> main = new(
+        Func<EntryHandle, string[], Task> main = new(
             async (_, args) => await SimpleGameMain.Main(args)
         );
         await Entry.Run(main, args);
