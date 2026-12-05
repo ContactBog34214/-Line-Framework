@@ -12,7 +12,7 @@ namespace Line.Framework.Default.Graphics.SDL3;
 /// <c>SDL_WaitAndAcquireGPUSwapchainTexture</c> 每帧从窗口上取。
 /// </para>
 /// </summary>
-public sealed class SDL3Device : IGraphicsDevice, IGraphicsDeviceLifetime
+public sealed class SDL3Device : IGraphicsDevice, IGraphicsDeviceLifetime, IGraphicsDeviceFences
 {
     /// <inheritdoc/>
     /// <remarks>
@@ -322,6 +322,52 @@ public sealed class SDL3Device : IGraphicsDevice, IGraphicsDeviceLifetime
             );
 
         cl.Submit();
+    }
+
+    /// <summary>
+    /// 提交并取得 fence。
+    /// <para>
+    /// SDL 只能「提交时顺便取得 fence」，因此这里不是“先建 fence 再提交”。
+    /// 提交失败时返回 <c>null</c> —— 但命令缓冲已经交给 SDL，不能重试。
+    /// </para>
+    /// </summary>
+    public IGraphicsFence SubmitCommandsAndAcquireFence(ICommandList commandList)
+    {
+        if (commandList is not SDL3CommandList cl)
+            throw new ArgumentException(
+                $"Command list {commandList?.GetType().Name ?? "null"} is not a SDL3CommandList.",
+                nameof(commandList)
+            );
+
+        IntPtr handle = cl.SubmitWithFence();
+        return handle == IntPtr.Zero ? null : new SDL3Fence(this, handle);
+    }
+
+    /// <summary>SDL GPU fence 的抽象层包装。</summary>
+    private sealed class SDL3Fence(SDL3Device device, IntPtr handle) : IGraphicsFence
+    {
+        private IntPtr inner = handle;
+
+        public bool IsSignaled =>
+            inner == IntPtr.Zero || SDL.QueryGPUFence(device.dev, inner);
+
+        public void Wait()
+        {
+            var fence = inner;
+            if (fence == IntPtr.Zero)
+                return;
+
+            if (!SDL.WaitForGPUFences(device.dev, true, [fence], 1))
+                Log.Warning($"[SDL3] WaitForGPUFences failed: {SDL.GetError()}");
+        }
+
+        public void Dispose()
+        {
+            var fence = inner;
+            inner = IntPtr.Zero;
+            if (fence != IntPtr.Zero)
+                SDL.ReleaseGPUFence(device.dev, fence);
+        }
     }
 
     /// <summary>

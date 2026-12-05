@@ -849,8 +849,18 @@ public sealed class SDL3CommandList : ICommandList
 
     // ---------------------------------------------------------------- 提交
 
-    internal void Submit()
+    internal void Submit() => SubmitCore(acquireFence: false);
+
+    /// <summary>
+    /// 提交并取得 fence。返回 <see cref="IntPtr.Zero"/> 表示提交失败或
+    /// 无法取得 fence；命令缓冲无论如何都已交给 SDL，不能再次提交。
+    /// </summary>
+    internal IntPtr SubmitWithFence() => SubmitCore(acquireFence: true);
+
+    private IntPtr SubmitCore(bool acquireFence)
     {
+        IntPtr fence = IntPtr.Zero;
+
         // 注意：不能因为 recording == false 就提前返回。
         // using (cl.Record()) 结束时 Dispose 已把 recording 置回 false，
         // 而真正的提交发生在那之后 —— 用 recording 判空会把正常路径也吞掉。
@@ -865,7 +875,18 @@ public sealed class SDL3CommandList : ICommandList
             // 返回值必须检查：它失败时画面会原样停住（不再呈现新帧），
             // 而没有异常、没有断言，是最容易误判成「渲染没生效」的一种失败。
             var submitClock = System.Diagnostics.Stopwatch.StartNew();
-            bool ok = SDL.SubmitGPUCommandBuffer(cmd);
+
+            bool ok;
+            if (acquireFence)
+            {
+                // SDL 的 fence 只能在提交时取得，没有独立的 CreateFence。
+                fence = SDL.SubmitGPUCommandBufferAndAcquireFence(cmd);
+                ok = fence != IntPtr.Zero;
+            }
+            else
+            {
+                ok = SDL.SubmitGPUCommandBuffer(cmd);
+            }
 
             // 提交里包含呈现，慢下来通常说明交换链图像被耗尽、在等回收。
             // 阈值同样要高于正常背压，并给固定 foldKey 让连续刷屏能折叠。
@@ -873,15 +894,15 @@ public sealed class SDL3CommandList : ICommandList
                 LogPerfWarn(
                     "sdl3.submit.slow",
                     () =>
-                        $"[SDL3] SubmitGPUCommandBuffer took {submitClock.ElapsedMilliseconds}ms "
-                        + $"(ok={ok})"
+                        $"[SDL3] {(acquireFence ? "SubmitGPUCommandBufferAndAcquireFence" : "SubmitGPUCommandBuffer")} "
+                        + $"took {submitClock.ElapsedMilliseconds}ms (ok={ok})"
                 );
 
             if (!ok && !reportedSubmitFailure)
             {
                 reportedSubmitFailure = true;
                 Log.Error(
-                    $"[SDL3] SDL_SubmitGPUCommandBuffer failed: {SDL.GetError()}. "
+                    $"[SDL3] {(acquireFence ? "SDL_SubmitGPUCommandBufferAndAcquireFence" : "SDL_SubmitGPUCommandBuffer")} failed: {SDL.GetError()}. "
                         + "Frames will stop being presented."
                 );
             }
@@ -892,6 +913,8 @@ public sealed class SDL3CommandList : ICommandList
         activeTarget = null;
         pendingClear = null;
         pendingSet = null;
+
+        return fence;
     }
 
     public void Dispose()

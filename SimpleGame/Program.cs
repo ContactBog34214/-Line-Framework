@@ -233,7 +233,10 @@ void main()
         // --sdl3gpu：改用 SDL3 自带的 GPU 后端，验证同一份 UI / 着色器
         // 在两条后端上都成立（两者对 descriptor set 的编号方式不同）。
         gpuModule =
-            args.Contains("--sdl3gpu") ? new SDL3GPUModule { Backend = GraphicBackend.Vulkan }
+            args.Contains("--sdl3gpu")
+                ? args.Contains("--virtualGpu")
+                    ? new VirtualSDL3GPUModule { Backend = GraphicBackend.Vulkan }
+                    : new SDL3GPUModule { Backend = GraphicBackend.Vulkan }
             : args.Contains("--virtualGpu")
                 ? new VirtualVeldridGPUModule { Backend = GraphicBackend.Vulkan }
             : new VeldridGPUModule { Backend = GraphicBackend.Vulkan };
