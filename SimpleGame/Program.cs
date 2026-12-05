@@ -82,6 +82,55 @@ public static class SimpleGameMain
 
     static readonly List<string> Fonts = ["GenJyuuGothic", "Noto"];
 
+    /// <summary>是否用 <c>ShaderContainer</c> 包住旋转组合（<c>--shaderContainer</c>）。</summary>
+    static bool useShaderContainer;
+
+    /// <summary>ShaderContainer 演示：顶点着色器原样透传，额外把屏幕坐标传给片元。</summary>
+    private const string ShaderContainerVertexCode =
+        @"
+#version 450
+layout(location = 0) in vec2 Position;
+layout(location = 1) in vec4 Color;
+layout(location = 2) in vec2 UV;
+
+layout(location = 0) out vec4 fsin_Color;
+layout(location = 1) out vec2 fsin_UV;
+layout(location = 2) out vec2 fsin_Screen;
+
+void main()
+{
+    gl_Position = vec4(Position, 0, 1);
+    fsin_Color = Color;
+    fsin_UV = UV;
+    fsin_Screen = Position * 0.5 + 0.5;
+}";
+
+    /// <summary>ShaderContainer 演示：扫描线 + 暖色偏移，用来确认材质确实走了自定义片元。</summary>
+    private const string ShaderContainerFragmentCode =
+        @"
+#version 450
+layout(location = 0) in vec4 fsin_Color;
+layout(location = 1) in vec2 fsin_UV;
+layout(location = 2) in vec2 fsin_Screen;
+
+layout(location = 0) out vec4 fsout_Color;
+
+layout(set = 0, binding = 0) uniform sampler2D _texture;
+
+void main()
+{
+    vec4 c = texture(_texture, fsin_UV) * fsin_Color;
+
+    // 斜向扫描线：0.75..1.0 的亮度调制
+    float band = 0.75 + 0.25 * sin((fsin_Screen.y + fsin_Screen.x * 0.5) * 90.0);
+    c.rgb *= band;
+
+    // 轻微暖色偏移，肉眼可判断“这不是原来的绘制路径”
+    c.rgb *= vec3(1.08, 0.98, 0.85);
+
+    fsout_Color = c;
+}";
+
     public static async Task Main(string[] args)
     {
         sw.Start();
@@ -108,6 +157,8 @@ public static class SimpleGameMain
         if (args.Contains("--singleThread"))
             app.MultiThread = false;
 
+        useShaderContainer = args.Contains("--shaderContainer");
+
         // 慢 tick 用例：多线程模式下它只拖自己；单线程模式下会压住应用循环。
         SleepThread wt = new() { Interval = TimeSpan.FromMilliseconds(1), Priority = 1 };
         //app.RegisterThreads([wt]);
@@ -131,7 +182,12 @@ public static class SimpleGameMain
         };
 
         // ---- 2. 图形设备 + 主交换链 ----
-        gpuModule = new VeldridGPUModule { Backend = GraphicBackend.Vulkan };
+        //
+        // --virtualGpu：在真实 Veldrid 设备外再套一层 VirtualGPUDevice，
+        // 用来验证「设备共享 + 资源归虚拟层所有 + 父设备释放时自动回收」。
+        gpuModule = args.Contains("--virtualGpu")
+            ? new VirtualVeldridGPUModule { Backend = GraphicBackend.Vulkan }
+            : new VeldridGPUModule { Backend = GraphicBackend.Vulkan };
 
         // ---- 3. 输入：InputManager + 事件泵线程（消费 window 模块的事件） ----
         inputModule = new InputModule();
@@ -234,10 +290,40 @@ public static class SimpleGameMain
         bool quit = false;
         windowModule.Window.CloseRequested += () => quit = true;
 
+        // 测试钩子：--exitAfter=<毫秒> 到点自动关窗，
+        // 让进程走完整的 app.Dispose() 路径（而不是被信号直接杀掉），
+        // 这样才能观察虚拟设备的资源回收。
+        if (TryParseExitAfter(args, out int exitAfterMs))
+        {
+            Log.Info($"[SimpleGame] auto-close in {exitAfterMs}ms (test hook).");
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(exitAfterMs);
+                windowModule.Window?.RequestClose();
+            });
+        }
+
         while (!quit && (windowModule.Window?.Exists ?? false))
             await Task.Delay(10);
 
         app.Dispose();
+    }
+
+    /// <summary>解析测试钩子 <c>--exitAfter=&lt;毫秒&gt;</c>。</summary>
+    private static bool TryParseExitAfter(string[] args, out int milliseconds)
+    {
+        const string prefix = "--exitAfter=";
+        milliseconds = 0;
+
+        foreach (var arg in args)
+        {
+            if (!arg.StartsWith(prefix, StringComparison.Ordinal))
+                continue;
+
+            return int.TryParse(arg[prefix.Length..], out milliseconds) && milliseconds > 0;
+        }
+
+        return false;
     }
 
     /// <summary>构建 UI 场景。整体跑在应用线程上（构造控件可能触发字形纹理上传）。</summary>
@@ -264,34 +350,61 @@ public static class SimpleGameMain
         // 判据很窄：「这个容器在创建的那一刻就完整拥有这几个子项」才这么写 ——
         // 底盘与图标是同时诞生、一起旋转的一对，所以放在一起读得最清楚。
         // 其它地方（叶子控件、根容器、后来才建的东西）仍然用 AddChild。
-        var spinnerGroup = new UIContainer
-        {
-            Name = "SpinnerBox",
-            Position = new Coord2(Vector2.Zero, new Vector2(0.5f, 0.5f)),
-            Size = new Coord2(new Vector2(SpinnerBoxSize), Vector2.Zero),
-            Origin = new Vector2(0.5f, 0.5f),
-            Anchor = new Vector2(0.5f, 0.5f),
-            TouchMode = TouchMode.None,
-            Children =
-            [
-                new UIBox
-                {
-                    Name = "SpinnerPlate",
-                    color = new RgbaFloat(153f / 255f, 153f / 255f, 1f, 1f),
-                    Position = new Coord2(Vector2.Zero, Vector2.Zero),
-                    Size = new Coord2(Vector2.Zero, Vector2.One),
-                    TouchMode = TouchMode.None,
-                },
-                new UIImage(res)
-                {
-                    Name = "SpinnerImage",
-                    TextureId = "Icon",
-                    Position = new Coord2(new Vector2(20), Vector2.Zero),
-                    Size = new Coord2(new Vector2(SpinnerBoxSize - 40), Vector2.Zero),
-                    TouchMode = TouchMode.None,
-                },
-            ],
-        };
+        UIWidget[] spinnerChildren =
+        [
+            new UIBox
+            {
+                Name = "SpinnerPlate",
+                color = new RgbaFloat(153f / 255f, 153f / 255f, 1f, 1f),
+                Position = new Coord2(Vector2.Zero, Vector2.Zero),
+                Size = new Coord2(Vector2.Zero, Vector2.One),
+                TouchMode = TouchMode.None,
+            },
+            new UIImage(res)
+            {
+                Name = "SpinnerImage",
+                TextureId = "Icon",
+                Position = new Coord2(new Vector2(20), Vector2.Zero),
+                Size = new Coord2(new Vector2(SpinnerBoxSize - 40), Vector2.Zero),
+                TouchMode = TouchMode.None,
+            },
+        ];
+
+        // --shaderContainer：把旋转组合包进 ShaderContainer，
+        // 子项顶点先经自定义 VS/FS 渲染成离屏材质，再合成回 UI。
+        UIContainer spinnerGroup = useShaderContainer
+            ? new ShaderContainer(
+                gpuModule.Device,
+                rendererModule.ResourceLayout,
+                rendererModule.DefaultResourceSet,
+                ShaderContainerVertexCode,
+                ShaderContainerFragmentCode,
+                // 材质按 UI（窗口）尺寸分配，随窗口变化；不随缩放动画逐帧重建。
+                () => ui.RootSize
+            )
+            {
+                Name = "SpinnerBox (ShaderContainer)",
+                Position = new Coord2(Vector2.Zero, new Vector2(0.5f, 0.5f)),
+                Size = new Coord2(new Vector2(SpinnerBoxSize), Vector2.Zero),
+                Origin = new Vector2(0.5f, 0.5f),
+                Anchor = new Vector2(0.5f, 0.5f),
+                TouchMode = TouchMode.None,
+                Children = spinnerChildren,
+            }
+            : new UIContainer
+            {
+                Name = "SpinnerBox",
+                Position = new Coord2(Vector2.Zero, new Vector2(0.5f, 0.5f)),
+                Size = new Coord2(new Vector2(SpinnerBoxSize), Vector2.Zero),
+                Origin = new Vector2(0.5f, 0.5f),
+                Anchor = new Vector2(0.5f, 0.5f),
+                TouchMode = TouchMode.None,
+                Children = spinnerChildren,
+            };
+
+        if (useShaderContainer)
+            Log.Info("[SimpleGame] ShaderContainer demo enabled for SpinnerBox.");
+
         root.AddChild(spinnerGroup);
 
         // ---- 标题 ----

@@ -509,7 +509,7 @@ public class UIContainer : UIWidget
     /// 是<b>累乘</b>的：外层 2 倍 + 内层 1.5 倍 → 最内层按 3 倍重画，文字依然清晰。
     /// </para>
     /// </param>
-    public (int start, int count) Compose(
+    public virtual (int start, int count) Compose(
         IArenaWriter arena,
         in Matrix3x2 transform,
         Vector2 size,
@@ -529,91 +529,7 @@ public class UIContainer : UIWidget
                 return (start, 0);
             }
 
-            // 派生容器在这里写子项的布局参数（Position / Size / Visible）。
-            //
-            // 必须是「同步 view 参数之前的最后一个时机」：PrepareViews 会把
-            // widget 的参数抄进 view，RunLayoutIfDirty 再用 view 的参数算矩形。
-            // 放到 BuildContent 里就晚了一帧（BuildContent 在布局之后执行），
-            // 表现为「打字时光标落后一帧」。
-            //
-            // 两个字段先写：它们不碰 view，但决定本帧的缩放倍数。
-            // 这样 <see cref="LayoutScale"/> 在 OnComposing 里就已经是本帧的值，
-            // 派生容器用它做度量时不会读到上一帧的遗留（首帧也不会是默认的 1）。
-            _pendingOffsetScale = inheritedScale;
-            _selfViewLayoutSize = size;
-
-            // 传 LayoutScale 而不是 inheritedScale * EffectiveScale 的另一份表达式：
-            // 派生容器与 RunLayoutIfDirty 必须用<b>同一个</b>数，否则
-            // 「内容按 A 度量、矩形按 B 摆放」，光标/选区就会整体错位。
-            OnComposing(size, LayoutScale);
-
-            PrepareViews(frame, size);
-
-            // ---- 自身内容 ----
-            // size 是本容器的<b>布局空间尺寸</b>（未缩放）。
-            // 自身背景要覆盖屏幕上的实际范围 = size × 累积缩放。
-            // 累积缩放在上面已经写进 _pendingOffsetScale 了，这里直接复用。
-            float selfScale = LayoutScale;
-            _selfView.ContentScale = selfScale;
-            _selfView.Rect = new UIRect(Vector2.Zero, size * selfScale);
-
-            RunLayoutIfDirty();
-
-            if (Refresh)
-            {
-                Refresh = false;
-                _selfView.Cache.Invalidate();
-            }
-
-            _selfView.Matrix = transform;
-            _selfView.FinalOpacity = Math.Clamp(
-                opacity * Math.Clamp(Opacity.Value, 0f, 1f),
-                0f,
-                1f
-            );
-            _selfView.Visible = true;
-
-            _selfView.WriteVertices(arena, transform);
-
-            float childOpacity = _selfView.FinalOpacity;
-
-            // 子项的内容缩放 = 祖先累积 × 本层 Scale（用于文字重新光栅化）。
-            // 几何缩放已经在 ResetRect 里折进 Rect 了，这里不再重复。
-            // 用 LayoutScale 而不是再写一遍 inheritedScale * EffectiveScale：
-            // 两处必须是同一个数，否则「按 A 重建字形、按 B 摆矩形」。
-            float childContentScale = LayoutScale;
-
-            foreach (var view in _ordered)
-            {
-                if (view.Widget == null)
-                    continue;
-
-                view.ContentScale = childContentScale;
-                view.UpdateTransform(transform, childOpacity);
-
-                if (!view.Visible)
-                    continue;
-
-                if (view.Widget is UIContainer container)
-                {
-                    // 传<b>布局空间尺寸</b>（LayoutSize，未缩放）：
-                    // 子容器内部再用自己的 offsetScale 缩放它的子项。
-                    // 传 Rect.Size（已缩放）会让整棵子树被缩放两次。
-                    container.Compose(
-                        arena,
-                        view.Matrix,
-                        view.LayoutSize,
-                        view.FinalOpacity,
-                        frame,
-                        childContentScale
-                    );
-                }
-                else
-                {
-                    // 叶子的裁剪矩形在本容器空间里，父变换就是 transform。
-                    view.WriteVertices(arena, transform);
-                }
-            }
+            ComposeContent(arena, transform, size, opacity, frame, inheritedScale);
         }
         catch (Exception ex)
         {
@@ -623,6 +539,127 @@ public class UIContainer : UIWidget
         }
 
         return (start, arena.Count - start);
+    }
+
+    /// <summary>
+    /// 把本容器的自身内容与整棵子树写进 <paramref name="arena"/>。
+    /// <para>
+    /// 这是 <see cref="Compose"/> 去掉“可见性 / 异常回滚”之后的实体，供派生容器
+    /// 换一个写入目标或换一套变换时复用 —— 最典型的是
+    /// <c>ShaderContainer</c>：它先把子树合成到自己的临时缓冲（局部空间、单位变换），
+    /// 再渲染成材质，最后只往父级 arena 写一个采样该材质的 quad。
+    /// </para>
+    /// <para>
+    /// <b>不负责 Mark/Rewind</b>：调用方要自己保证异常时回滚自己写入的那一段。
+    /// 这也是它不捕获异常的原因 —— 回滚点只有调用方知道。
+    /// </para>
+    /// </summary>
+    /// <param name="arena">写入目标</param>
+    /// <param name="transform">本容器局部的变换（父容器已把位移/旋转烤进来）</param>
+    /// <param name="size">本容器的布局空间尺寸（未缩放）</param>
+    /// <param name="opacity">父链累乘后的不透明度</param>
+    /// <param name="frame">帧号（view 回收用）</param>
+    /// <param name="inheritedScale">祖先链累积的缩放倍数（不含本层 Scale）</param>
+    /// <param name="forcedOpacity">
+    /// 非 null 时用它替换“opacity × 本层 Opacity”作为整段内容的最终不透明度。
+    /// <para>
+    /// 给离屏容器用：内容应按<b>不透明</b>渲染（传 1），组透明度留在合成 quad 时
+    /// 再乘。否则每次淡入淡出都会让离屏材质整张重建。
+    /// </para>
+    /// </param>
+    protected void ComposeContent(
+        IArenaWriter arena,
+        in Matrix3x2 transform,
+        Vector2 size,
+        float opacity,
+        int frame,
+        float inheritedScale = 1f,
+        float? forcedOpacity = null
+    )
+    {
+        // 派生容器在这里写子项的布局参数（Position / Size / Visible）。
+        //
+        // 必须是「同步 view 参数之前的最后一个时机」：PrepareViews 会把
+        // widget 的参数抄进 view，RunLayoutIfDirty 再用 view 的参数算矩形。
+        // 放到 BuildContent 里就晚了一帧（BuildContent 在布局之后执行），
+        // 表现为「打字时光标落后一帧」。
+        //
+        // 两个字段先写：它们不碰 view，但决定本帧的缩放倍数。
+        // 这样 <see cref="LayoutScale"/> 在 OnComposing 里就已经是本帧的值，
+        // 派生容器用它做度量时不会读到上一帧的遗留（首帧也不会是默认的 1）。
+        _pendingOffsetScale = inheritedScale;
+        _selfViewLayoutSize = size;
+
+        // 传 LayoutScale 而不是 inheritedScale * EffectiveScale 的另一份表达式：
+        // 派生容器与 RunLayoutIfDirty 必须用<b>同一个</b>数，否则
+        // 「内容按 A 度量、矩形按 B 摆放」，光标/选区就会整体错位。
+        OnComposing(size, LayoutScale);
+
+        PrepareViews(frame, size);
+
+        // ---- 自身内容 ----
+        // size 是本容器的<b>布局空间尺寸</b>（未缩放）。
+        // 自身背景要覆盖屏幕上的实际范围 = size × 累积缩放。
+        // 累积缩放在上面已经写进 _pendingOffsetScale 了，这里直接复用。
+        float selfScale = LayoutScale;
+        _selfView.ContentScale = selfScale;
+        _selfView.Rect = new UIRect(Vector2.Zero, size * selfScale);
+
+        RunLayoutIfDirty();
+
+        if (Refresh)
+        {
+            Refresh = false;
+            _selfView.Cache.Invalidate();
+        }
+
+        _selfView.Matrix = transform;
+        _selfView.FinalOpacity =
+            forcedOpacity
+            ?? Math.Clamp(opacity * Math.Clamp(Opacity.Value, 0f, 1f), 0f, 1f);
+        _selfView.Visible = true;
+
+        _selfView.WriteVertices(arena, transform);
+
+        float childOpacity = _selfView.FinalOpacity;
+
+        // 子项的内容缩放 = 祖先累积 × 本层 Scale（用于文字重新光栅化）。
+        // 几何缩放已经在 ResetRect 里折进 Rect 了，这里不再重复。
+        // 用 LayoutScale 而不是再写一遍 inheritedScale * EffectiveScale：
+        // 两处必须是同一个数，否则「按 A 重建字形、按 B 摆矩形」。
+        float childContentScale = LayoutScale;
+
+        foreach (var view in _ordered)
+        {
+            if (view.Widget == null)
+                continue;
+
+            view.ContentScale = childContentScale;
+            view.UpdateTransform(transform, childOpacity);
+
+            if (!view.Visible)
+                continue;
+
+            if (view.Widget is UIContainer container)
+            {
+                // 传<b>布局空间尺寸</b>（LayoutSize，未缩放）：
+                // 子容器内部再用自己的 offsetScale 缩放它的子项。
+                // 传 Rect.Size（已缩放）会让整棵子树被缩放两次。
+                container.Compose(
+                    arena,
+                    view.Matrix,
+                    view.LayoutSize,
+                    view.FinalOpacity,
+                    frame,
+                    childContentScale
+                );
+            }
+            else
+            {
+                // 叶子的裁剪矩形在本容器空间里，父变换就是 transform。
+                view.WriteVertices(arena, transform);
+            }
+        }
     }
 
     #endregion

@@ -12,8 +12,15 @@ namespace Line.Framework.Default.Graphics.SDL3;
 /// <c>SDL_WaitAndAcquireGPUSwapchainTexture</c> 每帧从窗口上取。
 /// </para>
 /// </summary>
-public sealed class SDL3Device : IGraphicsDevice
+public sealed class SDL3Device : IGraphicsDevice, IGraphicsDeviceLifetime
 {
+    /// <inheritdoc/>
+    /// <remarks>
+    /// 在 <see cref="Dispose"/> 的最开始触发 —— 必须早于
+    /// <c>SDL_DestroyGPUDevice</c>，否则订阅者会对着已销毁的设备释放资源。
+    /// </remarks>
+    public event Action<IGraphicsDevice> Disposing;
+
     internal IntPtr dev;
     private readonly SDL3ResourceFactory factory;
     private readonly bool ownsVideoSubsystem;
@@ -333,6 +340,11 @@ public sealed class SDL3Device : IGraphicsDevice
         if (disposed)
             return;
         disposed = true;
+
+        // 设备还活着，但即将销毁：给虚拟设备（等）一次回收自己资源的机会。
+        // 必须在 factory.DisposeOwned / DestroyGPUDevice 之前。
+        Disposing?.Invoke(this);
+        Disposing = null;
 
         factory?.DisposeOwned();
 

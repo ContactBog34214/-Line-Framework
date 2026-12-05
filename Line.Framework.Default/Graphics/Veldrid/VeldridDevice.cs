@@ -19,11 +19,19 @@ namespace Line.Framework.Default.Graphics.Veldrid;
 /// <c>ResourceFactory.CreateSwapchain(...)</c> 创建更多交换链。
 /// </para>
 /// </summary>
-public sealed class VeldridDevice : IGraphicsDevice
+public sealed class VeldridDevice : IGraphicsDevice, IGraphicsDeviceLifetime
 {
     private readonly GraphicsDevice graphicsDevice;
+    private bool disposed;
 
     public string Name => graphicsDevice.DeviceName;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// 在 <see cref="Dispose"/> 的最开始触发 —— 必须早于
+    /// <c>graphicsDevice.Dispose()</c>，否则订阅者会对着已销毁的设备释放资源。
+    /// </remarks>
+    public event Action<IGraphicsDevice> Disposing;
 
     /// <summary>
     /// 创建设备，并同时创建第一个交换链。
@@ -164,6 +172,15 @@ public sealed class VeldridDevice : IGraphicsDevice
 
     public void Dispose()
     {
+        if (disposed)
+            return;
+        disposed = true;
+
+        // 设备还活着，但即将销毁：先让虚拟设备回收自己的资源。
+        // 必须早于 graphicsDevice.Dispose()，否则资源释放会打到已销毁的设备上。
+        Disposing?.Invoke(this);
+        Disposing = null;
+
         // 先释放工厂持有的常驻资源（默认采样器等），再释放设备。
         // 交换链由调用方持有，此处不释放。
         (ResourceFactory as VeldridResourceFactory)?.DisposeOwned();
