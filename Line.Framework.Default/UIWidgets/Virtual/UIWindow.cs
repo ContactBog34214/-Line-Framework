@@ -118,6 +118,8 @@ void main()
     }
 
     private static int nextId;
+    private static readonly object LiveGate = new();
+    private static readonly List<WeakReference<UIWindow>> LiveWindows = [];
 
     private static readonly System.Diagnostics.Stopwatch clock =
         System.Diagnostics.Stopwatch.StartNew();
@@ -174,6 +176,7 @@ void main()
     private bool fullScreen;
     private bool isFocus;
     private bool isMouseFocus;
+    private double lastRenderMs = double.NaN;
 
     /// <param name="parentDevice">
     /// 父 GPU 设备（通常是 <c>GPUModule.Device</c>）。本窗口会立刻在它上面派生
@@ -201,6 +204,9 @@ void main()
         logicalSize = new Vector2(320f, 240f);
         Size.SetValue(new Coord2(logicalSize, Vector2.Zero));
 
+        lock (LiveGate)
+            LiveWindows.Add(new WeakReference<UIWindow>(this));
+
         Root = new UIContainer { Name = $"{Name}.Root", TouchMode = TouchMode.Children };
         nestedArena = new ArenaWriter(nestedVertices);
 
@@ -223,6 +229,34 @@ void main()
     /// 不然每套一层就会多出一块不透明底色。
     /// </summary>
     public RgbaFloat Background { get; set; } = new(0f, 0f, 0f, 0f);
+
+    /// <summary>
+    /// 是否垂直同步：开启后材质按 <see cref="RefreshRate"/> 节流，
+    /// 不再每个父帧都重渲一次。
+    /// </summary>
+    public bool SyncToVerticalBlank { get; set; }
+
+    /// <summary>垂直同步的模拟刷新率（Hz），默认 60。</summary>
+    public double RefreshRate { get; set; } = 60;
+
+    /// <summary>累计真正执行过材质渲染的帧数（诊断用）。</summary>
+    public long RenderedFrameCount { get; private set; }
+
+    /// <summary>本窗口及其全部祖先是否可见。</summary>
+    public bool IsEffectivelyVisible
+    {
+        get
+        {
+            if (!Visible.Value)
+                return false;
+
+            for (var p = ParentContainer; p != null; p = p.ParentContainer)
+                if (!p.Visible.Value)
+                    return false;
+
+            return true;
+        }
+    }
 
     /// <summary>本窗口独占的虚拟设备（嵌套渲染器的资源都归它）。</summary>
     public VirtualGPUDevice VirtualDevice => device;
@@ -567,6 +601,39 @@ void main()
             ),
             new Vertex(size, color, uvMax, texture)
         );
+
+        // 即使本帧因为 vsync 门控没有重渲，也让下一帧继续进来检查时间。
+        InvalidateContent();
+    }
+
+    /// <summary>
+    /// 由渲染器每帧调用：只驱动<b>不可见</b>的窗口（可见窗口在父级合成时
+    /// 已经走过 BuildContent）。不可见的窗口没有父级 Compose 调用，
+    /// 但嵌套应用仍需要按 1fps 更新 —— 这里补上这条驱动。
+    /// </summary>
+    internal static void TickHiddenWindows()
+    {
+        UIWindow[] snapshot;
+
+        lock (LiveGate)
+        {
+            for (int i = LiveWindows.Count - 1; i >= 0; i--)
+                if (!LiveWindows[i].TryGetTarget(out _))
+                    LiveWindows.RemoveAt(i);
+
+            snapshot = new UIWindow[LiveWindows.Count];
+            for (int i = 0; i < snapshot.Length; i++)
+                LiveWindows[i].TryGetTarget(out snapshot[i]);
+        }
+
+        foreach (var window in snapshot)
+        {
+            if (window == null || window.device.IsDisposed)
+                continue;
+
+            if (!window.IsEffectivelyVisible)
+                window.RenderNested();
+        }
     }
 
     private void EnsureSwapchain()
@@ -659,6 +726,19 @@ void main()
         if (swapchain == null || materialRenderSize.X <= 0f || materialRenderSize.Y <= 0f)
             return;
 
+        // 不可见时 1fps；开启 vsync 时按模拟刷新率节流；否则每个父帧都渲染。
+        double intervalMs = !IsEffectivelyVisible
+            ? 1000.0
+            : SyncToVerticalBlank
+                ? 1000.0 / Math.Max(1.0, RefreshRate)
+                : 0.0;
+
+        double nowMs = clock.Elapsed.TotalMilliseconds;
+        if (intervalMs > 0 && !double.IsNaN(lastRenderMs) && nowMs - lastRenderMs < intervalMs)
+            return;
+
+        lastRenderMs = nowMs;
+
         EnsureNestedPipeline();
 
         int focusSeq = nestedFocusSeq;
@@ -714,6 +794,7 @@ void main()
 
         device.SubmitCommands(nestedCommandList);
         swapchain.Swap();
+        RenderedFrameCount++;
     }
 
     private void EnsureNestedPipeline()

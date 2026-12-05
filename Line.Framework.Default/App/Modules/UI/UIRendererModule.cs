@@ -1,5 +1,6 @@
 using System.Numerics;
 using Line.Framework.Default.App.Modules.Graphics;
+using Line.Framework.Default.UIWidgets.Virtual;
 using Line.Framework.Graphics;
 using Line.Framework.Types;
 using Line.Framework.UI;
@@ -122,6 +123,9 @@ namespace Line.Framework.Default.App.Modules.UI
             {
                 var (_, count) = Compositor.Composite(ui.Root, arena, layoutSize, frame);
                 LastVertexCount = count;
+
+                // 不可见的 UIWindow 没有父级 Compose 调用，由这里按 1fps 补驱动。
+                UIWindow.TickHiddenWindows();
 
                 // 第 2 帧起布局才真正可用（第 1 帧 PrepareViews 刚建 view）。
                 if (frame == 2 || frame % 600 == 0)

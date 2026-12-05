@@ -89,6 +89,10 @@ public static class SimpleGameMain
     /// <summary>是否叠一个 UIWindow 套娃演示（<c>--uiWindow</c>）。</summary>
     static bool useUIWindow;
 
+    /// <summary>演示 UIWindow 的垂直同步节流（<c>--vsync</c>）。</summary>
+    static bool useVSync;
+
+
     /// <summary>ShaderContainer 演示：顶点着色器原样透传，额外把屏幕坐标传给片元。</summary>
     private const string ShaderContainerVertexCode =
         @"
@@ -163,6 +167,7 @@ void main()
 
         useShaderContainer = args.Contains("--shaderContainer");
         useUIWindow = args.Contains("--uiWindow");
+        useVSync = args.Contains("--vsync");
 
         // 慢 tick 用例：多线程模式下它只拖自己；单线程模式下会压住应用循环。
         SleepThread wt = new() { Interval = TimeSpan.FromMilliseconds(1), Priority = 1 };
@@ -677,6 +682,7 @@ void main()
             };
 
             nestedWindowInfo = nestedWindow;
+            nestedWindow.SyncToVerticalBlank = useVSync;
             ((IWindow)nestedWindow).Size = new Vector2(300f, 220f);
 
             nestedWindow.Root.AddChild(
@@ -756,6 +762,23 @@ void main()
                 ? $"Mouse {p.X:0},{p.Y:0} | nested {n.X:0},{n.Y:0}"
                 : $"Mouse {p.X:0},{p.Y:0}";
         };
+
+        if (useUIWindow && useVSync)
+        {
+            double vsyncLogAccum = 0;
+            long lastRendered = 0;
+            ui.OnRender += dt =>
+            {
+                vsyncLogAccum += dt;
+                if (vsyncLogAccum < 1000)
+                    return;
+                vsyncLogAccum = 0;
+
+                long total = nestedWindowInfo?.RenderedFrameCount ?? 0;
+                Log.Info($"[UIWindow] vsync render rate = {total - lastRendered}/s");
+                lastRendered = total;
+            };
+        }
 
         // ---- 触摸点可视化：动态增删子控件 ----
         var touchLayer = new UIContainer
