@@ -19,6 +19,12 @@ namespace Line.Framework.Default.IO;
 /// <see cref="IWindow.Id"/> 投递到 <see cref="Enqueue"/>：窗口状态事件直接
 /// 触发本类的 event，输入事件转换后进队列等 <see cref="PollEvent"/> 取。
 /// </para>
+/// <para>
+/// <b>线程模型</b>：SDL 的窗口操作应发生在创建窗口的线程上，而渲染线程会
+/// 每帧读取 <see cref="Size"/> / <see cref="PixelSize"/>。因此窗口状态用缓存
+/// 暴露给外部（读缓存不碰 SDL），写操作立即更新缓存、再把 SDL 调用排到
+/// 窗口线程；缓存由 Resized / Moved / Shown / Hidden / Fullscreen 等事件刷新。
+/// </para>
 /// </summary>
 public sealed class SDL3Window : ISdl3Window
 {
@@ -37,6 +43,27 @@ public sealed class SDL3Window : ISdl3Window
     /// </para>
     /// </summary>
     private nint iconSurface;
+
+    /// <summary>
+    /// 窗口状态缓存。
+    /// <para>
+    /// SDL 的窗口读写应发生在创建窗口的那条线程上，而 <see cref="Size"/> /
+    /// <see cref="PixelSize"/> 会被渲染线程每帧读取。这里把「读」变成读缓存，
+    /// 「写」变成“立即更新缓存 + 把 SDL 调用排到窗口线程”，从而既不在渲染
+    /// 线程碰 SDL，也不会出现“设完马上读还是旧值”。
+    /// </para>
+    /// <para>缓存由窗口事件（Resized / Moved / Shown / Hidden / Fullscreen）刷新。</para>
+    /// </summary>
+    private readonly object stateGate = new();
+
+    private Vector2 cachedSize;
+    private Vector2 cachedPixelSize;
+    private Vector2 cachedPosition;
+    private string cachedTitle = string.Empty;
+    private bool cachedVisible;
+    private bool cachedFullScreen;
+    private bool cachedKeyboardFocus;
+    private bool cachedMouseFocus;
 
     /// <summary>
     /// 新到的事件。由事件泵在主线程写入，由使用方（Update 循环）在另一线程读取。
@@ -244,6 +271,7 @@ public sealed class SDL3Window : ISdl3Window
         ownsWindow = true;
         Id = SDL.GetWindowID(handle);
         source = BuildSource(handle);
+        RefreshStateCache();
 
         Attributes.Changing += OnAttributeChanging;
         Sdl3EventPump.Register(this);
@@ -271,6 +299,7 @@ public sealed class SDL3Window : ISdl3Window
         Id = SDL.GetWindowID(existingWindow);
         source = BuildSource(existingWindow);
         eventsBuffer = new(EventCapacity);
+        RefreshStateCache();
 
         Attributes.Changing += OnAttributeChanging;
         Sdl3EventPump.Register(this);
@@ -376,35 +405,36 @@ public sealed class SDL3Window : ISdl3Window
     {
         get
         {
-            SDL.GetWindowSize(window, out int w, out int h);
-            return new(w, h);
+            lock (stateGate)
+                return cachedSize;
         }
-        set => SDL.SetWindowSize(window, (int)value.X, (int)value.Y);
+        set
+        {
+            var size = new Vector2(MathF.Max(value.X, 1f), MathF.Max(value.Y, 1f));
+            lock (stateGate)
+                cachedSize = size;
+
+            RunOnWindowThread(() =>
+            {
+                if (window == nint.Zero)
+                    return;
+
+                SDL.SetWindowSize(window, (int)size.X, (int)size.Y);
+                RefreshStateCache();
+            });
+        }
     }
 
+    /// <summary>
+    /// 像素尺寸。必须是像素而不是逻辑尺寸：HiDPI / 分数缩放下两者不同，
+    /// 用错会让 surface 与 swapchain 尺寸不匹配、present 静默失败。
+    /// </summary>
     public Vector2 PixelSize
     {
         get
         {
-            // 必须是像素尺寸：HiDPI / 分数缩放下与逻辑尺寸不同，
-            // 用错会让 surface 与 swapchain 尺寸不匹配、present 静默失败。
-            if (SDL.GetWindowSizeInPixels(window, out int w, out int h) && w > 0 && h > 0)
-                return new(w, h);
-
-            // 退化路径：SDL3 一般在窗口存在时都能回答，拿不到时（窗口刚创建、
-            // 或驱动异常）按 DPI 反推。静默退化会让「尺寸不对导致 present 失败」
-            // 那个坑重现，所以第一次退化要留痕。
-            if (!pixelSizeDegradeReported)
-            {
-                pixelSizeDegradeReported = true;
-                Log.Warning(
-                    $"[SDL3Window] GetWindowSizeInPixels failed ({SDL.GetError()}); "
-                        + "PixelSize falls back to the logical size. The swapchain may "
-                        + "be created with a wrong (logical) size on HiDPI displays."
-                );
-            }
-
-            return Size;
+            lock (stateGate)
+                return cachedPixelSize;
         }
     }
 
@@ -415,49 +445,166 @@ public sealed class SDL3Window : ISdl3Window
     {
         get
         {
-            SDL.GetWindowPosition(window, out int x, out int y);
-            return new(x, y);
+            lock (stateGate)
+                return cachedPosition;
         }
-        set => SDL.SetWindowPosition(window, (int)value.X, (int)value.Y);
+        set
+        {
+            lock (stateGate)
+                cachedPosition = value;
+
+            RunOnWindowThread(() =>
+            {
+                if (window == nint.Zero)
+                    return;
+
+                SDL.SetWindowPosition(window, (int)value.X, (int)value.Y);
+                RefreshStateCache();
+            });
+        }
     }
 
     public string Title
     {
-        get => SDL.GetWindowTitle(window) ?? string.Empty;
-        set => SDL.SetWindowTitle(window, value);
+        get
+        {
+            lock (stateGate)
+                return cachedTitle;
+        }
+        set
+        {
+            var title = value ?? string.Empty;
+            lock (stateGate)
+                cachedTitle = title;
+
+            RunOnWindowThread(() =>
+            {
+                if (window != nint.Zero)
+                    SDL.SetWindowTitle(window, title);
+            });
+        }
     }
 
-    public bool Exists => window != nint.Zero && SDL.GetWindowID(window) != 0;
+    public bool Exists => window != nint.Zero;
 
-    public bool IsFocus => SDL.GetKeyboardFocus() == window;
+    public bool IsFocus
+    {
+        get
+        {
+            lock (stateGate)
+                return cachedKeyboardFocus;
+        }
+    }
 
     /// <summary>鼠标是否落在本窗口上。</summary>
-    public bool IsMouseFocus => SDL.GetMouseFocus() == window;
+    public bool IsMouseFocus
+    {
+        get
+        {
+            lock (stateGate)
+                return cachedMouseFocus;
+        }
+    }
 
     public bool Visible
     {
-        get => (SDL.GetWindowFlags(window) & SDL.WindowFlags.Hidden) == 0;
+        get
+        {
+            lock (stateGate)
+                return cachedVisible;
+        }
         set
         {
-            if (value)
-                SDL.ShowWindow(window);
-            else
-                SDL.HideWindow(window);
+            lock (stateGate)
+                cachedVisible = value;
+
+            RunOnWindowThread(() =>
+            {
+                if (window == nint.Zero)
+                    return;
+
+                if (value)
+                    SDL.ShowWindow(window);
+                else
+                    SDL.HideWindow(window);
+
+                RefreshStateCache();
+            });
         }
     }
 
     public bool FullScreen
     {
-        get => (SDL.GetWindowFlags(window) & SDL.WindowFlags.Fullscreen) != 0;
+        get
+        {
+            lock (stateGate)
+                return cachedFullScreen;
+        }
         set
         {
-            SDL.SetWindowFullscreen(window, value);
+            lock (stateGate)
+                cachedFullScreen = value;
 
-            // SDL_SetWindowFullscreen 会重新配置窗口（改变 grab、重新关联 surface），
-            // 过程中会把 relative mouse mode 与光标可见性一并重置。
-            // 我们的 Attributes 记的是「用户意图」，此刻已与实际状态分叉，
-            // 必须重新落地一遍 —— 否则全屏后系统光标会突然冒出来。
-            ReapplyInputState();
+            RunOnWindowThread(() =>
+            {
+                if (window == nint.Zero)
+                    return;
+
+                SDL.SetWindowFullscreen(window, value);
+
+                // SDL_SetWindowFullscreen 会重新配置窗口（改变 grab、重新关联 surface），
+                // 过程中会把 relative mouse mode 与光标可见性一并重置。
+                // 我们的 Attributes 记的是「用户意图」，此刻已与实际状态分叉，
+                // 必须重新落地一遍 —— 否则全屏后系统光标会突然冒出来。
+                ReapplyInputState();
+                RefreshStateCache();
+            });
+        }
+    }
+
+    /// <summary>
+    /// 从 SDL 重新读取窗口状态写入缓存。<b>必须在窗口线程上调用。</b>
+    /// </summary>
+    private void RefreshStateCache()
+    {
+        if (window == nint.Zero)
+            return;
+
+        SDL.GetWindowSize(window, out int w, out int h);
+
+        if (!SDL.GetWindowSizeInPixels(window, out int pw, out int ph) || pw <= 0 || ph <= 0)
+        {
+            if (!pixelSizeDegradeReported)
+            {
+                pixelSizeDegradeReported = true;
+                Log.Warning(
+                    $"[SDL3Window] GetWindowSizeInPixels failed ({SDL.GetError()}); "
+                        + "PixelSize falls back to the logical size. The swapchain may "
+                        + "be created with a wrong (logical) size on HiDPI displays."
+                );
+            }
+
+            pw = w;
+            ph = h;
+        }
+
+        SDL.GetWindowPosition(window, out int x, out int y);
+        var flags = SDL.GetWindowFlags(window);
+        string title = SDL.GetWindowTitle(window) ?? string.Empty;
+
+        bool keyboardFocus = SDL.GetKeyboardFocus() == window;
+        bool mouseFocus = SDL.GetMouseFocus() == window;
+
+        lock (stateGate)
+        {
+            cachedSize = new Vector2(w, h);
+            cachedPixelSize = new Vector2(pw, ph);
+            cachedPosition = new Vector2(x, y);
+            cachedTitle = title;
+            cachedVisible = (flags & SDL.WindowFlags.Hidden) == 0;
+            cachedFullScreen = (flags & SDL.WindowFlags.Fullscreen) != 0;
+            cachedKeyboardFocus = keyboardFocus;
+            cachedMouseFocus = mouseFocus;
         }
     }
 
@@ -648,11 +795,28 @@ public sealed class SDL3Window : ISdl3Window
         switch ((SDL.EventType)evt.Type)
         {
             case SDL.EventType.WindowResized:
+                RefreshStateCache();
+                Resized?.Invoke();
+                return true;
+
+            case SDL.EventType.WindowPixelSizeChanged:
+                // DPI / 显示缩放变化：逻辑尺寸可能不变，但像素尺寸变了。
+                RefreshStateCache();
                 Resized?.Invoke();
                 return true;
 
             case SDL.EventType.WindowMoved:
+                RefreshStateCache();
                 Moved?.Invoke();
+                return true;
+
+            case SDL.EventType.WindowShown:
+            case SDL.EventType.WindowHidden:
+                RefreshStateCache();
+                return true;
+
+            case SDL.EventType.WindowMaximized:
+                RefreshStateCache();
                 return true;
 
             case SDL.EventType.WindowFocusGained:
@@ -663,20 +827,32 @@ public sealed class SDL3Window : ISdl3Window
 
                 // 拿到焦点后无条件重试抓取：之前那次设置往往被窗口管理器
                 // 忽略了（没有焦点就没有抓取的语义）。
+                lock (stateGate)
+                    cachedKeyboardFocus = true;
+
                 ApplyMouseCapture(Attributes.RelativeMouse);
                 FocusGained?.Invoke();
                 return true;
 
             case SDL.EventType.WindowFocusLost:
+                lock (stateGate)
+                    cachedKeyboardFocus = false;
+
                 SDL.SetWindowRelativeMouseMode(window, false);
                 FocusLost?.Invoke();
                 return true;
 
             case SDL.EventType.WindowMouseEnter:
+                lock (stateGate)
+                    cachedMouseFocus = true;
+
                 ApplyMouseCapture(Attributes.RelativeMouse);
                 return true;
 
             case SDL.EventType.WindowMouseLeave:
+                lock (stateGate)
+                    cachedMouseFocus = false;
+
                 ApplyMouseCapture(false);
                 return true;
 
@@ -684,6 +860,7 @@ public sealed class SDL3Window : ISdl3Window
                 // 同理不 Raise：恢复时窗口本来就该回来，SDL 已经处理了映射，
                 // 再请求 activate 只会多一次可能阻塞的往返。
                 // 从最小化恢复会重置 grab / 光标状态。
+                RefreshStateCache();
                 ReapplyInputState();
                 return true;
 
@@ -700,6 +877,7 @@ public sealed class SDL3Window : ISdl3Window
             case SDL.EventType.WindowEnterFullscreen:
             case SDL.EventType.WindowLeaveFullscreen:
                 // 全屏切换会重置 grab 与光标可见性（SDL 内部重配 surface）。
+                RefreshStateCache();
                 ReapplyInputState();
                 return true;
         }
@@ -802,48 +980,64 @@ public sealed class SDL3Window : ISdl3Window
             if (!TryReadIconPixels(iconStream, out var meta, out var pixels, out var pitch))
                 return;
 
-            // 先释放上一张，避免反复换图标时泄漏。
-            ReleaseIconSurface();
+            // 读流可以在任意线程完成；surface 创建与 SetWindowIcon 属于窗口状态，
+            // 必须排到创建窗口的那条线程上。
+            RunOnWindowThread(() =>
+            {
+                if (window == nint.Zero)
+                    return;
 
-            // SDL 会复制像素数据到自己的 surface，所以 pixels 在这里
-            // 用完即可释放 —— 不需要 pin 到 surface 生命周期结束。
-            var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
-            try
-            {
-                iconSurface = SDL.CreateSurfaceFrom(
-                    (int)meta.Width,
-                    (int)meta.Height,
-                    SDL3Converter.ConvertSurfacePixelFormat((PixelFormat)meta.Format),
-                    handle.AddrOfPinnedObject(),
-                    pitch
-                );
-            }
-            finally
-            {
-                handle.Free();
-            }
+                try
+                {
+                    // 先释放上一张，避免反复换图标时泄漏。
+                    ReleaseIconSurface();
 
-            if (iconSurface == nint.Zero)
-            {
-                Log.Error($"SDL_CreateSurfaceFrom failed: {SDL.GetError()}");
-                return;
-            }
+                    // SDL 会复制像素数据到自己的 surface，所以 pixels 在这里
+                    // 用完即可释放 —— 不需要 pin 到 surface 生命周期结束。
+                    var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+                    try
+                    {
+                        iconSurface = SDL.CreateSurfaceFrom(
+                            (int)meta.Width,
+                            (int)meta.Height,
+                            SDL3Converter.ConvertSurfacePixelFormat((PixelFormat)meta.Format),
+                            handle.AddrOfPinnedObject(),
+                            pitch
+                        );
+                    }
+                    finally
+                    {
+                        handle.Free();
+                    }
 
-            if (!SDL.SetWindowIcon(window, iconSurface))
-            {
-                // <b>不算错误</b>：Wayland 下设置窗口图标没有通用方式，
-                // SDL 走的是 <c>xdg-toplevel-icon-v1</c> 协议，而多数合成器
-                // （niri / sway / GNOME 等）还没实现它 —— 报错是
-                // "required xdg_toplevel_icon_v1 protocol not supported"。
-                //
-                // 这是环境限制而不是配置问题：窗口照常工作，只是任务栏
-                // 里用不到这个图标。Wayland 下的正确做法是在 .desktop
-                // 文件里写 Icon=，由合成器 / 任务栏自己去读。
-                Log.Warning(
-                    $"Could not set window icon (unsupported on this platform?): {SDL.GetError()}"
-                );
-                ReleaseIconSurface();
-            }
+                    if (iconSurface == nint.Zero)
+                    {
+                        Log.Error($"SDL_CreateSurfaceFrom failed: {SDL.GetError()}");
+                        return;
+                    }
+
+                    if (!SDL.SetWindowIcon(window, iconSurface))
+                    {
+                        // <b>不算错误</b>：Wayland 下设置窗口图标没有通用方式，
+                        // SDL 走的是 <c>xdg-toplevel-icon-v1</c> 协议，而多数合成器
+                        // （niri / sway / GNOME 等）还没实现它 —— 报错是
+                        // "required xdg_toplevel_icon_v1 protocol not supported"。
+                        //
+                        // 这是环境限制而不是配置问题：窗口照常工作，只是任务栏
+                        // 里用不到这个图标。Wayland 下的正确做法是在 .desktop
+                        // 文件里写 Icon=，由合成器 / 任务栏自己去读。
+                        Log.Warning(
+                            $"Could not set window icon (unsupported on this platform?): {SDL.GetError()}"
+                        );
+                        ReleaseIconSurface();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex);
+                    ReleaseIconSurface();
+                }
+            });
         }
         catch (Exception ex)
         {
