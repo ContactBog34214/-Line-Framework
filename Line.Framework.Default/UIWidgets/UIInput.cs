@@ -1000,7 +1000,9 @@ public class UIInput : UIContainer
         SetSlot(_text, Vector2.Zero, size, visible: ready);
 
         // ---- 光标 ----
-        bool showCaret = ready && Focused && !showHint && Enabled;
+        // 光标不看 showHint：文本为空且聚焦时，占位提示会显示，
+        // 但光标仍然要画 —— 否则「有没有焦点」完全不可分辨。
+        bool showCaret = ready && Focused && Enabled;
         if (showCaret)
         {
             float lineHeight = _text.GetLineBoxHeight();

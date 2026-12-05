@@ -279,6 +279,10 @@ void main()
 
         inputModule.Input.KeyDown += keyCode =>
         {
+            // 有输入框聚焦时，按键属于文本输入，不触发应用热键。
+            if (UIInput.FocusedInput != null)
+                return;
+
             switch (keyCode)
             {
                 // 线程模式热切换：MultiThread 由 OnProcess 每轮实时判断，
@@ -459,6 +463,22 @@ void main()
             TouchMode = TouchMode.None,
         };
         root.AddChild(perfText);
+
+        // ---- 调试：鼠标位置可视化 ----
+        var mouseText = new UIText(res)
+        {
+            Name = "MouseText",
+            FontId = Fonts,
+            FontSize = 22,
+            color = new RgbaFloat(0.7f, 0.9f, 0.7f, 1f),
+            XAlignment = Alignment.Left,
+            YAlignment = Alignment.Left,
+            Position = new Coord2(new Vector2(20, 135), Vector2.Zero),
+            Origin = new Vector2(0f, 0f),
+            Size = new Coord2(new Vector2(560, 36), Vector2.Zero),
+            TouchMode = TouchMode.None,
+        };
+        root.AddChild(mouseText);
 
         // ---- 性能计数：osu 式的「测量 + 显示」两层平滑 ----
         //
@@ -641,6 +661,8 @@ void main()
         // ---- UIWindow 套娃演示 ----
         // 窗口本身只是父 UI 里的一个叶子控件；它的 Root 是独立的 UI 树，
         // 先渲染到交换链材质，再作为一张纹理合成回父级。
+        UIWindow nestedWindowInfo = null;
+
         if (useUIWindow)
         {
             var nestedWindow = new UIWindow(
@@ -651,9 +673,10 @@ void main()
             {
                 Position = new Coord2(Vector2.Zero, new Vector2(0.72f, 0.5f)),
                 Origin = new Vector2(0.5f, 0.5f),
-                TouchMode = TouchMode.None,
+                // 必须可命中：父 UI 的点击焦点系统只有命中窗口才会把键盘焦点交给它。
             };
 
+            nestedWindowInfo = nestedWindow;
             ((IWindow)nestedWindow).Size = new Vector2(300f, 220f);
 
             nestedWindow.Root.AddChild(
@@ -700,10 +723,39 @@ void main()
                     TouchMode = TouchMode.None,
                 }
             );
+            nestedWindow.Root.AddChild(
+                new UIInput(res)
+                {
+                    Name = "nestedInput",
+                    FontId = Fonts,
+                    FontSize = 18,
+                    Text = "点击这里输入",
+                    Hint = "nested input...",
+                    CursorWidth = 1.2f,
+                    Position = new Coord2(new Vector2(14, 150), Vector2.Zero),
+                    Size = new Coord2(new Vector2(272, 56), Vector2.Zero),
+                }
+            );
 
             root.AddChild(nestedWindow);
             Log.Info("[SimpleGame] UIWindow demo enabled for NestedDemo.");
         }
+
+        // 鼠标位置：父 UI 坐标；指针在嵌套窗口里时再附上窗口逻辑坐标。
+        double mouseInfoAccum = 0;
+        ui.OnRender += dt =>
+        {
+            mouseInfoAccum += dt;
+            if (mouseInfoAccum < 100)
+                return;
+            mouseInfoAccum = 0;
+
+            Vector2 p = ui.Input.CursorPosition;
+            var nested = nestedWindowInfo?.PointerLocal;
+            mouseText.Text = nested is { } n
+                ? $"Mouse {p.X:0},{p.Y:0} | nested {n.X:0},{n.Y:0}"
+                : $"Mouse {p.X:0},{p.Y:0}";
+        };
 
         // ---- 触摸点可视化：动态增删子控件 ----
         var touchLayer = new UIContainer
@@ -817,7 +869,8 @@ void main()
 
         ui.Input.KeyDown += keyCode =>
         {
-            if (keyCode != KeyCode.S)
+            // 输入框聚焦时 S 是普通字符，不要重置缩放。
+            if (UIInput.FocusedInput != null || keyCode != KeyCode.S)
                 return;
 
             lock (zoomLock)
