@@ -21,7 +21,7 @@ namespace Line.Framework.UI;
 /// 因此把两个工作缓冲做成本类的字段，整帧复用。
 /// </para>
 /// </summary>
-internal sealed class VertexClipper
+public sealed class VertexClipper
 {
     /// <summary>裁剪过程中多边形顶点数的上限（三角形裁到凸多边形最多 3+N 个点）。</summary>
     private const int MaxPoints = 16;

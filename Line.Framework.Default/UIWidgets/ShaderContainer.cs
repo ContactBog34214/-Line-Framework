@@ -48,8 +48,10 @@ namespace Line.Framework.Default.UIWidgets;
 /// <item>材质参数只有一个 std140 UBO：片元着色器用
 ///       <c>layout(set = 1, binding = 0, std140)</c> 声明，通过
 ///       <see cref="SetUniforms"/> 整块更新，暂时不做按字段增量更新。</item>
-/// <item>祖级的裁剪矩形不会作用到这个 quad（<c>Compose</c> 没有收到裁剪信息），
-///       子树内部的裁剪仍然正常。</item>
+/// <item>祖级裁剪只作用在合成 quad 上（几何裁剪，结果正确）；离屏材质本身
+///       仍按完整容器渲染。不把裁剪区带进材质 pass 是刻意的：裁剪区会随
+///       父容器滚动 / 本容器旋转逐帧变化，拿它参与重渲判定会让这些动画
+///       每帧重建整张材质，代价远大于离屏区域的 overdraw。</item>
 /// <item>着色器固定接收框架的 32 字节顶点布局（位置 / 颜色 / UV），
 ///       顶点位置在 CPU 端已转成 NDC。</item>
 /// </list>
@@ -137,6 +139,10 @@ public sealed class ShaderContainer : UIContainer
     private readonly List<GpuVertex> gpuVertices = [];
     private readonly List<IResourceSet> batches = [];
     private readonly List<int> batchStarts = [];
+
+    /// <summary>合成 quad 的几何裁剪：祖级裁剪区 + 复用的角点缓冲。</summary>
+    private readonly VertexClipper quadClipper = new();
+    private readonly Vector2[] quadClipCorners = new Vector2[4];
 
     // ---- 脏判定 ----
     private bool hasMaterial;
@@ -278,7 +284,8 @@ public sealed class ShaderContainer : UIContainer
         Vector2 size,
         float opacity,
         int frame,
-        float inheritedScale = 1f
+        float inheritedScale = 1f,
+        UIClipQuad inheritedClip = default
     )
     {
         ArgumentNullException.ThrowIfNull(arena);
@@ -317,7 +324,7 @@ public sealed class ShaderContainer : UIContainer
                 1f
             );
 
-            WriteQuad(arena, transform, pixelSize, groupOpacity);
+            WriteQuad(arena, transform, pixelSize, groupOpacity, inheritedClip);
         }
         catch (Exception ex)
         {
@@ -860,7 +867,8 @@ public sealed class ShaderContainer : UIContainer
         IArenaWriter arena,
         in Matrix3x2 transform,
         Vector2 pixelSize,
-        float opacity
+        float opacity,
+        in UIClipQuad inheritedClip
     )
     {
         var textureSet = presentedSlot?.TextureSet;
@@ -902,7 +910,21 @@ public sealed class ShaderContainer : UIContainer
             textureSet
         );
 
-        arena.Quad(topLeft, topRight, bottomLeft, bottomRight);
+        // 祖级裁剪：quad 是离屏容器的唯一绘制输出，必须在这里做几何裁剪，
+        // 否则整块材质会盖出父容器的裁剪边界。裁剪区已经由父容器换算到
+        // 屏幕空间，quad 顶点也在这个空间，直接交给 Sutherland–Hodgman。
+        if (!inheritedClip.IsValid)
+        {
+            arena.Quad(topLeft, topRight, bottomLeft, bottomRight);
+            return;
+        }
+
+        int clipCount = inheritedClip.CopyCorners(quadClipCorners);
+        if (clipCount < 3)
+            return;
+
+        quadClipper.ClipAndEmit(quadClipCorners, clipCount, topLeft, topRight, bottomLeft, arena);
+        quadClipper.ClipAndEmit(quadClipCorners, clipCount, topRight, bottomLeft, bottomRight, arena);
     }
 
     /// <summary>

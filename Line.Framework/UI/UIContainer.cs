@@ -509,13 +509,20 @@ public class UIContainer : UIWidget
     /// 是<b>累乘</b>的：外层 2 倍 + 内层 1.5 倍 → 最内层按 3 倍重画，文字依然清晰。
     /// </para>
     /// </param>
+    /// <param name="inheritedClip">
+    /// 父容器施加给本容器的裁剪区，已换算到<b>屏幕 UI 空间</b>
+    /// （与 <paramref name="transform"/> 的输出同空间）。普通容器把裁剪
+    /// 交给各自的 view 处理；<c>ShaderContainer</c> 这类离屏容器必须自己
+    /// 消费它，否则合成 quad 会画出祖级边界。
+    /// </param>
     public virtual (int start, int count) Compose(
         IArenaWriter arena,
         in Matrix3x2 transform,
         Vector2 size,
         float opacity,
         int frame,
-        float inheritedScale = 1f
+        float inheritedScale = 1f,
+        UIClipQuad inheritedClip = default
     )
     {
         ArgumentNullException.ThrowIfNull(arena);
@@ -529,7 +536,15 @@ public class UIContainer : UIWidget
                 return (start, 0);
             }
 
-            ComposeContent(arena, transform, size, opacity, frame, inheritedScale);
+            ComposeContent(
+                arena,
+                transform,
+                size,
+                opacity,
+                frame,
+                inheritedScale,
+                inheritedClip: inheritedClip
+            );
         }
         catch (Exception ex)
         {
@@ -567,6 +582,10 @@ public class UIContainer : UIWidget
     /// 再乘。否则每次淡入淡出都会让离屏材质整张重建。
     /// </para>
     /// </param>
+    /// <param name="inheritedClip">
+    /// 祖级裁剪区（屏幕 UI 空间）。会原样传给没有本级裁剪的子容器，
+    /// 这样裁剪可以穿过多层普通容器到达最终的离屏容器。
+    /// </param>
     protected void ComposeContent(
         IArenaWriter arena,
         in Matrix3x2 transform,
@@ -574,7 +593,8 @@ public class UIContainer : UIWidget
         float opacity,
         int frame,
         float inheritedScale = 1f,
-        float? forcedOpacity = null
+        float? forcedOpacity = null,
+        UIClipQuad inheritedClip = default
     )
     {
         // 派生容器在这里写子项的布局参数（Position / Size / Visible）。
@@ -645,13 +665,20 @@ public class UIContainer : UIWidget
                 // 传<b>布局空间尺寸</b>（LayoutSize，未缩放）：
                 // 子容器内部再用自己的 offsetScale 缩放它的子项。
                 // 传 Rect.Size（已缩放）会让整棵子树被缩放两次。
+                // ClipRect 是本容器局部空间的矩形，用本容器的变换换算成
+                // 屏幕空间后再交给子容器；本容器没有本级裁剪时，
+                // 把祖级的裁剪区继续传下去（它已经是屏幕空间）。
+                UIClipQuad childClip =
+                    view.HasClip ? UIClipQuad.FromRect(view.ClipRect, transform) : inheritedClip;
+
                 container.Compose(
                     arena,
                     view.Matrix,
                     view.LayoutSize,
                     view.FinalOpacity,
                     frame,
-                    childContentScale
+                    childContentScale,
+                    childClip
                 );
             }
             else

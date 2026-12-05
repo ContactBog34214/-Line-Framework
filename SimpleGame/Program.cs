@@ -92,6 +92,9 @@ public static class SimpleGameMain
     /// <summary>ShaderContainer 即时模式（<c>--shaderImmediate</c>）。</summary>
     static bool shaderImmediate;
 
+    /// <summary>把 ShaderContainer 放进带 UIClipItem 的容器（<c>--shaderClip</c>）。</summary>
+    static bool shaderClip;
+
     /// <summary>是否叠一个 UIWindow 套娃演示（<c>--uiWindow</c>）。</summary>
     static bool useUIWindow;
 
@@ -184,6 +187,7 @@ void main()
         useUIWindow = args.Contains("--uiWindow");
         useVSync = args.Contains("--vsync");
         shaderImmediate = args.Contains("--shaderImmediate");
+        shaderClip = args.Contains("--shaderClip");
 
         string buffersArg = args.FirstOrDefault(a => a.StartsWith("--shaderBuffers="));
         if (
@@ -457,7 +461,48 @@ void main()
                     + $"(buffers={shaderBufferCount}, immediate={shaderImmediate})."
             );
 
-        root.AddChild(spinnerGroup);
+        // --shaderClip：把 ShaderContainer 放进一个带 UIClipItem 的 500×500 容器，
+        // 裁剪区只有中间的 250×250。旋转中的 quad 一旦越界应被裁掉，
+        // 用来验证祖级裁剪确实作用到了离屏容器的合成输出。
+        if (useShaderContainer && shaderClip)
+        {
+            var clipHost = new UIContainer
+            {
+                Name = "SpinnerClipHost",
+                Position = new Coord2(Vector2.Zero, new Vector2(0.5f, 0.5f)),
+                Size = new Coord2(new Vector2(500), Vector2.Zero),
+                Origin = new Vector2(0.5f, 0.5f),
+                Anchor = new Vector2(0.5f, 0.5f),
+                TouchMode = TouchMode.Children,
+            };
+
+            new UIClipItem(clipHost)
+            {
+                Position = new DynamicValue<Coord2>(
+                    new Coord2(new Vector2(125), Vector2.Zero)
+                ),
+                Size = new DynamicValue<Coord2>(new Coord2(new Vector2(250), Vector2.Zero)),
+            };
+
+            // 故意再隔一层普通容器：验证祖级裁剪能穿过多层容器，
+            // 而不只是作用在 clipHost 的直接子项上。
+            var clipInner = new UIContainer
+            {
+                Name = "SpinnerClipInner",
+                Position = new Coord2(Vector2.Zero, new Vector2(0.5f, 0.5f)),
+                Size = new Coord2(new Vector2(400), Vector2.Zero),
+                Origin = new Vector2(0.5f, 0.5f),
+                TouchMode = TouchMode.Children,
+            };
+
+            clipInner.AddChild(spinnerGroup);
+            clipHost.AddChild(clipInner);
+            root.AddChild(clipHost);
+        }
+        else
+        {
+            root.AddChild(spinnerGroup);
+        }
 
         // ---- 标题 ----
         var title = new UIText(res)
