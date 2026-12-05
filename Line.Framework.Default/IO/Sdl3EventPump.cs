@@ -116,7 +116,7 @@ internal static class Sdl3EventPump
 
         if (IsWindowScoped(type))
         {
-            uint id = evt.Window.WindowID;
+            uint id = WindowIdOf(evt, type);
 
             // ① 有归属 ID 且窗口还在 → 正常投递。
             if (id != 0 && TryGet(id, out var target))
@@ -227,6 +227,25 @@ internal static class Sdl3EventPump
         window = null;
         return false;
     }
+
+    /// <summary>
+    /// 取事件的窗口 ID。
+    /// <para>
+    /// <b>不能一律读 <c>evt.Window.WindowID</c></b>：SDL 的事件是 C union，
+    /// 各成员在同一偏移上躺着不同字段。触摸事件的 WindowID 位于结构体末尾
+    /// （前面是 64 位的 TouchID / FingerID），偏移 16 处读到的是 TouchID ——
+    /// 真实触摸会被当成“属于另一个已关闭窗口”而静默丢弃。
+    /// </para>
+    /// </summary>
+    private static uint WindowIdOf(in SDL.Event evt, SDL.EventType type) =>
+        type switch
+        {
+            SDL.EventType.FingerDown
+            or SDL.EventType.FingerUp
+            or SDL.EventType.FingerMotion
+            or SDL.EventType.FingerCanceled => evt.TFinger.WindowID,
+            _ => evt.Window.WindowID,
+        };
 
     /// <summary>
     /// 该类型的事件是否带窗口归属。

@@ -183,6 +183,20 @@ public class InputManager
 
     protected virtual Task OnMouseButton(MouseButtonEvent e)
     {
+        // 按键事件自带坐标，先用它同步一次光标位置。
+        // 首次进入一个还没收到过 Motion 的宿主（典型：刚获得键盘焦点的嵌套窗口）
+        // 时，Mouse.Position 可能仍是 (0,0)，直接用它会点到错误的位置。
+        // 相对模式的光标位置由增量累加维护，不能拿绝对坐标覆盖。
+        if (!_window.EnableMouseRelative)
+        {
+            Vector2 position = e.Position * _window.Scale;
+            if (position != Mouse.Position)
+            {
+                Mouse.Position = position;
+                CursorMove?.Invoke(Mouse);
+            }
+        }
+
         if (e.IsDown)
         {
             if (!Mouse.down.Contains(e.Button))
@@ -294,6 +308,15 @@ public class InputManager
     /// <param name="鼠标按键"></param>
     /// <returns>按下状态</returns>
     public virtual bool IsMouseButtonDown(MouseButton button) => Mouse.IsMouseButtonDown(button);
+
+    /// <summary>
+    /// 是否有任意触摸点处于按下状态。
+    /// <para>
+    /// 触摸不会写入鼠标按键状态（那是两条独立的事件流），但“拖拽是否还在进行”
+    /// 的健壮性检查需要同时认这两种指针。
+    /// </para>
+    /// </summary>
+    public bool IsTouchActive => Touch.Touches.Count > 0;
 
     //触摸
     protected virtual Task OnTouch(TouchEvent e)

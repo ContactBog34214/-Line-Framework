@@ -120,13 +120,14 @@ internal static class SDL2EventConverter
                 evt.edit.length
             ),
 
+            // SDL 的触摸坐标是 0..1 归一化的；抽象层约定为窗口逻辑坐标。
             S2.SDL_EventType.SDL_FINGERDOWN => new TouchEvent(
                 window,
                 time,
                 evt.tfinger.fingerId,
                 TouchPhase.Began,
-                new Vector2(evt.tfinger.x, evt.tfinger.y),
-                new Vector2(evt.tfinger.dx, evt.tfinger.dy),
+                ToWindowPosition(window, evt.tfinger.x, evt.tfinger.y),
+                ToWindowPosition(window, evt.tfinger.dx, evt.tfinger.dy),
                 evt.tfinger.pressure,
                 isPrimary: true
             ),
@@ -136,8 +137,8 @@ internal static class SDL2EventConverter
                 time,
                 evt.tfinger.fingerId,
                 TouchPhase.Moved,
-                new Vector2(evt.tfinger.x, evt.tfinger.y),
-                new Vector2(evt.tfinger.dx, evt.tfinger.dy),
+                ToWindowPosition(window, evt.tfinger.x, evt.tfinger.y),
+                ToWindowPosition(window, evt.tfinger.dx, evt.tfinger.dy),
                 evt.tfinger.pressure,
                 isPrimary: true
             ),
@@ -147,8 +148,8 @@ internal static class SDL2EventConverter
                 time,
                 evt.tfinger.fingerId,
                 TouchPhase.Ended,
-                new Vector2(evt.tfinger.x, evt.tfinger.y),
-                new Vector2(evt.tfinger.dx, evt.tfinger.dy),
+                ToWindowPosition(window, evt.tfinger.x, evt.tfinger.y),
+                ToWindowPosition(window, evt.tfinger.dx, evt.tfinger.dy),
                 evt.tfinger.pressure,
                 isPrimary: true
             ),
@@ -237,6 +238,13 @@ internal static class SDL2EventConverter
             result |= MouseButtons.X2;
 
         return result;
+    }
+
+    /// <summary>归一化触摸坐标（0..1）→ 窗口逻辑坐标。</summary>
+    private static Vector2 ToWindowPosition(IWindow window, float x, float y)
+    {
+        var size = window?.Size ?? Vector2.Zero;
+        return new Vector2(x * size.X, y * size.Y);
     }
 
     /// <summary>SDL2 的按键号（1 = 左，2 = 中，3 = 右，4/5 = 侧键）。</summary>

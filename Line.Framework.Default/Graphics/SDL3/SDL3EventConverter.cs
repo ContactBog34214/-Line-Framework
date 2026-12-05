@@ -102,13 +102,16 @@ internal static class SDL3EventConverter
                 evt.Edit.Length
             ),
 
+            // SDL 的触摸坐标是 <b>0..1 归一化</b>的，而抽象层的
+            // <see cref="TouchEvent"/> 约定是窗口逻辑坐标 —— 必须在这里
+            // 乘窗口尺寸，否则触摸点全部挤在左上角。
             SDL.EventType.FingerDown => new TouchEvent(
                 window,
                 time,
                 (long)evt.TFinger.FingerID,
                 TouchPhase.Began,
-                new Vector2(evt.TFinger.X, evt.TFinger.Y),
-                new Vector2(evt.TFinger.DX, evt.TFinger.DY),
+                ToWindowPosition(window, evt.TFinger.X, evt.TFinger.Y),
+                ToWindowPosition(window, evt.TFinger.DX, evt.TFinger.DY),
                 evt.TFinger.Pressure,
                 isPrimary: true
             ),
@@ -118,8 +121,8 @@ internal static class SDL3EventConverter
                 time,
                 (long)evt.TFinger.FingerID,
                 TouchPhase.Moved,
-                new Vector2(evt.TFinger.X, evt.TFinger.Y),
-                new Vector2(evt.TFinger.DX, evt.TFinger.DY),
+                ToWindowPosition(window, evt.TFinger.X, evt.TFinger.Y),
+                ToWindowPosition(window, evt.TFinger.DX, evt.TFinger.DY),
                 evt.TFinger.Pressure,
                 isPrimary: true
             ),
@@ -129,8 +132,8 @@ internal static class SDL3EventConverter
                 time,
                 (long)evt.TFinger.FingerID,
                 TouchPhase.Ended,
-                new Vector2(evt.TFinger.X, evt.TFinger.Y),
-                new Vector2(evt.TFinger.DX, evt.TFinger.DY),
+                ToWindowPosition(window, evt.TFinger.X, evt.TFinger.Y),
+                ToWindowPosition(window, evt.TFinger.DX, evt.TFinger.DY),
                 evt.TFinger.Pressure,
                 isPrimary: true
             ),
@@ -143,8 +146,8 @@ internal static class SDL3EventConverter
                 time,
                 (long)evt.TFinger.FingerID,
                 TouchPhase.Canceled,
-                new Vector2(evt.TFinger.X, evt.TFinger.Y),
-                new Vector2(evt.TFinger.DX, evt.TFinger.DY),
+                ToWindowPosition(window, evt.TFinger.X, evt.TFinger.Y),
+                ToWindowPosition(window, evt.TFinger.DX, evt.TFinger.DY),
                 evt.TFinger.Pressure,
                 isPrimary: true
             ),
@@ -279,6 +282,16 @@ internal static class SDL3EventConverter
             result |= MouseButtons.X2;
 
         return result;
+    }
+
+    /// <summary>
+    /// 归一化触摸坐标（0..1）→ 窗口逻辑坐标。
+    /// <para>窗口尺寸未知（事件早于布局）时退化为 0，不抛异常打断事件流。</para>
+    /// </summary>
+    private static Vector2 ToWindowPosition(IWindow window, float x, float y)
+    {
+        var size = window?.Size ?? Vector2.Zero;
+        return new Vector2(x * size.X, y * size.Y);
     }
 
     /// <summary>

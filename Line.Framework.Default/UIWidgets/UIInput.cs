@@ -486,7 +486,10 @@ public class UIInput : UIContainer
 
     private void OnCursorDown(ICursor cursor)
     {
-        Vector2 point = CursorPoint ?? default;
+        // 用事件自带的坐标，而不是 RootInput.CursorPosition：
+        // 触摸按下没有前置的 Move 事件，CursorPosition 还停在上一次鼠标位置，
+        // 会命中失败（表现为触摸点得到焦点、但点不到控件、拖选也起不来）。
+        Vector2 point = cursor?.Position ?? CursorPoint ?? default;
 
         if (!Enabled || !HitScreen(point))
             return;
@@ -512,14 +515,20 @@ public class UIInput : UIContainer
 
         // 松开事件可能丢（窗口外松开、设备切换…），所以额外校对一次真实按键状态。
         // 只靠 Down/Up 配对时，一次丢失就会让控件永久停在“按下”态。
-        if (RootInput is { } im && !im.IsMouseButtonDown(MouseButton.Left))
+        // 触摸是独立事件流，不会写入鼠标按键状态 —— 有手指按着同样算拖拽继续，
+        // 否则触摸拖选会在第一次移动时被误判为“已经松手”。
+        if (
+            RootInput is { } im
+            && !im.IsMouseButtonDown(MouseButton.Left)
+            && !im.IsTouchActive
+        )
         {
             _pressing = false;
             _dragging = false;
             return;
         }
 
-        SetCaret(GetIndexOnCur(ToLocal(CursorPoint ?? default)), extend: true);
+        SetCaret(GetIndexOnCur(ToLocal(cursor?.Position ?? CursorPoint ?? default)), extend: true);
     }
 
     /// <summary>当前是否处于「本控件发起的拖选」。</summary>

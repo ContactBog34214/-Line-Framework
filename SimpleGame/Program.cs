@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using SDL3;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -108,6 +109,12 @@ public static class SimpleGameMain
     /// <summary>测试/录屏用：关闭相对鼠标，让系统指针位置直接等于 UI 指针（<c>--noRelativeMouse</c>）。</summary>
     static bool noRelativeMouse;
 
+    /// <summary>测试用：向 SDL 事件队列注入合成鼠标/触摸事件（<c>--syntheticInput</c>）。</summary>
+    static bool syntheticInputTest;
+
+    static UIInput mainInputInfo;
+    static UIInput nestedInputInfo;
+
 
     /// <summary>ShaderContainer 演示：顶点着色器原样透传，额外把屏幕坐标传给片元。</summary>
     private const string ShaderContainerVertexCode =
@@ -194,6 +201,7 @@ void main()
         useUIWindow = args.Contains("--uiWindow");
         useVSync = args.Contains("--vsync");
         noRelativeMouse = args.Contains("--noRelativeMouse");
+        syntheticInputTest = args.Contains("--syntheticInput");
         shaderImmediate = args.Contains("--shaderImmediate");
         shaderClip = args.Contains("--shaderClip");
 
@@ -349,6 +357,9 @@ void main()
             Log.Info("[SimpleGame] Nested EntryHandle started for NestedDemo.");
         }
 
+        if (syntheticInputTest)
+            _ = RunSyntheticInputTest(windowModule, ui, nestedWindowInfo, mainInputInfo, nestedInputInfo);
+
         // 焦点变化时切 vsync（延迟合并，避免 alt-tab 抖动连着重建交换链）。
         windowModule.Window.FocusGained += () => gpuModule.RequestVSync(false, 200);
         windowModule.Window.FocusLost += () => gpuModule.RequestVSync(true, 500);
@@ -412,6 +423,170 @@ void main()
     }
 
     /// <summary>构建 UI 场景。整体跑在应用线程上（构造控件可能触发字形纹理上传）。</summary>
+    /// <summary>
+    /// 测试钩子（<c>--syntheticInput</c>）：向 SDL 队列注入合成的鼠标 / 触摸事件。
+    /// <para>
+    /// 走的是与真实设备完全相同的事件泵 → InputManager → UIWindow 转发路径，
+    /// 但不动系统指针，因此可以在共享桌面上稳定重复，也不会干扰其他窗口。
+    /// 需要配合 <c>--noRelativeMouse</c>：相对模式的光标位置由增量累加维护，
+    /// 绝对坐标的合成事件对不上。
+    /// </para>
+    /// </summary>
+    static async Task RunSyntheticInputTest(
+        WindowModule windowModule,
+        UIModule ui,
+        UIWindow nestedWindow,
+        UIInput mainInput,
+        UIInput nestedInput
+    )
+    {
+        await Task.Delay(1500);
+
+        var window = windowModule.Window;
+        if (window == null || !window.Exists)
+            return;
+
+        uint id = window.Id;
+        float uiScale = MathF.Max(ui.Scale, 1e-4f);
+        Vector2 windowSize = window.Size;
+
+        // ---- 嵌套窗口内拖拽选区 ----
+        if (nestedWindow != null && nestedInput != null)
+        {
+            Vector2 start = NestedToUi(nestedWindow, new Vector2(20, 178));
+            Vector2 end = NestedToUi(nestedWindow, new Vector2(210, 178));
+
+            PushMouseMotion(id, start / uiScale, Vector2.Zero);
+            await Task.Delay(120);
+            PushMouseButton(id, start / uiScale, true);
+            await Task.Delay(120);
+
+            Vector2 last = start;
+            for (int i = 1; i <= 8; i++)
+            {
+                Vector2 point = Vector2.Lerp(start, end, i / 8f);
+                PushMouseMotion(id, point / uiScale, (point - last) / uiScale);
+                last = point;
+                await Task.Delay(40);
+            }
+
+            PushMouseButton(id, end / uiScale, false);
+            Log.Info("[SyntheticInput] nested mouse drag done.");
+        }
+
+        await Task.Delay(1200);
+
+        // ---- 主输入框上用触摸拖拽（按控件局部坐标定位，避免写死屏幕坐标）----
+        if (mainInput != null && windowSize.X > 1f)
+        {
+            Vector2 start = WidgetLocalToUi(mainInput, new Vector2(40, 30));
+            Vector2 end = WidgetLocalToUi(mainInput, new Vector2(420, 30));
+            Vector2 basis = windowSize * uiScale;
+
+            PushFinger(id, SDL.EventType.FingerDown, start / basis, Vector2.Zero);
+            await Task.Delay(120);
+
+            Vector2 last = start;
+            for (int i = 1; i <= 8; i++)
+            {
+                Vector2 point = Vector2.Lerp(start, end, i / 8f);
+                PushFinger(
+                    id,
+                    SDL.EventType.FingerMotion,
+                    point / basis,
+                    (point - last) / basis
+                );
+                last = point;
+                await Task.Delay(40);
+            }
+
+            PushFinger(id, SDL.EventType.FingerUp, end / basis, Vector2.Zero);
+            Log.Info("[SyntheticInput] touch drag done.");
+        }
+    }
+
+    /// <summary>控件局部坐标（布局空间）→ 父 UI 屏幕坐标。</summary>
+    static Vector2 WidgetLocalToUi(UIWidget widget, Vector2 local)
+    {
+        var view = widget.ParentContainer?.FindView(widget);
+        if (view == null)
+            return local;
+
+        Vector2 layout = view.LayoutSize;
+        float sx = view.Rect.Size.X / MathF.Max(layout.X, 1e-4f);
+        float sy = view.Rect.Size.Y / MathF.Max(layout.Y, 1e-4f);
+        return view.Rect.Position + new Vector2(local.X * sx, local.Y * sy);
+    }
+
+    /// <summary>嵌套窗口逻辑坐标 → 父 UI 屏幕坐标。</summary>
+    static Vector2 NestedToUi(UIWindow window, Vector2 local) => WidgetLocalToUi(window, local);
+
+    /// <summary>注入鼠标移动（坐标已经是 SDL 窗口逻辑坐标）。</summary>
+    static void PushMouseMotion(uint windowId, Vector2 position, Vector2 delta)
+    {
+        var evt = default(SDL.Event);
+        evt.Motion = new SDL.MouseMotionEvent
+        {
+            Type = SDL.EventType.MouseMotion,
+            Timestamp = (ulong)Environment.TickCount64,
+            WindowID = windowId,
+            Which = 1,
+            X = position.X,
+            Y = position.Y,
+            XRel = delta.X,
+            YRel = delta.Y,
+        };
+        evt.Type = (uint)SDL.EventType.MouseMotion;
+
+        if (!SDL.PushEvent(ref evt))
+            Log.Warning($"[SyntheticInput] PushEvent(motion) failed: {SDL.GetError()}");
+    }
+
+    /// <summary>注入鼠标按键。</summary>
+    static void PushMouseButton(uint windowId, Vector2 position, bool down)
+    {
+        var evt = default(SDL.Event);
+        evt.Button = new SDL.MouseButtonEvent
+        {
+            Type = down ? SDL.EventType.MouseButtonDown : SDL.EventType.MouseButtonUp,
+            Timestamp = (ulong)Environment.TickCount64,
+            WindowID = windowId,
+            Which = 1,
+            Button = 1,
+            Down = down,
+            Clicks = 1,
+            X = position.X,
+            Y = position.Y,
+        };
+        evt.Type = (uint)evt.Button.Type;
+
+        if (!SDL.PushEvent(ref evt))
+            Log.Warning($"[SyntheticInput] PushEvent(button) failed: {SDL.GetError()}");
+    }
+
+    /// <summary>注入触摸事件；位置与增量为 0..1 归一化坐标。</summary>
+    static void PushFinger(uint windowId, SDL.EventType type, Vector2 position, Vector2 delta)
+    {
+        var evt = default(SDL.Event);
+        evt.TFinger = new SDL.TouchFingerEvent
+        {
+            Type = type,
+            Timestamp = (ulong)Environment.TickCount64,
+            TouchID = 1,
+            FingerID = 1,
+            X = position.X,
+            Y = position.Y,
+            DX = delta.X,
+            DY = delta.Y,
+            Pressure = 1f,
+            WindowID = windowId,
+        };
+        evt.Type = (uint)type;
+
+        if (!SDL.PushEvent(ref evt))
+            Log.Warning($"[SyntheticInput] PushEvent(finger) failed: {SDL.GetError()}");
+    }
+
     static void BuildUI(Line.Framework.Resource.ResourceManager res)
     {
         var root = ui.Root;
@@ -580,6 +755,7 @@ void main()
             Origin = new Vector2(0.5f, 1f),
             Size = new Coord2(new Vector2(600, 180), Vector2.Zero),
         };
+        mainInputInfo = input;
         root.AddChild(input);
 
         // ---- FPS / 帧耗时：左上角 ----
@@ -857,19 +1033,19 @@ void main()
                     TouchMode = TouchMode.None,
                 }
             );
-            nestedWindow.Root.AddChild(
-                new UIInput(res)
-                {
-                    Name = "nestedInput",
-                    FontId = Fonts,
-                    FontSize = 18,
-                    Text = "点击这里输入",
-                    Hint = "nested input...",
-                    CursorWidth = 1.2f,
-                    Position = new Coord2(new Vector2(14, 150), Vector2.Zero),
-                    Size = new Coord2(new Vector2(272, 56), Vector2.Zero),
-                }
-            );
+            var nestedInput = new UIInput(res)
+            {
+                Name = "nestedInput",
+                FontId = Fonts,
+                FontSize = 18,
+                Text = "点击这里输入",
+                Hint = "nested input...",
+                CursorWidth = 1.2f,
+                Position = new Coord2(new Vector2(14, 150), Vector2.Zero),
+                Size = new Coord2(new Vector2(272, 56), Vector2.Zero),
+            };
+            nestedInputInfo = nestedInput;
+            nestedWindow.Root.AddChild(nestedInput);
 
             root.AddChild(nestedWindow);
             Log.Info("[SimpleGame] UIWindow demo enabled for NestedDemo.");
