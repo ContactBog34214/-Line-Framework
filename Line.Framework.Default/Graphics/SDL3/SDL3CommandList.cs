@@ -642,13 +642,28 @@ public sealed class SDL3CommandList : ICommandList
         // 它只需要命令缓冲有效，**不需要**渲染通道，也**不需要**交换链纹理。
         // 因此这里在一切之前先推：调用方把 SetGraphicsResourceSet 放在
         // SetRenderTarget / SetPipeline 之前或之后都能工作。
-        uint vslot = slot;
-        foreach (var u in rs.VertexUniforms)
-            SDL.PushGPUVertexUniformData(cmd, vslot++, u.Bytes, (uint)u.SizeInBytes);
+        // uniform 的推送位置 = 布局里的「组内编号」，与 shader 中声明的
+        // binding 一一对应；不是 ResourceLayout 的 slot。
+        //
+        // 两个后端因此可以用同一份 shader：Veldrid 按 ResourceLayouts 下标分 set、
+        // 每个 set 内 binding 从 0 起；SDL3 把同阶段的所有 uniform 放进一个 set，
+        // 这里按组内编号推送。前提是同一阶段最多只有一个 set 带 uniform
+        //（SDL3 的 uniform 没有 set 维度，多个 set 的 0 号会撞车）。
+        for (int i = 0; i < rs.VertexUniforms.Length; i++)
+            SDL.PushGPUVertexUniformData(
+                cmd,
+                (uint)rs.VertexUniformBindings[i],
+                rs.VertexUniforms[i].Bytes,
+                (uint)rs.VertexUniforms[i].SizeInBytes
+            );
 
-        uint fslot = slot;
-        foreach (var u in rs.FragmentUniforms)
-            SDL.PushGPUFragmentUniformData(cmd, fslot++, u.Bytes, (uint)u.SizeInBytes);
+        for (int i = 0; i < rs.FragmentUniforms.Length; i++)
+            SDL.PushGPUFragmentUniformData(
+                cmd,
+                (uint)rs.FragmentUniformBindings[i],
+                rs.FragmentUniforms[i].Bytes,
+                (uint)rs.FragmentUniforms[i].SizeInBytes
+            );
 
         // 采样器绑定必须发生在渲染通道内（SDL_BindGPU*Samplers 的第一个参数是
         // render pass）。而调用方可能在通道开启之前就绑定资源集，

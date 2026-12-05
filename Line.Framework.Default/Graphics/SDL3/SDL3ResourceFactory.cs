@@ -705,6 +705,13 @@ public sealed partial class SDL3ResourceFactory : IResourceFactory
         var fragmentSamplers = new List<GPUTextureSamplerBinding>(elements.Length);
         var vertexUniforms = new List<SDL3UniformBuffer>(elements.Length);
         var fragmentUniforms = new List<SDL3UniformBuffer>(elements.Length);
+        var vertexUniformBindings = new List<int>(elements.Length);
+        var fragmentUniformBindings = new List<int>(elements.Length);
+
+        // uniform 的 binding 用「同类资源在布局里的序号」，而不是布局所在的 slot。
+        // 这样两个后端对同一份 shader 使用相同的 binding（0、1…），
+        // 多个 ResourceLayout 同时存在时不会各自从 slot 起编号而错位。
+        int[] bindingsWithinGroup = ResourceLayoutOrdering.BindingWithinGroup(elements);
 
         for (int i = 0; i < elements.Length; i++)
         {
@@ -740,9 +747,15 @@ public sealed partial class SDL3ResourceFactory : IResourceFactory
 
                     // 一个元素声明两阶段时两边各占一个槽位，都要推一次。
                     if ((e.Stages & ShaderStage.Vertex) != 0)
+                    {
                         vertexUniforms.Add(uniform);
+                        vertexUniformBindings.Add(bindingsWithinGroup[i]);
+                    }
                     if ((e.Stages & ShaderStage.Fragment) != 0)
+                    {
                         fragmentUniforms.Add(uniform);
+                        fragmentUniformBindings.Add(bindingsWithinGroup[i]);
+                    }
                     break;
                 }
 
@@ -795,7 +808,9 @@ public sealed partial class SDL3ResourceFactory : IResourceFactory
             vertexSamplers.ToArray(),
             fragmentSamplers.ToArray(),
             vertexUniforms.ToArray(),
-            fragmentUniforms.ToArray()
+            fragmentUniforms.ToArray(),
+            vertexUniformBindings.ToArray(),
+            fragmentUniformBindings.ToArray()
         );
     }
 

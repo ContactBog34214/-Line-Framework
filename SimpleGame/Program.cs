@@ -125,16 +125,25 @@ layout(location = 0) out vec4 fsout_Color;
 
 layout(set = 0, binding = 0) uniform sampler2D _texture;
 
+// 材质参数 UBO：set 1 对应管线的第二个资源布局。
+// std140 对齐：vec4(16) + float(4) + 12 字节补齐 = 32。
+layout(set = 1, binding = 0, std140) uniform Material
+{
+    vec4 Tint;
+    float Time;
+} material;
+
 void main()
 {
     vec4 c = texture(_texture, fsin_UV) * fsin_Color;
 
-    // 斜向扫描线：0.75..1.0 的亮度调制
-    float band = 0.75 + 0.25 * sin((fsin_Screen.y + fsin_Screen.x * 0.5) * 90.0);
+    // 斜向扫描线：0.75..1.0 的亮度调制，相位由 UBO 的 Time 推动，
+    // 用来确认参数确实在每帧送进离屏 pass。
+    float band = 0.75 + 0.25 * sin((fsin_Screen.y + fsin_Screen.x * 0.5) * 90.0 + material.Time * 6.0);
     c.rgb *= band;
 
-    // 轻微暖色偏移，肉眼可判断“这不是原来的绘制路径”
-    c.rgb *= vec3(1.08, 0.98, 0.85);
+    // 暖色偏移也来自 UBO
+    c.rgb *= material.Tint.rgb;
 
     fsout_Color = c;
 }";
@@ -195,8 +204,12 @@ void main()
         //
         // --virtualGpu：在真实 Veldrid 设备外再套一层 VirtualGPUDevice，
         // 用来验证「设备共享 + 资源归虚拟层所有 + 父设备释放时自动回收」。
-        gpuModule = args.Contains("--virtualGpu")
-            ? new VirtualVeldridGPUModule { Backend = GraphicBackend.Vulkan }
+        // --sdl3gpu：改用 SDL3 自带的 GPU 后端，验证同一份 UI / 着色器
+        // 在两条后端上都成立（两者对 descriptor set 的编号方式不同）。
+        gpuModule =
+            args.Contains("--sdl3gpu") ? new SDL3GPUModule { Backend = GraphicBackend.Vulkan }
+            : args.Contains("--virtualGpu")
+                ? new VirtualVeldridGPUModule { Backend = GraphicBackend.Vulkan }
             : new VeldridGPUModule { Backend = GraphicBackend.Vulkan };
 
         // ---- 3. 输入：InputManager + 事件泵线程（消费 window 模块的事件） ----
@@ -398,7 +411,9 @@ void main()
                 ShaderContainerVertexCode,
                 ShaderContainerFragmentCode,
                 // 材质按 UI（窗口）尺寸分配，随窗口变化；不随缩放动画逐帧重建。
-                () => ui.RootSize
+                () => ui.RootSize,
+                // vec4 Tint + float Time，std140 补齐到 32 字节。
+                materialUniformBytes: 32
             )
             {
                 Name = "SpinnerBox (ShaderContainer)",
@@ -949,6 +964,21 @@ void main()
 
             float r = (float)sw.ElapsedSeconds % SpinnerBoxSpeed * 360f / SpinnerBoxSpeed;
             spinnerGroup.Rotation.SetValue(r);
+
+            // 材质参数演示：Tint 固定、Time 每帧推进。
+            // SetUniforms 只标脏，真正的 GPU 上传发生在渲染线程下一次重渲。
+            if (spinnerGroup is ShaderContainer shaderBox)
+            {
+                Span<byte> uniforms = stackalloc byte[shaderBox.MaterialUniformSizeInBytes];
+                uniforms.Clear();
+                Span<float> floats = MemoryMarshal.Cast<byte, float>(uniforms);
+                floats[0] = 1.08f;
+                floats[1] = 0.98f;
+                floats[2] = 0.85f;
+                floats[3] = 1f;
+                floats[4] = (float)sw.ElapsedSeconds;
+                shaderBox.SetUniforms(uniforms);
+            }
         };
 
         // 相对鼠标模式：交给 InputManager 做增量累加与钳制，

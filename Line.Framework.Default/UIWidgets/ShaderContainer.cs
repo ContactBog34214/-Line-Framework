@@ -36,7 +36,10 @@ namespace Line.Framework.Default.UIWidgets;
 /// <b>当前限制</b>：
 /// <list type="bullet">
 /// <item>材质 pass 与主 pass 提交在同一条队列上，所以同帧采样是安全的；
-///       暂未提供“多材质交换链 / 异步渲染”，也没有材质参数 UBO。</item>
+///       暂未提供“多材质交换链 / 异步渲染”。</item>
+/// <item>材质参数只有一个 std140 UBO：片元着色器用
+///       <c>layout(set = 1, binding = 0, std140)</c> 声明，通过
+///       <see cref="SetUniforms"/> 整块更新，暂时不做按字段增量更新。</item>
 /// <item>祖级的裁剪矩形不会作用到这个 quad（<c>Compose</c> 没有收到裁剪信息），
 ///       子树内部的裁剪仍然正常。</item>
 /// <item>着色器固定接收框架的 32 字节顶点布局（位置 / 颜色 / UV），
@@ -67,6 +70,18 @@ public sealed class ShaderContainer : UIContainer
     private readonly string vertexShaderSource;
     private readonly string fragmentShaderSource;
     private readonly Func<Vector2> uiSizeProvider;
+    private readonly int materialUniformBytes;
+
+    // ---- 材质参数（帧间共享，UI 线程写入 / 渲染线程消费） ----
+    private readonly object uniformLock = new();
+    private byte[] uniformData;
+    private bool uniformDirty;
+    private IResourceLayout materialLayout;
+    private IResourceSet materialUniformSet;
+    private IDeviceBuffer materialBuffer;
+
+    /// <summary>仅用于 SDL3 创建着色器时统计资源数量的合并布局。</summary>
+    private IResourceLayout shaderHintLayout;
 
     // ---- 材质资源（首次 Compose 时创建） ----
     private IShader vertexShader;
@@ -111,20 +126,37 @@ public sealed class ShaderContainer : UIContainer
     /// 传 <c>null</c> 时会退化成“按容器尺寸向上取整到 256 的倍数、只增不减”。
     /// </para>
     /// </param>
+    /// <param name="materialUniformBytes">
+    /// 材质参数 UBO 的大小（std140 对齐后的字节数，0 = 不要 UBO）。
+    /// 非 0 时管线多一个片元阶段资源布局：着色器用
+    /// <c>layout(set = 1, binding = 0, std140) uniform Material {...}</c> 声明，
+    /// 通过 <see cref="SetUniforms"/> 整块写入。
+    /// </param>
     public ShaderContainer(
         IGraphicsDevice device,
         IResourceLayout quadLayout,
         IResourceSet whiteResourceSet,
         string vertexShaderSource,
         string fragmentShaderSource,
-        Func<Vector2> uiSizeProvider = null
+        Func<Vector2> uiSizeProvider = null,
+        int materialUniformBytes = 0
     )
     {
+        if (materialUniformBytes < 0)
+            throw new ArgumentOutOfRangeException(
+                nameof(materialUniformBytes),
+                "Material uniform size cannot be negative."
+            );
+
         this.device = device ?? throw new ArgumentNullException(nameof(device));
         this.quadLayout = quadLayout ?? throw new ArgumentNullException(nameof(quadLayout));
         this.whiteResourceSet =
             whiteResourceSet ?? throw new ArgumentNullException(nameof(whiteResourceSet));
         this.uiSizeProvider = uiSizeProvider;
+        this.materialUniformBytes = materialUniformBytes;
+
+        if (materialUniformBytes > 0)
+            uniformData = new byte[materialUniformBytes];
 
         if (string.IsNullOrWhiteSpace(vertexShaderSource))
             throw new ArgumentException("Vertex shader source is empty.", nameof(vertexShaderSource));
@@ -142,6 +174,37 @@ public sealed class ShaderContainer : UIContainer
 
     /// <summary>上一次是否真的执行了材质渲染（诊断用）。</summary>
     public bool LastFrameRendered { get; private set; }
+
+    /// <summary>材质参数 UBO 的大小（0 表示未启用）。</summary>
+    public int MaterialUniformSizeInBytes => materialUniformBytes;
+
+    /// <summary>
+    /// 更新材质参数（std140 布局的原始字节）。
+    /// <para>
+    /// 可以在 UI 线程每帧调用：数据拷进内部缓冲并标脏，真正的
+    /// GPU 写入发生在下一次材质渲染的渲染线程上。长度必须与
+    /// <see cref="MaterialUniformSizeInBytes"/> 完全一致 ——
+    /// 允许短写会让未覆盖的尾部保留上一帧的旧值，这类 bug 很难察觉。
+    /// </para>
+    /// </summary>
+    public void SetUniforms(ReadOnlySpan<byte> data)
+    {
+        if (materialUniformBytes <= 0)
+            throw new InvalidOperationException(
+                "This ShaderContainer was created without a material uniform buffer."
+            );
+        if (data.Length != materialUniformBytes)
+            throw new ArgumentException(
+                $"Expected {materialUniformBytes} bytes of material uniforms, got {data.Length}.",
+                nameof(data)
+            );
+
+        lock (uniformLock)
+        {
+            data.CopyTo(uniformData);
+            uniformDirty = true;
+        }
+    }
 
     /// <inheritdoc/>
     public override (int start, int count) Compose(
@@ -204,6 +267,17 @@ public sealed class ShaderContainer : UIContainer
 
         if (LayoutDirty || size != lastSize || !scale.Equals(lastScale))
             return true;
+
+        // 材质参数变化只影响离屏 pass，不改变合成 quad，所以必须在这里
+        // 参与重渲判定，否则 SetUniforms 要等别的东西脏了才生效。
+        if (materialUniformBytes > 0)
+        {
+            lock (uniformLock)
+            {
+                if (uniformDirty)
+                    return true;
+            }
+        }
 
         long stamp = ComputeSubtreeStamp(this);
         if (stamp != lastContentStamp)
@@ -320,6 +394,74 @@ public sealed class ShaderContainer : UIContainer
         if (pipeline != null)
             return;
 
+        // 材质参数：单独的片元阶段资源布局，在管线里排在 slot 1。
+        // 与纹理布局分开是为了两个后端都能按「一个 set = 一个布局」绑定：
+        // Veldrid 用 ResourceLayouts 下标当 set 号，SDL3 按资源种类重映射。
+        if (materialUniformBytes > 0 && materialLayout == null)
+        {
+            materialLayout = device.ResourceFactory.CreateResourceLayout(
+                new ResourceLayoutCreateInfo
+                {
+                    Elements =
+                    [
+                        new()
+                        {
+                            Name = "Material",
+                            Kind = ResourceKind.UniformBuffer,
+                            Stages = ShaderStage.Fragment,
+                            SizeInBytes = (uint)materialUniformBytes,
+                        },
+                    ],
+                }
+            );
+
+            materialBuffer = device.ResourceFactory.CreateBuffer(
+                new BufferCreateInfo
+                {
+                    SizeInBytes = (uint)materialUniformBytes,
+                    Usage = BufferUsage.Uniform | BufferUsage.Dynamic,
+                }
+            );
+
+            materialUniformSet = device.ResourceFactory.CreateResourceSet(
+                new ResourceSetCreateInfo
+                {
+                    Layout = materialLayout,
+                    Bindings = [ResourceBinding.FromBuffer(materialBuffer)],
+                }
+            );
+        }
+
+        // SDL3 只在创建着色器时统计「这个阶段用了几个资源」，布局内容
+        // 不参与绑定判定。有材质参数时给一份合并提示，让它的 sampler /
+        // UBO 计数与 shader 实际声明一致。
+        IResourceLayout shaderHint = quadLayout;
+        if (materialLayout != null)
+        {
+            shaderHintLayout = device.ResourceFactory.CreateResourceLayout(
+                new ResourceLayoutCreateInfo
+                {
+                    Elements =
+                    [
+                        new()
+                        {
+                            Name = "Texture",
+                            Kind = ResourceKind.TextureSampler,
+                            Stages = ShaderStage.Fragment,
+                        },
+                        new()
+                        {
+                            Name = "Material",
+                            Kind = ResourceKind.UniformBuffer,
+                            Stages = ShaderStage.Fragment,
+                            SizeInBytes = (uint)materialUniformBytes,
+                        },
+                    ],
+                }
+            );
+            shaderHint = shaderHintLayout;
+        }
+
         // 子项的顶点色 / 纹理资源集本来就是用主渲染器的布局创建的，
         // 材质管线必须复用同一个布局对象：Vulkan 对描述符集布局的兼容性
         // 判定依赖“定义完全一致”，复用同一个能彻底避免两个后端上的歧义。
@@ -329,7 +471,7 @@ public sealed class ShaderContainer : UIContainer
                 Stage = ShaderStage.Vertex,
                 Bytes = Encoding.UTF8.GetBytes(vertexShaderSource),
                 EntryPoint = "main",
-                ResourceLayout = quadLayout,
+                ResourceLayout = shaderHint,
             }
         );
 
@@ -339,7 +481,7 @@ public sealed class ShaderContainer : UIContainer
                 Stage = ShaderStage.Fragment,
                 Bytes = Encoding.UTF8.GetBytes(fragmentShaderSource),
                 EntryPoint = "main",
-                ResourceLayout = quadLayout,
+                ResourceLayout = shaderHint,
             }
         );
 
@@ -375,7 +517,13 @@ public sealed class ShaderContainer : UIContainer
         };
 
         pipeline = device.ResourceFactory.CreatePipeline(
-            new() { Mode = description, ResourceLayouts = [quadLayout] }
+            new()
+            {
+                Mode = description,
+                ResourceLayouts = materialLayout != null
+                    ? [quadLayout, materialLayout]
+                    : [quadLayout],
+            }
         );
     }
 
@@ -435,6 +583,20 @@ public sealed class ShaderContainer : UIContainer
         // 视口再把它缩放到材质里实际占用的 renderSize（可能为了适配窗口而缩小）。
         BuildGpuVertices(CollectionsMarshal.AsSpan(scratchVertices), pixelSize);
 
+        // 参数在 UI 线程写入、渲染线程消费，这里一次性转成 GPU 缓冲。
+        // 放在录命令之前：Update 与录制用不同的同步路径，别交错在一起。
+        if (materialBuffer != null)
+        {
+            lock (uniformLock)
+            {
+                if (uniformDirty)
+                {
+                    materialBuffer.Update(0, uniformData);
+                    uniformDirty = false;
+                }
+            }
+        }
+
         bool hasGeometry = gpuVertices.Count > 0;
 
         if (hasGeometry)
@@ -463,6 +625,10 @@ public sealed class ShaderContainer : UIContainer
                     materialRenderSize.X,
                     materialRenderSize.Y
                 );
+
+                if (materialUniformSet != null)
+                    commandList.SetGraphicsResourceSet(1, materialUniformSet);
+
                 commandList.SetVertexBuffer(0, vertexBuffer);
                 DrawBatches();
             }
@@ -621,6 +787,10 @@ public sealed class ShaderContainer : UIContainer
     public override void Dispose()
     {
         Release(materialSet);
+        Release(materialUniformSet);
+        Release(materialBuffer);
+        Release(materialLayout);
+        Release(shaderHintLayout);
         Release(materialTarget);
         Release(commandList);
         Release(vertexBuffer);
@@ -629,6 +799,10 @@ public sealed class ShaderContainer : UIContainer
         Release(vertexShader);
 
         materialSet = null;
+        materialUniformSet = null;
+        materialBuffer = null;
+        materialLayout = null;
+        shaderHintLayout = null;
         materialTarget = null;
         commandList = null;
         vertexBuffer = null;
