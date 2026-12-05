@@ -531,6 +531,16 @@ void main()
                 TouchMode = TouchMode.Children,
             };
 
+            // 第二层裁剪：与外层 250×250 错开，最终可见区域应是两者的交集
+            //（约 145×200），用来验证多层 UIClipItem 是求交而不是覆盖。
+            new UIClipItem(clipInner)
+            {
+                Position = new DynamicValue<Coord2>(
+                    new Coord2(new Vector2(180, 100), Vector2.Zero)
+                ),
+                Size = new DynamicValue<Coord2>(new Coord2(new Vector2(200), Vector2.Zero)),
+            };
+
             clipInner.AddChild(spinnerGroup);
             clipHost.AddChild(clipInner);
             root.AddChild(clipHost);

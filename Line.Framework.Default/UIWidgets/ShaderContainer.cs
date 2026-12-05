@@ -140,9 +140,8 @@ public sealed class ShaderContainer : UIContainer
     private readonly List<IResourceSet> batches = [];
     private readonly List<int> batchStarts = [];
 
-    /// <summary>合成 quad 的几何裁剪：祖级裁剪区 + 复用的角点缓冲。</summary>
+    /// <summary>合成 quad 的几何裁剪。</summary>
     private readonly VertexClipper quadClipper = new();
-    private readonly Vector2[] quadClipCorners = new Vector2[4];
 
     // ---- 脏判定 ----
     private bool hasMaterial;
@@ -285,7 +284,7 @@ public sealed class ShaderContainer : UIContainer
         float opacity,
         int frame,
         float inheritedScale = 1f,
-        UIClipQuad inheritedClip = default
+        UIClipRegion inheritedClip = default
     )
     {
         ArgumentNullException.ThrowIfNull(arena);
@@ -868,7 +867,7 @@ public sealed class ShaderContainer : UIContainer
         in Matrix3x2 transform,
         Vector2 pixelSize,
         float opacity,
-        in UIClipQuad inheritedClip
+        in UIClipRegion inheritedClip
     )
     {
         var textureSet = presentedSlot?.TextureSet;
@@ -912,19 +911,19 @@ public sealed class ShaderContainer : UIContainer
 
         // 祖级裁剪：quad 是离屏容器的唯一绘制输出，必须在这里做几何裁剪，
         // 否则整块材质会盖出父容器的裁剪边界。裁剪区已经由父容器换算到
-        // 屏幕空间，quad 顶点也在这个空间，直接交给 Sutherland–Hodgman。
-        if (!inheritedClip.IsValid)
+        // 屏幕空间（多层裁剪已求交成凸多边形），quad 顶点也在这个空间。
+        if (!inheritedClip.HasClip)
         {
             arena.Quad(topLeft, topRight, bottomLeft, bottomRight);
             return;
         }
 
-        int clipCount = inheritedClip.CopyCorners(quadClipCorners);
-        if (clipCount < 3)
+        if (inheritedClip.IsEmpty)
             return;
 
-        quadClipper.ClipAndEmit(quadClipCorners, clipCount, topLeft, topRight, bottomLeft, arena);
-        quadClipper.ClipAndEmit(quadClipCorners, clipCount, topRight, bottomLeft, bottomRight, arena);
+        var clipPolygon = inheritedClip.Points;
+        quadClipper.ClipAndEmit(clipPolygon, topLeft, topRight, bottomLeft, arena);
+        quadClipper.ClipAndEmit(clipPolygon, topRight, bottomLeft, bottomRight, arena);
     }
 
     /// <summary>

@@ -510,7 +510,7 @@ public class UIContainer : UIWidget
     /// </para>
     /// </param>
     /// <param name="inheritedClip">
-    /// 父容器施加给本容器的裁剪区，已换算到<b>屏幕 UI 空间</b>
+    /// 祖级裁剪区的交集，已换算到<b>屏幕 UI 空间</b>
     /// （与 <paramref name="transform"/> 的输出同空间）。普通容器把裁剪
     /// 交给各自的 view 处理；<c>ShaderContainer</c> 这类离屏容器必须自己
     /// 消费它，否则合成 quad 会画出祖级边界。
@@ -522,7 +522,7 @@ public class UIContainer : UIWidget
         float opacity,
         int frame,
         float inheritedScale = 1f,
-        UIClipQuad inheritedClip = default
+        UIClipRegion inheritedClip = default
     )
     {
         ArgumentNullException.ThrowIfNull(arena);
@@ -583,8 +583,8 @@ public class UIContainer : UIWidget
     /// </para>
     /// </param>
     /// <param name="inheritedClip">
-    /// 祖级裁剪区（屏幕 UI 空间）。会原样传给没有本级裁剪的子容器，
-    /// 这样裁剪可以穿过多层普通容器到达最终的离屏容器。
+    /// 祖级裁剪区（屏幕 UI 空间）。与子容器自己的裁剪求交后继续下传，
+    /// 因此裁剪可以穿过多层容器，并且多层裁剪取交集。
     /// </param>
     protected void ComposeContent(
         IArenaWriter arena,
@@ -594,7 +594,7 @@ public class UIContainer : UIWidget
         int frame,
         float inheritedScale = 1f,
         float? forcedOpacity = null,
-        UIClipQuad inheritedClip = default
+        UIClipRegion inheritedClip = default
     )
     {
         // 派生容器在这里写子项的布局参数（Position / Size / Visible）。
@@ -666,10 +666,17 @@ public class UIContainer : UIWidget
                 // 子容器内部再用自己的 offsetScale 缩放它的子项。
                 // 传 Rect.Size（已缩放）会让整棵子树被缩放两次。
                 // ClipRect 是本容器局部空间的矩形，用本容器的变换换算成
-                // 屏幕空间后再交给子容器；本容器没有本级裁剪时，
-                // 把祖级的裁剪区继续传下去（它已经是屏幕空间）。
-                UIClipQuad childClip =
-                    view.HasClip ? UIClipQuad.FromRect(view.ClipRect, transform) : inheritedClip;
+                // 屏幕空间；再与祖级裁剪区求交 —— 多层裁剪因此是交集关系，
+                // 而不是“最近一层覆盖掉更外层”。
+                UIClipRegion childClip = inheritedClip;
+
+                if (view.HasClip)
+                {
+                    var localClip = UIClipQuad.FromRect(view.ClipRect, transform);
+                    childClip = inheritedClip.HasClip
+                        ? inheritedClip.Intersect(localClip)
+                        : UIClipRegion.FromQuad(localClip);
+                }
 
                 container.Compose(
                     arena,

@@ -66,6 +66,17 @@ public readonly struct UIClipQuad
         );
     }
 
+    /// <summary>按下标取角点（0..3，按归一化后的绕序）。</summary>
+    public Vector2 this[int index] =>
+        index switch
+        {
+            0 => P0,
+            1 => P1,
+            2 => P2,
+            3 => P3,
+            _ => throw new ArgumentOutOfRangeException(nameof(index)),
+        };
+
     /// <summary>把四个角拷进调用方的缓冲，返回点数（无裁剪时返回 0）。</summary>
     public int CopyCorners(Span<Vector2> destination)
     {

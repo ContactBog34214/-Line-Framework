@@ -389,7 +389,6 @@ public sealed class UIView
 
         if (clipPolygon != null)
         {
-            int polygonCount = clipPolygon.Length;
             int written = 0;
 
             for (int i = 0; i + 2 < limit; i += 3)
@@ -397,7 +396,7 @@ public sealed class UIView
                 var a = Transform(src[i], m, opacity);
                 var b = Transform(src[i + 1], m, opacity);
                 var c = Transform(src[i + 2], m, opacity);
-                written += SharedClipper.ClipAndEmit(clipPolygon, polygonCount, a, b, c, arena);
+                written += SharedClipper.ClipAndEmit(clipPolygon, a, b, c, arena);
             }
 
             // 裁剪后的顶点数可能变多或变少，记录实际写出的量。

@@ -37,14 +37,14 @@ public sealed class VertexClipper
     /// <param name="clipPolygon">本地空间的凸多边形（顺时针或逆时针均可）</param>
     /// <returns>写出的顶点数（0 表示完全在裁剪区外）</returns>
     public int ClipAndEmit(
-        Vector2[] clipPolygon,
-        int polygonCount,
+        ReadOnlySpan<Vector2> clipPolygon,
         in Vertex v0,
         in Vertex v1,
         in Vertex v2,
         IVertexWriter output
     )
     {
+        int polygonCount = clipPolygon.Length;
         if (polygonCount < 3)
             return 0;
 
