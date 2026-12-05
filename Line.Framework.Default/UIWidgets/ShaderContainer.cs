@@ -21,6 +21,13 @@ namespace Line.Framework.Default.UIWidgets;
 /// 开销因此只发生在内容真正变化的帧。
 /// </para>
 /// <para>
+/// <b>交换链</b>：默认两个槽位。重渲写入下一个槽位并提交，当前帧继续呈现
+/// 上一个槽位；下一次 <c>Compose</c> 才把新槽位提升为呈现目标。因为
+/// <c>SubmitCommands</c> 只保证命令开始执行、不保证已完成，这样主 pass
+/// 采样到的永远是至少早一帧提交的纹理。<c>MaterialBufferCount = 1</c> 或
+/// <c>ImmediateMode</c> 时跳过延迟，本帧渲完本帧用。
+/// </para>
+/// <para>
 /// <b>材质尺寸</b>：默认按 UI 空间（窗口）大小分配，内容画在纹理左上角，
 /// 采样时只取对应子区域。这样缩放动画不会每帧换一张纹理 ——
 /// 按容器当前大小分配时，旧纹理在 Veldrid 上要等设备空闲才真正释放，
@@ -35,8 +42,9 @@ namespace Line.Framework.Default.UIWidgets;
 /// <para>
 /// <b>当前限制</b>：
 /// <list type="bullet">
-/// <item>材质 pass 与主 pass 提交在同一条队列上，所以同帧采样是安全的；
-///       暂未提供“多材质交换链 / 异步渲染”。</item>
+/// <item>材质 pass 与主 pass 提交在同一条队列上。交换链只保证“呈现已提交
+///       至少一帧的材质”，不是真正的异步渲染 —— 材质 pass 仍排在主 pass 前面，
+///       延迟呈现减少的是“必须在本帧内完成”的耦合，而不是 GPU 总耗时。</item>
 /// <item>材质参数只有一个 std140 UBO：片元着色器用
 ///       <c>layout(set = 1, binding = 0, std140)</c> 声明，通过
 ///       <see cref="SetUniforms"/> 整块更新，暂时不做按字段增量更新。</item>
@@ -71,14 +79,16 @@ public sealed class ShaderContainer : UIContainer
     private readonly string fragmentShaderSource;
     private readonly Func<Vector2> uiSizeProvider;
     private readonly int materialUniformBytes;
+    private readonly int materialBufferCount;
+
+    /// <summary>即时模式：不延迟呈现，本帧渲染完立即使用。</summary>
+    private readonly bool immediateMode;
 
     // ---- 材质参数（帧间共享，UI 线程写入 / 渲染线程消费） ----
     private readonly object uniformLock = new();
     private byte[] uniformData;
     private bool uniformDirty;
     private IResourceLayout materialLayout;
-    private IResourceSet materialUniformSet;
-    private IDeviceBuffer materialBuffer;
 
     /// <summary>仅用于 SDL3 创建着色器时统计资源数量的合并布局。</summary>
     private IResourceLayout shaderHintLayout;
@@ -89,8 +99,31 @@ public sealed class ShaderContainer : UIContainer
     private IPipeline pipeline;
     private ICommandList commandList;
     private IDeviceBuffer vertexBuffer;
-    private IRenderTarget materialTarget;
-    private IResourceSet materialSet;
+
+    /// <summary>
+    /// 材质交换链。每个槽位有自己的颜色目标与参数 UBO，
+    /// 这样“正在呈现的材质”不会被本帧的新渲染覆盖 / 改参数。
+    /// </summary>
+    private sealed class MaterialSlot
+    {
+        public IRenderTarget Target;
+        public IResourceSet TextureSet;
+        public IDeviceBuffer UniformBuffer;
+        public IResourceSet UniformSet;
+    }
+
+    private MaterialSlot[] slots = [];
+
+    /// <summary>下一次材质渲染写入的槽位。</summary>
+    private int writeIndex;
+
+    /// <summary>最近一次已提交、等待下一帧呈现的槽位（-1 = 无）。</summary>
+    private int pendingIndex = -1;
+
+    /// <summary>当前合成 quad 采样的槽位（-1 = 还没有可用材质）。</summary>
+    private int presentedIndex = -1;
+
+    private MaterialSlot presentedSlot;
 
     /// <summary>材质纹理的实际尺寸（目标像素 / UI 单位）。</summary>
     private Vector2 materialTargetSize;
@@ -132,6 +165,17 @@ public sealed class ShaderContainer : UIContainer
     /// <c>layout(set = 1, binding = 0, std140) uniform Material {...}</c> 声明，
     /// 通过 <see cref="SetUniforms"/> 整块写入。
     /// </param>
+    /// <param name="materialBufferCount">
+    /// 材质交换链槽位数（最低 1，默认 2）。
+    /// <para>
+    /// 1 = 本帧渲染、本帧呈现；大于 1 时先呈现上一帧已经渲染好的材质，
+    /// 新材质在后台排进队列，因此内容会晚一帧生效（但不会阻塞合成）。
+    /// </para>
+    /// </param>
+    /// <param name="immediateMode">
+    /// 即时模式：忽略 <see cref="MaterialBufferCount"/> 的延迟呈现，
+    /// 每次重渲都在本帧直接使用新材质。
+    /// </param>
     public ShaderContainer(
         IGraphicsDevice device,
         IResourceLayout quadLayout,
@@ -139,13 +183,20 @@ public sealed class ShaderContainer : UIContainer
         string vertexShaderSource,
         string fragmentShaderSource,
         Func<Vector2> uiSizeProvider = null,
-        int materialUniformBytes = 0
+        int materialUniformBytes = 0,
+        int materialBufferCount = 2,
+        bool immediateMode = false
     )
     {
         if (materialUniformBytes < 0)
             throw new ArgumentOutOfRangeException(
                 nameof(materialUniformBytes),
                 "Material uniform size cannot be negative."
+            );
+        if (materialBufferCount < 1)
+            throw new ArgumentOutOfRangeException(
+                nameof(materialBufferCount),
+                "Material buffer count must be at least 1."
             );
 
         this.device = device ?? throw new ArgumentNullException(nameof(device));
@@ -154,6 +205,8 @@ public sealed class ShaderContainer : UIContainer
             whiteResourceSet ?? throw new ArgumentNullException(nameof(whiteResourceSet));
         this.uiSizeProvider = uiSizeProvider;
         this.materialUniformBytes = materialUniformBytes;
+        this.materialBufferCount = materialBufferCount;
+        this.immediateMode = immediateMode;
 
         if (materialUniformBytes > 0)
             uniformData = new byte[materialUniformBytes];
@@ -177,6 +230,18 @@ public sealed class ShaderContainer : UIContainer
 
     /// <summary>材质参数 UBO 的大小（0 表示未启用）。</summary>
     public int MaterialUniformSizeInBytes => materialUniformBytes;
+
+    /// <summary>材质交换链槽位数（1..N）。</summary>
+    public int MaterialBufferCount => materialBufferCount;
+
+    /// <summary>
+    /// 即时模式：开启后不延迟呈现，重渲结果当帧生效。
+    /// 构造后不可变 —— 切换会重建整条交换链，跨线程改不安全。
+    /// </summary>
+    public bool ImmediateMode => immediateMode;
+
+    /// <summary>本帧实际生效的槽位数：即时模式不需要延迟，只留一张。</summary>
+    private int EffectiveSlotCount => immediateMode ? 1 : materialBufferCount;
 
     /// <summary>
     /// 更新材质参数（std140 布局的原始字节）。
@@ -230,6 +295,9 @@ public sealed class ShaderContainer : UIContainer
             // 本层内容在屏幕上的实际大小 = 布局尺寸 × 累积缩放。
             float scale = inheritedScale * EffectiveScale;
             Vector2 pixelSize = size * scale;
+
+            // 先让上一帧的成品上屏，再决定本帧要不要渲新的。
+            PromotePresentation();
 
             if (NeedsMaterialRefresh(size, scale))
             {
@@ -351,52 +419,10 @@ public sealed class ShaderContainer : UIContainer
         // 固定成窗口大小后，只有窗口 resize 才会重建。
         (uint width, uint height) = ResolveMaterialSize(pixelSize);
 
-        if (materialTarget == null
-            || materialTarget.Width != width
-            || materialTarget.Height != height)
-        {
-            Release(materialSet);
-            Release(materialTarget);
-            materialSet = null;
-            materialTarget = null;
-
-            materialTarget = device.ResourceFactory.CreateRenderTarget(
-                new RenderTargetCreateInfo
-                {
-                    Width = width,
-                    Height = height,
-                    ColorFormats = [PixelFormat.R8G8B8A8UNorm],
-                }
-            );
-
-            materialSet = device.ResourceFactory.CreateResourceSet(
-                new ResourceSetCreateInfo
-                {
-                    Layout = quadLayout,
-                    Texture = materialTarget.ColorTextures[0],
-                }
-            );
-        }
-
-        materialTargetSize = new Vector2(width, height);
-
-        // 容器可能比窗口还大（放大到超出屏幕）。此时按目标尺寸等比降采样，
-        // 保证内容仍能完整画进纹理，而不是被裁掉或超出附件尺寸。
-        float fit = MathF.Min(
-            1f,
-            MathF.Min(width / MathF.Max(pixelSize.X, 1e-4f), height / MathF.Max(pixelSize.Y, 1e-4f))
-        );
-        materialRenderSize = new Vector2(
-            MathF.Max(1f, pixelSize.X * fit),
-            MathF.Max(1f, pixelSize.Y * fit)
-        );
-
-        if (pipeline != null)
-            return;
-
         // 材质参数：单独的片元阶段资源布局，在管线里排在 slot 1。
         // 与纹理布局分开是为了两个后端都能按「一个 set = 一个布局」绑定：
         // Veldrid 用 ResourceLayouts 下标当 set 号，SDL3 按资源种类重映射。
+        // 交换链槽位的 UBO 都按这个布局创建，所以必须先于槽位。
         if (materialUniformBytes > 0 && materialLayout == null)
         {
             materialLayout = device.ResourceFactory.CreateResourceLayout(
@@ -414,23 +440,41 @@ public sealed class ShaderContainer : UIContainer
                     ],
                 }
             );
-
-            materialBuffer = device.ResourceFactory.CreateBuffer(
-                new BufferCreateInfo
-                {
-                    SizeInBytes = (uint)materialUniformBytes,
-                    Usage = BufferUsage.Uniform | BufferUsage.Dynamic,
-                }
-            );
-
-            materialUniformSet = device.ResourceFactory.CreateResourceSet(
-                new ResourceSetCreateInfo
-                {
-                    Layout = materialLayout,
-                    Bindings = [ResourceBinding.FromBuffer(materialBuffer)],
-                }
-            );
         }
+
+        int slotCount = EffectiveSlotCount;
+        bool sizeChanged =
+            materialTargetSize.X != width || materialTargetSize.Y != height;
+
+        if (slots.Length != slotCount || sizeChanged)
+        {
+            ReleaseSlots();
+
+            slots = new MaterialSlot[slotCount];
+            for (int i = 0; i < slotCount; i++)
+                slots[i] = CreateSlot(width, height);
+
+            writeIndex = 0;
+            pendingIndex = -1;
+            presentedIndex = -1;
+            presentedSlot = null;
+        }
+
+        materialTargetSize = new Vector2(width, height);
+
+        // 容器可能比窗口还大（放大到超出屏幕）。此时按目标尺寸等比降采样，
+        // 保证内容仍能完整画进纹理，而不是被裁掉或超出附件尺寸。
+        float fit = MathF.Min(
+            1f,
+            MathF.Min(width / MathF.Max(pixelSize.X, 1e-4f), height / MathF.Max(pixelSize.Y, 1e-4f))
+        );
+        materialRenderSize = new Vector2(
+            MathF.Max(1f, pixelSize.X * fit),
+            MathF.Max(1f, pixelSize.Y * fit)
+        );
+
+        if (pipeline != null)
+            return;
 
         // SDL3 只在创建着色器时统计「这个阶段用了几个资源」，布局内容
         // 不参与绑定判定。有材质参数时给一份合并提示，让它的 sampler /
@@ -512,7 +556,7 @@ public sealed class ShaderContainer : UIContainer
                 VertexLayouts = [vertexLayout],
                 Shaders = [vertexShader, fragmentShader],
             },
-            Outputs = materialTarget.OutputFormat,
+            Outputs = slots[0].Target.OutputFormat,
             BlendState = BlendStateDescription.SingleAlphaBlend,
         };
 
@@ -568,13 +612,79 @@ public sealed class ShaderContainer : UIContainer
         uint height = Quantize(pixelSize.Y);
 
         // 只增不减：缩放来回变化时复用同一张纹理，只有突破历史最大值才重建。
-        if (materialTarget != null)
+        if (slots.Length > 0)
         {
-            width = Math.Max(width, materialTarget.Width);
-            height = Math.Max(height, materialTarget.Height);
+            width = Math.Max(width, (uint)materialTargetSize.X);
+            height = Math.Max(height, (uint)materialTargetSize.Y);
         }
 
         return (width, height);
+    }
+
+    /// <summary>创建一个交换链槽位：颜色目标 + 采样集 +（可选）参数 UBO。</summary>
+    private MaterialSlot CreateSlot(uint width, uint height)
+    {
+        var target = device.ResourceFactory.CreateRenderTarget(
+            new RenderTargetCreateInfo
+            {
+                Width = width,
+                Height = height,
+                ColorFormats = [PixelFormat.R8G8B8A8UNorm],
+            }
+        );
+
+        var slot = new MaterialSlot
+        {
+            Target = target,
+            TextureSet = device.ResourceFactory.CreateResourceSet(
+                new ResourceSetCreateInfo
+                {
+                    Layout = quadLayout,
+                    Texture = target.ColorTextures[0],
+                }
+            ),
+        };
+
+        if (materialLayout != null)
+        {
+            slot.UniformBuffer = device.ResourceFactory.CreateBuffer(
+                new BufferCreateInfo
+                {
+                    SizeInBytes = (uint)materialUniformBytes,
+                    Usage = BufferUsage.Uniform | BufferUsage.Dynamic,
+                }
+            );
+            slot.UniformSet = device.ResourceFactory.CreateResourceSet(
+                new ResourceSetCreateInfo
+                {
+                    Layout = materialLayout,
+                    Bindings = [ResourceBinding.FromBuffer(slot.UniformBuffer)],
+                }
+            );
+        }
+
+        return slot;
+    }
+
+    /// <summary>
+    /// 丢弃整条交换链。槽位可能仍被在途的主 pass 采样，
+    /// 所以统一走设备的延迟释放。
+    /// </summary>
+    private void ReleaseSlots()
+    {
+        foreach (var slot in slots)
+        {
+            Release(slot.UniformSet);
+            Release(slot.UniformBuffer);
+            Release(slot.TextureSet);
+            Release(slot.Target);
+        }
+
+        slots = [];
+        writeIndex = 0;
+        pendingIndex = -1;
+        presentedIndex = -1;
+        presentedSlot = null;
     }
 
     private void RenderScratch(Vector2 pixelSize)
@@ -583,15 +693,17 @@ public sealed class ShaderContainer : UIContainer
         // 视口再把它缩放到材质里实际占用的 renderSize（可能为了适配窗口而缩小）。
         BuildGpuVertices(CollectionsMarshal.AsSpan(scratchVertices), pixelSize);
 
-        // 参数在 UI 线程写入、渲染线程消费，这里一次性转成 GPU 缓冲。
-        // 放在录命令之前：Update 与录制用不同的同步路径，别交错在一起。
-        if (materialBuffer != null)
+        var slot = slots[writeIndex];
+
+        // 参数在 UI 线程写入、渲染线程消费，这里一次性转成该槽位的 GPU 缓冲。
+        // 每个槽位有自己的 UBO，正在呈现的材质不会被本帧的参数覆盖。
+        if (slot.UniformBuffer != null)
         {
             lock (uniformLock)
             {
                 if (uniformDirty)
                 {
-                    materialBuffer.Update(0, uniformData);
+                    slot.UniformBuffer.Update(0, uniformData);
                     uniformDirty = false;
                 }
             }
@@ -610,7 +722,7 @@ public sealed class ShaderContainer : UIContainer
 
         using (commandList.Record())
         {
-            commandList.SetRenderTarget(materialTarget);
+            commandList.SetRenderTarget(slot.Target);
             commandList.ClearColorTarget(0, new RgbaFloat(0f, 0f, 0f, 0f));
 
             if (hasGeometry)
@@ -626,8 +738,8 @@ public sealed class ShaderContainer : UIContainer
                     materialRenderSize.Y
                 );
 
-                if (materialUniformSet != null)
-                    commandList.SetGraphicsResourceSet(1, materialUniformSet);
+                if (slot.UniformSet != null)
+                    commandList.SetGraphicsResourceSet(1, slot.UniformSet);
 
                 commandList.SetVertexBuffer(0, vertexBuffer);
                 DrawBatches();
@@ -636,7 +748,39 @@ public sealed class ShaderContainer : UIContainer
 
         device.SubmitCommands(commandList);
 
-        // 主 pass 在这之后提交到同一条队列，GPU 保证“先写材质、后采样”。
+        // ---- 交换链推进 ----
+        // 提交只保证“开始执行”，不是“已经渲染完”。所以 N>1 时本帧不采样
+        // 刚提交的结果，而是把它留到下一次 Compose 才呈现（见
+        // PromotePresentation）：那至少是下一帧，主 pass 采样时它早已提交。
+        pendingIndex = writeIndex;
+
+        // 第一次没有旧材质可呈现，只能直接用新的；否则等下一帧。
+        if (immediateMode || slots.Length == 1 || presentedIndex < 0)
+        {
+            presentedIndex = writeIndex;
+            presentedSlot = slots[presentedIndex];
+        }
+
+        writeIndex = (writeIndex + 1) % slots.Length;
+    }
+
+    /// <summary>
+    /// 把上一帧已提交的材质提升为当前呈现目标。
+    /// <para>
+    /// 必须在每次 <c>Compose</c> 都调用，而不是只在重渲时调用：
+    /// 内容停止变化后不会再触发重渲，但“新材质晚一帧生效”这件事
+    /// 仍需要下一帧来完成，否则画面会永远停在旧材质上。
+    /// </para>
+    /// </summary>
+    private void PromotePresentation()
+    {
+        if (immediateMode || slots.Length <= 1 || pendingIndex < 0)
+            return;
+        if (pendingIndex == presentedIndex)
+            return;
+
+        presentedIndex = pendingIndex;
+        presentedSlot = slots[presentedIndex];
     }
 
     private void BuildGpuVertices(ReadOnlySpan<Vertex> vertices, Vector2 contentSize)
@@ -719,7 +863,8 @@ public sealed class ShaderContainer : UIContainer
         float opacity
     )
     {
-        if (materialSet == null || opacity <= 0f || pixelSize.X <= 0f || pixelSize.Y <= 0f)
+        var textureSet = presentedSlot?.TextureSet;
+        if (textureSet == null || opacity <= 0f || pixelSize.X <= 0f || pixelSize.Y <= 0f)
             return;
 
         var color = new RgbaFloat(1f, 1f, 1f, opacity);
@@ -736,25 +881,25 @@ public sealed class ShaderContainer : UIContainer
             Vector2.Transform(Vector2.Zero, transform),
             color,
             new Vector2(0f, 0f),
-            materialSet
+            textureSet
         );
         var topRight = new Vertex(
             Vector2.Transform(new Vector2(pixelSize.X, 0f), transform),
             color,
             new Vector2(uvMax.X, 0f),
-            materialSet
+            textureSet
         );
         var bottomLeft = new Vertex(
             Vector2.Transform(new Vector2(0f, pixelSize.Y), transform),
             color,
             new Vector2(0f, uvMax.Y),
-            materialSet
+            textureSet
         );
         var bottomRight = new Vertex(
             Vector2.Transform(pixelSize, transform),
             color,
             new Vector2(uvMax.X, uvMax.Y),
-            materialSet
+            textureSet
         );
 
         arena.Quad(topLeft, topRight, bottomLeft, bottomRight);
@@ -786,24 +931,17 @@ public sealed class ShaderContainer : UIContainer
     /// <inheritdoc/>
     public override void Dispose()
     {
-        Release(materialSet);
-        Release(materialUniformSet);
-        Release(materialBuffer);
+        ReleaseSlots();
         Release(materialLayout);
         Release(shaderHintLayout);
-        Release(materialTarget);
         Release(commandList);
         Release(vertexBuffer);
         Release(pipeline);
         Release(fragmentShader);
         Release(vertexShader);
 
-        materialSet = null;
-        materialUniformSet = null;
-        materialBuffer = null;
         materialLayout = null;
         shaderHintLayout = null;
-        materialTarget = null;
         commandList = null;
         vertexBuffer = null;
         pipeline = null;

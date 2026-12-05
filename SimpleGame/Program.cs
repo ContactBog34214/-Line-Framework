@@ -86,6 +86,12 @@ public static class SimpleGameMain
     /// <summary>是否用 <c>ShaderContainer</c> 包住旋转组合（<c>--shaderContainer</c>）。</summary>
     static bool useShaderContainer;
 
+    /// <summary>ShaderContainer 材质交换链槽位数（<c>--shaderBuffers=N</c>，默认 2）。</summary>
+    static int shaderBufferCount = 2;
+
+    /// <summary>ShaderContainer 即时模式（<c>--shaderImmediate</c>）。</summary>
+    static bool shaderImmediate;
+
     /// <summary>是否叠一个 UIWindow 套娃演示（<c>--uiWindow</c>）。</summary>
     static bool useUIWindow;
 
@@ -177,6 +183,14 @@ void main()
         useShaderContainer = args.Contains("--shaderContainer");
         useUIWindow = args.Contains("--uiWindow");
         useVSync = args.Contains("--vsync");
+        shaderImmediate = args.Contains("--shaderImmediate");
+
+        string buffersArg = args.FirstOrDefault(a => a.StartsWith("--shaderBuffers="));
+        if (
+            buffersArg != null
+            && int.TryParse(buffersArg[(buffersArg.IndexOf('=') + 1)..], out int parsedBuffers)
+        )
+            shaderBufferCount = Math.Max(1, parsedBuffers);
 
         // 慢 tick 用例：多线程模式下它只拖自己；单线程模式下会压住应用循环。
         SleepThread wt = new() { Interval = TimeSpan.FromMilliseconds(1), Priority = 1 };
@@ -413,7 +427,9 @@ void main()
                 // 材质按 UI（窗口）尺寸分配，随窗口变化；不随缩放动画逐帧重建。
                 () => ui.RootSize,
                 // vec4 Tint + float Time，std140 补齐到 32 字节。
-                materialUniformBytes: 32
+                materialUniformBytes: 32,
+                materialBufferCount: shaderBufferCount,
+                immediateMode: shaderImmediate
             )
             {
                 Name = "SpinnerBox (ShaderContainer)",
@@ -436,7 +452,10 @@ void main()
             };
 
         if (useShaderContainer)
-            Log.Info("[SimpleGame] ShaderContainer demo enabled for SpinnerBox.");
+            Log.Info(
+                "[SimpleGame] ShaderContainer demo enabled for SpinnerBox "
+                    + $"(buffers={shaderBufferCount}, immediate={shaderImmediate})."
+            );
 
         root.AddChild(spinnerGroup);
 
