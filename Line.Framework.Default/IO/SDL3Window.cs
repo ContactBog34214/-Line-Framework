@@ -503,16 +503,31 @@ public sealed class SDL3Window : ISdl3Window
         Sdl3EventPump.Pump(force: false);
     }
 
-    private void ApplyTextInputOnWindowThread(bool enable)
+    /// <summary>
+    /// 把会改动窗口状态的 SDL 调用挪到创建窗口的那条线程上执行。
+    /// <para>
+    /// SDL 的视频 / 输入窗口操作并不保证跨线程安全；Windows 上文本输入
+    /// （IMM 上下文）更是硬性绑定窗口线程，直接在渲染线程调用会表现为
+    /// 「窗口能点、键盘没反应」。属性表本身可以立即记录用户意图，
+    /// 但真正的 SDL 调用统一留到窗口线程下一次 <see cref="PumpEvents"/>。
+    /// </para>
+    /// </summary>
+    private void RunOnWindowThread(Action action)
     {
+        if (action == null)
+            return;
+
         if (Environment.CurrentManagedThreadId == windowThreadId)
         {
-            ApplyTextInput(enable);
+            action();
             return;
         }
 
-        pendingWindowThreadActions.Enqueue(() => ApplyTextInput(enable));
+        pendingWindowThreadActions.Enqueue(action);
     }
+
+    private void ApplyTextInputOnWindowThread(bool enable) =>
+        RunOnWindowThread(() => ApplyTextInput(enable));
 
     private void ApplyTextInput(bool enable)
     {
@@ -956,8 +971,11 @@ public sealed class SDL3Window : ISdl3Window
         if (window == nint.Zero)
             return;
 
-        SDL.SetWindowRelativeMouseMode(window, capture);
-        ApplyCursorState(capture);
+        RunOnWindowThread(() =>
+        {
+            SDL.SetWindowRelativeMouseMode(window, capture);
+            ApplyCursorState(capture);
+        });
     }
 
     private void ReleaseIconSurface()    {
@@ -1020,31 +1038,40 @@ public sealed class SDL3Window : ISdl3Window
         switch (e.Attribute)
         {
             case WindowAttribute.ShowCursor:
+            {
                 // 相对模式下光标恒隐藏 —— 否则「抓取 + 显示」会打架，
                 // 表现为光标锁不住、在屏幕上乱飘。
-                if (Attributes.RelativeMouse)
-                    SDL.HideCursor();
-                else if ((bool)e.NewValue)
-                    SDL.ShowCursor();
-                else
-                    SDL.HideCursor();
+                // 光标是进程全局状态，但 SDL 的视频调用仍归窗口线程；
+                // 真正执行时再读表，能拿到最新意图。
+                RunOnWindowThread(() => ApplyCursorState());
                 break;
+            }
 
             case WindowAttribute.RelativeMouse:
-                SDL.SetWindowRelativeMouseMode(window, (bool)e.NewValue);
+            {
+                bool relative = (bool)e.NewValue;
 
                 // 传「即将生效」的值：Changing 在写表之前触发，
                 // 直接读 Attributes.RelativeMouse 拿到的还是旧值。
-                ApplyCursorState((bool)e.NewValue);
+                RunOnWindowThread(() =>
+                {
+                    SDL.SetWindowRelativeMouseMode(window, relative);
+                    ApplyCursorState(relative);
+                });
                 break;
+            }
 
             case WindowAttribute.MouseSpeedScale:
+            {
                 // SDL 只提供 hint 级别的灵敏度（全局、按相对模式生效）。
-                SDL.SetHint(
-                    SDL.Hints.MouseRelativeSpeedScale,
-                    ((float)e.NewValue).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                string speed = ((float)e.NewValue).ToString(
+                    System.Globalization.CultureInfo.InvariantCulture
+                );
+                RunOnWindowThread(() =>
+                    SDL.SetHint(SDL.Hints.MouseRelativeSpeedScale, speed)
                 );
                 break;
+            }
 
             case WindowAttribute.TextInput:
                 // 文本输入（Windows 上是 IMM 上下文）绑定创建窗口的那条线程。

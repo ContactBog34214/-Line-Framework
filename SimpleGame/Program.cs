@@ -101,6 +101,13 @@ public static class SimpleGameMain
     /// <summary>演示 UIWindow 的垂直同步节流（<c>--vsync</c>）。</summary>
     static bool useVSync;
 
+    /// <summary>套娃演示创建的窗口与它内部的色块（供 RunNested 驱动）。</summary>
+    static UIWindow nestedWindowInfo;
+    static UIWidget nestedBlockInfo;
+
+    /// <summary>测试/录屏用：关闭相对鼠标，让系统指针位置直接等于 UI 指针（<c>--noRelativeMouse</c>）。</summary>
+    static bool noRelativeMouse;
+
 
     /// <summary>ShaderContainer 演示：顶点着色器原样透传，额外把屏幕坐标传给片元。</summary>
     private const string ShaderContainerVertexCode =
@@ -186,6 +193,7 @@ void main()
         useShaderContainer = args.Contains("--shaderContainer");
         useUIWindow = args.Contains("--uiWindow");
         useVSync = args.Contains("--vsync");
+        noRelativeMouse = args.Contains("--noRelativeMouse");
         shaderImmediate = args.Contains("--shaderImmediate");
         shaderClip = args.Contains("--shaderClip");
 
@@ -312,6 +320,31 @@ void main()
         // 顺带的好处：UIText / UIImage 里的字形纹理上传与资源句柄读取也在设备线程上，
         // 符合 SDL3「GPU 调用必须与设备同线程」的硬要求。
         gpuModule.OnGpuThread(() => BuildUI(res), "build UI");
+
+        // 套娃应用的独立生命周期：RunNested 创建子 EntryHandle，
+        // 窗口 Dispose 时取消。必须在 Entry 上下文里调用 —— 这里是外层应用
+        // 的主任务；BuildUI 跑在渲染线程上，那里没有 Current。
+        if (useUIWindow && nestedWindowInfo != null)
+        {
+            _ = nestedWindowInfo.RunNested(
+                async (handle, _) =>
+                {
+                    Entry.AddFunc(
+                        _ =>
+                        {
+                            if (nestedBlockInfo != null)
+                                nestedBlockInfo.Rotation.SetValue(
+                                    (float)sw.ElapsedSeconds * 60f % 360f
+                                );
+                        },
+                        30
+                    );
+
+                    await Task.Delay(Timeout.Infinite, handle.Token);
+                }
+            );
+            Log.Info("[SimpleGame] Nested EntryHandle started for NestedDemo.");
+        }
 
         // 焦点变化时切 vsync（延迟合并，避免 alt-tab 抖动连着重建交换链）。
         windowModule.Window.FocusGained += () => gpuModule.RequestVSync(false, 200);
@@ -749,8 +782,6 @@ void main()
         // ---- UIWindow 套娃演示 ----
         // 窗口本身只是父 UI 里的一个叶子控件；它的 Root 是独立的 UI 树，
         // 先渲染到交换链材质，再作为一张纹理合成回父级。
-        UIWindow nestedWindowInfo = null;
-
         if (useUIWindow)
         {
             var nestedWindow = new UIWindow(
@@ -790,23 +821,24 @@ void main()
                     TouchMode = TouchMode.None,
                 }
             );
-            nestedWindow.Root.AddChild(
-                new UIBox
-                {
-                    Name = "nestedBlock",
-                    color = new RgbaFloat(0.25f, 0.75f, 1f, 1f),
-                    Position = new Coord2(new Vector2(14, 60), Vector2.Zero),
-                    Size = new Coord2(new Vector2(80, 80), Vector2.Zero),
-                    TouchMode = TouchMode.None,
-                }
-            );
+            var nestedBlock = new UIBox
+            {
+                Name = "nestedBlock",
+                color = new RgbaFloat(0.25f, 0.75f, 1f, 1f),
+                Position = new Coord2(new Vector2(14, 60), Vector2.Zero),
+                Size = new Coord2(new Vector2(80, 80), Vector2.Zero),
+                Anchor = new Vector2(0.5f, 0.5f),
+                TouchMode = TouchMode.None,
+            };
+            nestedBlockInfo = nestedBlock;
+            nestedWindow.Root.AddChild(nestedBlock);
             nestedWindow.Root.AddChild(
                 new UIText(res)
                 {
                     Name = "nestedHint",
                     FontId = Fonts,
                     FontSize = 18,
-                    Text = "独立 Root\n输入/焦点下一步接入",
+                    Text = "独立 Root\n输入/焦点已接通",
                     Position = new Coord2(new Vector2(110, 64), Vector2.Zero),
                     Size = new Coord2(new Vector2(170, 70), Vector2.Zero),
                     TouchMode = TouchMode.None,
@@ -1047,7 +1079,7 @@ void main()
 
         // 相对鼠标模式：交给 InputManager 做增量累加与钳制，
         // 光标用上面那个 UIImage 自绘。
-        ui.EnableMouseRelative = true;
+        ui.EnableMouseRelative = !noRelativeMouse;
         ui.MouseSpeedScale = 1f;
 
         ui.Scale = 1f;

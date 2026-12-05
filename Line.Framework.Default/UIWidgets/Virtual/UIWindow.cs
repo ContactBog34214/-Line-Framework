@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Line.Framework.Graphics;
+using Line.Framework;
 using Line.Framework.Graphics.Virtual;
 using Line.Framework.IO;
 using Line.Framework.IO.Events;
@@ -32,9 +33,9 @@ namespace Line.Framework.Default.UIWidgets.Virtual;
 /// <see cref="IWindow"/> 访问（例如 <c>SwapchainCreateInfo.Window = uiWindow</c>）。
 /// </para>
 /// <para>
-/// <b>当前阶段</b>：交换链与合成 quad 已就位；嵌套 Root 的渲染驱动、事件转发、
-/// 焦点路由与 vsync 节流在后续步骤接入。在没有嵌套渲染器 Swap 之前，
-/// 窗口会显示为空白。
+/// <b>嵌套应用</b>：<see cref="Root"/> 由本窗口自己驱动合成与呈现，不进入父 UI 树；
+/// 输入事件由父级路由转发并按需换算坐标；<see cref="RunNested"/> 让嵌套应用
+/// 拥有独立的 <see cref="EntryHandle"/>，窗口释放时自动取消。
 /// </para>
 /// </summary>
 public sealed class UIWindow : UIWidget, IWindow, IGraphicsDevice, IHost
@@ -137,6 +138,10 @@ void main()
     private readonly Dictionary<ulong, Vector2> touchScreenPositions = [];
     private Func<IWindowEvent, Task> onEvent;
 
+    // 嵌套应用的句柄：由 RunNested 创建，窗口释放时取消。
+    private readonly object nestedHandleGate = new();
+    private EntryHandle nestedHandle;
+
     private InputManager parentInput;
     private Vector2 lastParentMouseScreen;
     private bool hasParentMouse;
@@ -226,6 +231,59 @@ void main()
     /// 渲染进交换链后缓冲，再作为一张纹理合成回父级。
     /// </summary>
     public UIContainer Root { get; }
+
+    /// <summary>
+    /// 在本窗口的生命周期内运行一个嵌套应用。
+    /// <para>
+    /// 句柄由 <see cref="Entry.Run(Func{EntryHandle, string[], Task}, string[])"/> 创建：
+    /// 在已有应用上下文里调用时是子句柄，取消它不会波及外层应用。
+    /// 窗口 <see cref="Dispose"/> 时会取消该句柄 —— 套娃应用因此可以放心
+    /// 用 <see cref="Entry.AddFunc"/> / <c>DoOnMainThread</c> 挂自己的更新循环，
+    /// 关窗即整体停止。
+    /// </para>
+    /// <para>
+    /// <b>必须在已有应用的上下文里调用</b>（<see cref="EntryHandle.Current"/> 非空），
+    /// 否则会创建新的根句柄并同步驱动主线程泵 —— 从渲染线程调用等于阻塞整条渲染线程。
+    /// 典型调用点是外层应用的 <c>Entry.Run</c> 主任务，不是 UI 构建回调。
+    /// </para>
+    /// <para>
+    /// 释放之后再调用会抛 <see cref="ObjectDisposedException"/>：句柄已经
+    /// 没有取消的归属，继续跑只会泄漏。
+    /// </para>
+    /// </summary>
+    public Task RunNested(Func<EntryHandle, string[], Task> main, string[] args = null)
+    {
+        ArgumentNullException.ThrowIfNull(main);
+
+        if (device.IsDisposed)
+            throw new ObjectDisposedException(nameof(UIWindow));
+
+        if (EntryHandle.Current == null)
+            throw new InvalidOperationException(
+                "UIWindow.RunNested must be called inside an active Entry application "
+                    + "(EntryHandle.Current is null)."
+            );
+
+        return Entry.Run(
+            async (handle, a) =>
+            {
+                lock (nestedHandleGate)
+                    nestedHandle = handle;
+
+                try
+                {
+                    await main(handle, a).ConfigureAwait(false);
+                }
+                finally
+                {
+                    lock (nestedHandleGate)
+                        if (ReferenceEquals(nestedHandle, handle))
+                            nestedHandle = null;
+                }
+            },
+            args ?? []
+        );
+    }
 
     /// <summary>
     /// 嵌套渲染的清屏色。默认透明：嵌套 Root 里的背景控件说了算，
@@ -734,8 +792,8 @@ void main()
     /// 把 <see cref="Root"/> 合成到交换链当前后缓冲，然后 <see cref="UISwapchain.Swap"/>。
     /// <para>
     /// 整个过程发生在主 UI 的合成阶段（渲染线程），提交顺序在主 pass 之前。
-    /// 发布事件会让本控件的 quad 缓存失效，于是下一帧继续驱动嵌套应用 ——
-    /// 目前是“每个父帧渲染一次”，后续接 vsync / 隐藏降频时在这里做门控即可。
+    /// 发布事件会让本控件的 quad 缓存失效，于是下一帧继续驱动嵌套应用。
+    /// 渲染频率由上面的 vsync / 隐藏 1fps 门控决定。
     /// </para>
     /// </summary>
     private void RenderNested()
@@ -1322,6 +1380,15 @@ void main()
     /// <inheritdoc/>
     public override void Dispose()
     {
+        // 先停嵌套应用：它的更新回调可能还在读 Root / 设备资源。
+        EntryHandle handle;
+        lock (nestedHandleGate)
+        {
+            handle = nestedHandle;
+            nestedHandle = null;
+        }
+        handle?.Cancel();
+
         var chain = swapchain;
         swapchain = null;
         if (chain != null)
