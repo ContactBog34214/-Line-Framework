@@ -33,6 +33,12 @@ namespace Line.Framework.Default.App.Modules.Graphics
         public override bool RequiresOwnThread => true;
 
         /// <summary>
+        /// 渲染是固定节拍的活：一旦某帧多花了时间，就把它从下一帧的等待里扣掉，
+        /// 让帧率稳定在 <see cref="AppThread.Interval"/> 对应的目标上。
+        /// </summary>
+        public override bool CompensateExtraTime => true;
+
+        /// <summary>
         /// 每轮的主体工作。由渲染模块通过 <see cref="SetTick"/> 注入。
         /// <para>
         /// 用回调而不是继承：线程不该知道「渲染什么」，

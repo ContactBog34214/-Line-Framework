@@ -1031,13 +1031,31 @@ namespace Line.Framework.Default.App
                         // 本轮的完成由那条线程自己回调 Done（见 RunWorker），
                         // 这里只更新调度用的时间戳。
                         i.DoneCounter++;
-                        i.LastDidTime = stopwatch.Elapsed;
+
+                        // 线程补偿：把最近一轮超出 Interval 的耗时从下一拍的
+                        // 到期时间里扣掉，也就是让下一次派发提前。
+                        //
+                        // 只在多线程下做：单线程是同步派发，下一拍本来就以
+                        // 「本轮结束」为起点，再提前就会把周期压短。
+                        // LastRoundExtra 已夹在 [0, Interval]，所以最长只是
+                        // 「提前一个周期」（等价于立刻再跑）。
+                        var extra =
+                            multiThread && i.CompensateExtraTime
+                                ? i.LastRoundExtra
+                                : TimeSpan.Zero;
+
+                        // 间隔可能在测量之后被改小：按当前 Interval 再夹一次。
+                        if (extra > i.Interval)
+                            extra = i.Interval;
+                        if (extra < TimeSpan.Zero)
+                            extra = TimeSpan.Zero;
+
+                        i.LastDidTime = stopwatch.Elapsed - extra;
                     }
                     else
                     {
-                        // 没跑成（线程起不来 / 上一轮还在跑）：不更新时间戳，
-                        // 下一轮会立刻再试；但要把 due 计进睡眠计算，
-                        // 否则「只有它 due」时应用循环会睡到 DefaultInterval。
+                        // 没跑成（线程起不来 / 上一轮还在跑）：不补偿 —— 这一拍
+                        // 根本没执行，没有可依据的额外耗时；下一轮会按原节拍再试。
                         i.LastDidTime = stopwatch.Elapsed;
                     }
 

@@ -346,6 +346,12 @@ namespace Line.Framework.Default.App.Modules.UI
             Name = "GameUpdate";
         }
 
+        /// <summary>
+        /// 更新线程的目标频率是刚性的：把多花的耗时从下一拍扣掉，
+        /// 长期平均周期才会回到 <see cref="AppThread.Interval"/>。
+        /// </summary>
+        public override bool CompensateExtraTime => true;
+
         protected internal override void OnStart() { }
 
         /// <summary>

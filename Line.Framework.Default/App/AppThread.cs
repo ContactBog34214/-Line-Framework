@@ -289,6 +289,40 @@ namespace Line.Framework.Default.App
         /// </summary>
         public virtual bool RequiresOwnThread => false;
 
+        /// <summary>
+        /// <b>这一拍多花的耗时，是否要在下一次调度时提前补回来</b>（仅多线程模式生效）。
+        /// <para>
+        /// 多线程模式下应用循环按 <see cref="Interval"/> 派发、<b>不等结果</b>：
+        /// 唤醒延迟、调度抖动、<c>Do</c> 本身耗时都会让实际节拍比
+        /// <see cref="Interval"/> 更长，而且这份误差会一直留在相位上。
+        /// 置 <c>true</c> 时，调度方会把最近一轮「实际周期 − Interval」的部分
+        /// 从下一拍的到期时间里扣掉（即下一次派发提前），让长期平均周期
+        /// 收敛到 <see cref="Interval"/>。
+        /// </para>
+        /// <para>
+        /// 单线程模式是同步派发，下一拍本来就是「本轮结束 + Interval」，
+        /// 不需要也无法提前，所以本属性只在多线程下生效。
+        /// </para>
+        /// <para>
+        /// 提前量最多一个 <see cref="Interval"/>（超出再多也只是「立刻再跑」），
+        /// 不会把到期时间推到过去之外更远。
+        /// </para>
+        /// </summary>
+        public abstract bool CompensateExtraTime { get; }
+
+        /// <summary>上一轮 <see cref="Do"/> 的开始时刻（Stopwatch ticks；-1 = 还没有过）。</summary>
+        private long _lastRoundStartTicks = -1;
+
+        /// <summary>最近一轮超出 <see cref="Interval"/> 的耗时（Stopwatch ticks）。</summary>
+        private long _lastRoundExtraTicks;
+
+        /// <summary>
+        /// 最近一轮超出 <see cref="Interval"/> 的耗时（非负，且不超过 <see cref="Interval"/>）。
+        /// 供 <see cref="Application.OnProcess"/> 在 <see cref="CompensateExtraTime"/> 为真时补偿。
+        /// </summary>
+        internal TimeSpan LastRoundExtra =>
+            TimeSpan.FromTicks(Volatile.Read(ref _lastRoundExtraTicks));
+
         /// <summary>本轮是否正在跑（防止同一线程叠两轮）。</summary>
         private int roundInFlight;
 
@@ -533,6 +567,21 @@ namespace Line.Framework.Default.App
                         continue;
 
                     tokenSource.TryReset();
+
+                    // 记录真实节拍：本次 Do 开始到上一轮 Do 开始（含等待与唤醒延迟）。
+                    // 与 Interval 的差就是这一拍「多花的耗时」，供调度方补偿。
+                    var roundStart = clock.Elapsed;
+                    if (_lastRoundStartTicks >= 0)
+                    {
+                        var period = TimeSpan.FromTicks(roundStart.Ticks - _lastRoundStartTicks);
+                        var extra = period - Interval;
+                        if (extra < TimeSpan.Zero)
+                            extra = TimeSpan.Zero;
+                        if (extra > Interval)
+                            extra = Interval;
+                        Volatile.Write(ref _lastRoundExtraTicks, extra.Ticks);
+                    }
+                    _lastRoundStartTicks = roundStart.Ticks;
 
                     bool exit = false;
                     try

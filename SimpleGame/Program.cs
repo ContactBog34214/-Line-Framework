@@ -47,6 +47,9 @@ public static class SimpleGameMain
     /// </summary>
     private sealed class SleepThread : AppThread
     {
+        /// <summary>示例线程，不追节拍。</summary>
+        public override bool CompensateExtraTime => false;
+
         protected override Task Do(CancellationToken token)
         {
             Thread.Sleep(16);
@@ -241,7 +244,7 @@ public static class SimpleGameMain
     static void BuildUI(Line.Framework.Resource.ResourceManager res)
     {
         var root = ui.Root;
-        ui.Root.Scale = 1f;
+        ui.Root.Scale = 1.5f;
 
         // ---- 背景 ----
         var background = new UIBox
@@ -403,7 +406,10 @@ public static class SimpleGameMain
         {
             Name = "renderChart",
             Num = 100,
-            BufferSize = 65536 * 16L,
+            // 只显示最近 100 根柱，缓冲留 4096 已足够（960fps 下约 4 秒余量）。
+            // 原来给到 1M：LongArray 一页 1M 个 double，单张图就要占 8MB，
+            // 而图表根本看不到那么久的历史。
+            BufferSize = 4096,
             MarkFontId = mono,
             MarkPrefix = d => $"{d}ms",
             Multiple = 5,
@@ -418,7 +424,7 @@ public static class SimpleGameMain
         {
             Name = "updateChart",
             Num = 100,
-            BufferSize = 65536 * 16L,
+            BufferSize = 4096,
             MarkFontId = mono,
             MarkPrefix = d => $"{d}ms",
             Multiple = 5,
@@ -438,6 +444,13 @@ public static class SimpleGameMain
         //
         // 刻意让 updateChart 挂更新线程、renderChart 挂渲染线程：
         // 两条曲线各自反映一条时间线的健康度，混在一起就看不出是谁在拖。
+        //
+        // 但 updateChart 不再「每 tick 喂一个样本」：更新线程可能跑到 1kHz，
+        // 而图表一帧只重建一次 —— 逐 tick 入缓冲会让绝大多数样本永远上不了屏，
+        // 还把缓冲区撑得很大。这里按渲染帧取样，取「上一帧到这一帧之间的最大
+        // 单拍耗时」：既保留尖峰，又让每根柱恰好对应一帧。
+        long lastSampledFrame = -1;
+        double sampledPeriodMax = 0;
         var updateThread = new GameUpdateThread(
             period =>
             {
@@ -482,8 +495,20 @@ public static class SimpleGameMain
                         perfText.Text = text;
                 }
 
-                // 曲线要的是逐拍样本，这个仍然每个 tick 都喂。
-                updateChart.Update(period);
+                // 一帧一个样本：渲染帧号变了才把上一帧期间的最大单拍耗时推入。
+                long sampledFrame = Interlocked.Read(ref renderFrames);
+                if (sampledFrame != lastSampledFrame)
+                {
+                    // 第一次只记录基准，避免推入一个无意义的 0。
+                    if (lastSampledFrame >= 0)
+                        updateChart.Update(sampledPeriodMax);
+                    lastSampledFrame = sampledFrame;
+                    sampledPeriodMax = period;
+                }
+                else if (period > sampledPeriodMax)
+                {
+                    sampledPeriodMax = period;
+                }
             },
             UpdatePerSecond
         )
@@ -588,10 +613,63 @@ public static class SimpleGameMain
             }
         }
 
+        // ---- 滚轮缩放：输入线程只累计，改 Scale 必须在渲染线程（UI 树归渲染线程） ----
+        const float MinScale = 0.05f;
+        const float ZoomStep = 1.1f;
+        object zoomLock = new();
+        float pendingZoom = 0f;
+        bool zoomReset = false;
+
+        ui.Input.MouseWheel += mouse =>
+        {
+            float delta = mouse.WheelDelta.Y;
+            if (delta == 0f)
+                return;
+
+            lock (zoomLock)
+                pendingZoom += delta;
+        };
+
+        ui.Input.KeyDown += keyCode =>
+        {
+            if (keyCode != KeyCode.S)
+                return;
+
+            lock (zoomLock)
+            {
+                pendingZoom = 0f;
+                zoomReset = true;
+            }
+        };
+
         // ---- 每帧（渲染线程）：消费触摸变更 + 光标跟随 + 旋转 ----
         ui.OnRender += _ =>
         {
             ApplyTouches();
+
+            // ---- 滚轮缩放 ----
+            float zoom;
+            bool reset;
+            lock (zoomLock)
+            {
+                zoom = pendingZoom;
+                pendingZoom = 0f;
+                reset = zoomReset;
+                zoomReset = false;
+            }
+
+            if (reset)
+            {
+                root.Scale.SetValue(1f);
+            }
+            else if (zoom != 0f && root.GetWidgetAt(ui.Input.Mouse.Position) == null)
+            {
+                // 命中 null = 指针落在背景/装饰层上（背景、图表、文字都是
+                // TouchMode.None，不参与命中）；落在输入框等可交互控件上时不缩放。
+                // 指数步进：一格滚轮 ×1.1，触控板的细碎增量也能平滑生效。
+                float next = root.Scale.Value * MathF.Pow(ZoomStep, zoom);
+                root.Scale.SetValue(MathF.Max(next, MinScale));
+            }
 
             if (cursor.Visible.Value != ui.EnableMouseRelative)
                 cursor.Visible = ui.EnableMouseRelative;

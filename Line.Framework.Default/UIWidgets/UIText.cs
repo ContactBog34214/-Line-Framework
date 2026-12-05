@@ -84,11 +84,21 @@ public sealed class UIText : UIWidget
     private void NotifyDisplaySizeChanged() => InvalidateContent();
 
     /// <summary>
-    /// 显示 / 构建的比例。<c>1</c> 表示两者一致。
+    /// 按缩放请求的字形栅格尺寸上限（像素，默认 256）。
     /// <para>
-    /// 布局与度量都在「构建空间」里算（用 <see cref="FontSize"/>），
-    /// 最后写顶点时统一乘这个比例。所以改它<b>不会重新光栅化字形</b>，
-    /// 也不会新建纹理缓存 —— 只是顶点坐标与尺寸等比放大缩小。
+    /// 超过本上限后不再按更大的尺寸光栅化，只由 <see cref="DisplayScale"/> 放大顶点。
+    /// 这样连续缩放（滚轮 / 动画）到很大倍数时不会每一步都同步重建巨幅字形纹理
+    /// —— 代价是极大缩放时文字会被拉伸得偏软。
+    /// </para>
+    /// </summary>
+    public static float MaxRasterFontSize { get; set; } = 256f;
+
+    /// <summary>
+    /// 显示 / 构建的比例。<c>1</c> 表示两者一致；只有栅格字号撞到
+    /// <see cref="MaxRasterFontSize"/> 上限时才会大于 1。
+    /// <para>
+    /// 布局与度量都在「构建空间」里算，最后写顶点时统一乘这个比例 ——
+    /// 所以它<b>不会重新光栅化字形</b>，也不会新建纹理缓存。
     /// </para>
     /// </summary>
     private float DisplayScale
@@ -96,29 +106,30 @@ public sealed class UIText : UIWidget
         get
         {
             var display = _displaySize?.Value;
-            if (display is not { } d || d <= 0f)
-                return 1f;
+            float baseSize = display is { } d && d > 0f ? d : _fontSize.Value;
 
-            // 显示字号同样跟着容器缩放走：DisplaySize × RenderScale。
-            // 与构建字号用同一个倍数，所以“显示 / 构建”的比例保持不变 ——
-            // 缩放时不会出现“字变大了但粗细/间距比例变了”。
-            float scaledDisplay = d * MathF.Max(RenderScale, 0.01f);
-            return scaledDisplay / BuildFontSize;
+            // 显示字号同样跟着容器缩放走：字号 × RenderScale。
+            return baseSize * MathF.Max(RenderScale, 0.01f) / BuildFontSize;
         }
     }
 
     /// <summary>
     /// 构建字号：字形光栅化与排版的基准。
     /// <para>
-    /// 等于 <see cref="FontSize"/> × <see cref="UIWidget.RenderScale"/>：
-    /// 父容器把 Scale 放大到 2 倍时，这里也跟着翻倍 —— 于是字是按新尺寸
-    /// <b>重新光栅化</b>的，放大后依然清晰，而不是把旧纹理拉糊。
+    /// 等于 <see cref="FontSize"/> × <see cref="UIWidget.RenderScale"/>，
+    /// 但夹到 <see cref="MaxRasterFontSize"/> 以内。未撞上限时与缩放严格一致，
+    /// 文字尺寸不会因为上限逻辑产生偏差；撞上限后才由 <see cref="DisplayScale"/>
+    /// 把顶点继续放大到请求的字号。
     /// </para>
     /// <para>
     /// <b>不要用它算“画出来多大”</b> —— 那要再乘 <see cref="DisplayScale"/>。
     /// </para>
     /// </summary>
-    private float BuildFontSize => MathF.Max(_fontSize.Value, 1f) * MathF.Max(RenderScale, 0.01f);
+    private float BuildFontSize =>
+        MathF.Min(
+            MathF.Max(_fontSize.Value, 1f) * MathF.Max(RenderScale, 0.01f),
+            MathF.Max(MaxRasterFontSize, 1f)
+        );
 
     /// <inheritdoc/>
     public override bool CanScale => true;
@@ -578,10 +589,16 @@ public sealed class UIText : UIWidget
     /// 那会引出“谁的顶点在前”这种只有绘制顺序才能回答的问题。
     /// </para>
     /// </summary>
-    public void EmitInto(IVertexWriter writer, Vector2 size, Vector2 offset)
+    /// <returns>
+    /// 本次是否“完整”：字体/字形还没就绪时返回 <c>false</c>。
+    /// 借用方（例如 <see cref="PerformanceChart"/>）读不到本控件的
+    /// <c>ContentIncomplete</c>，必须靠这个返回值把自己也标成不完整，
+    /// 否则一次“字体没加载”的空构建会被永久缓存。
+    /// </returns>
+    public bool EmitInto(IVertexWriter writer, Vector2 size, Vector2 offset)
     {
         if (_fontId.Count == 0)
-            return;
+            return true;
 
         var first = FirstLoadedFont();
         if (first == null)
@@ -597,7 +614,7 @@ public sealed class UIText : UIWidget
                     foldKey: "UIText.NoFont"
                 );
             }
-            return;
+            return false;
         }
 
         _reportedNoFont = false;
@@ -733,11 +750,12 @@ public sealed class UIText : UIWidget
                     foldKey: "UIText.NoGlyph"
                 );
             }
+
+            return false;
         }
-        else
-        {
-            _reportedNoGlyph = false;
-        }
+
+        _reportedNoGlyph = false;
+        return true;
     }
 
     /// <summary>按对齐方式设定一行的起始 X（<paramref name="size"/> 与结果是构建空间）。</summary>

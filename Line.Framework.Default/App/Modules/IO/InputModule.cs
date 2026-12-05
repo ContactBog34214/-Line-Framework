@@ -225,6 +225,12 @@ namespace Line.Framework.Default.App.Modules.IO
         /// </summary>
         public override bool RequiresAppThread => !CanUseOwnThread;
 
+        /// <summary>
+        /// 事件泵是尽力而为的轮询：积压时一口气泵完即可，不适合为了追回相位
+        /// 把两次泵压在一起（那只会让一次积压滚成连续满负荷）。
+        /// </summary>
+        public override bool CompensateExtraTime => false;
+
         public InputEventThread(InputModule module)
         {
             this.module = module ?? throw new ArgumentNullException(nameof(module));
