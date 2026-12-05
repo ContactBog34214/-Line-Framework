@@ -1,12 +1,52 @@
 <?xml version="1.0" encoding="utf-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" xmlns:bx="https://boxy-svg.com">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" xmlns:bx="https://boxy-svg.com">
   <defs>
+    <linearGradient id="gradient-2" bx:pinned="true">
+      <title>Main</title>
+      <stop offset="0" style="stop-color: rgba(240, 242, 255, 0.984);"/>
+      <stop offset="0.5" style="stop-color: rgba(220, 215, 255, 0.9);"/>
+      <stop offset="1" style="stop-color: rgba(235, 211, 255, 0.96);"/>
+    </linearGradient>
+    <linearGradient id="gradient-0">
+      <stop offset="0" style="stop-color: rgb(240, 242, 255);"/>
+      <stop offset="0.5" style="stop-color: rgb(220, 215, 255);"/>
+      <stop offset="1" style="stop-color: rgb(235, 211, 255);"/>
+    </linearGradient>
+    <linearGradient id="gradient-2-0" href="#gradient-2" gradientUnits="userSpaceOnUse" x1="256" y1="127.5" x2="256" y2="402.5" gradientTransform="matrix(1, 0, 0, 1, -26.323586, -82.929642)"/>
+    <linearGradient id="gradient-0-0" href="#gradient-0" gradientUnits="userSpaceOnUse" x1="256" y1="112" x2="256" y2="418.042"/>
+    <linearGradient id="gradient-2-1" href="#gradient-2" gradientUnits="userSpaceOnUse" x1="256" y1="127.5" x2="256" y2="402.5" gradientTransform="matrix(1, 0, 0, 1, -138.667809, -14.271332)"/>
+    <linearGradient id="gradient-2-3" href="#gradient-2" gradientUnits="userSpaceOnUse" x1="256" y1="127.5" x2="256" y2="402.5" gradientTransform="matrix(1, 0, 0, 1, -268.685242, -7.246822)"/>
+    <linearGradient id="gradient-1" bx:pinned="true">
+      <stop offset="0" style="stop-color: rgba(140, 140, 255, 0.482);"/>
+      <stop offset="0.478" style="stop-color: rgba(207, 132, 255, 0.475);"/>
+      <stop offset="1" style="stop-color: rgba(253, 169, 248, 0.635);"/>
+    </linearGradient>
+    <linearGradient id="gradient-1-0" href="#gradient-1" gradientUnits="userSpaceOnUse" x1="259.751" y1="256.067" x2="259.751" y2="278.327" gradientTransform="matrix(1, 0, 0, 1, -0.008518, 0.143836)"/>
+    <linearGradient id="gradient-1-1" href="#gradient-1" gradientUnits="userSpaceOnUse" x1="259.751" y1="256.067" x2="259.751" y2="278.327" gradientTransform="matrix(1, 0, 0, -1, -7.487823, 534.536518)"/>
+    <linearGradient id="gradient-1-2" href="#gradient-1" gradientUnits="userSpaceOnUse" x1="259.751" y1="256.067" x2="259.751" y2="278.327" gradientTransform="matrix(1, 0, 0, 1, -7.465333, -4.459485)"/>
+    <linearGradient id="gradient-1-3" href="#gradient-1" gradientUnits="userSpaceOnUse" x1="259.751" y1="256.067" x2="259.751" y2="278.327" gradientTransform="matrix(1, 0, 0, -1, -0.037371, 529.93354)"/>
+    <linearGradient id="gradient-0-1" href="#gradient-0" gradientUnits="userSpaceOnUse" x1="256.002" y1="264.993" x2="256.002" y2="273.852"/>
     <bx:export>
-      <bx:file format="png"/>
+      <bx:file format="png" width="1024" height="1024"/>
     </bx:export>
+    <linearGradient id="gradient-3" bx:pinned="true">
+      <stop offset="0" style="stop-color: rgb(6, 0, 89);"/>
+      <stop offset="0.337" style="stop-color: rgb(53, 0, 126);"/>
+      <stop offset="0.619" style="stop-color: rgb(63, 0, 140);"/>
+      <stop offset="1" style="stop-color: rgb(65, 0, 118);"/>
+    </linearGradient>
+    <linearGradient id="gradient-3-0" href="#gradient-3" gradientUnits="userSpaceOnUse" x1="256" y1="0" x2="256" y2="512"/>
+    <linearGradient id="gradient-3-1" href="#gradient-3" gradientUnits="userSpaceOnUse" x1="102.259" y1="77.43" x2="102.259" y2="209.14" gradientTransform="matrix(3.400001, 0, 0, 3.887324, -91.681046, -300.995544)"/>
   </defs>
-  <ellipse style="fill: rgb(45, 44, 83); fill-rule: nonzero; paint-order: fill; stroke: rgb(94, 105, 136); stroke-dasharray: 165; stroke-dashoffset: -85px; stroke-linecap: round; stroke-linejoin: round; stroke-opacity: 0.95; stroke-width: 50px;" cx="250" cy="250" rx="210" ry="210"/>
-  <ellipse style="fill-rule: nonzero; paint-order: fill; stroke-dashoffset: -85px; stroke-linecap: round; stroke-linejoin: round; stroke-width: 15px; stroke: rgb(33, 34, 79); fill: rgb(49, 47, 99);" cx="250" cy="250" rx="175" ry="175"/>
-  <text style="fill: rgb(45, 52, 85); font-family: &quot;SN Pro&quot;; font-size: 175.4px; font-weight: 500; text-anchor: middle; white-space: pre;" x="241.285" y="265.961">F</text>
-  <text style="fill: rgb(189, 194, 239); font-family: &quot;SN Pro&quot;; font-size: 207.2px; font-weight: 700; letter-spacing: 5px; stroke: rgb(138, 193, 255); stroke-dasharray: 15px, 7px; stroke-linecap: round; stroke-linejoin: round; stroke-opacity: 0.3; stroke-width: 5px; text-anchor: middle; white-space: pre; transform-origin: 27.558px -45.516px;" x="277.901" y="274.09">L</text>
+  <ellipse style="fill: url(&quot;#gradient-3-0&quot;); visibility: hidden;" cx="256" cy="256" rx="256" ry="256" id="Background"/>
+  <rect style="fill: url(&quot;#gradient-3-1&quot;);" x="0" y="0" width="512" height="512" rx="240" ry="240"/>
+  <line style="fill: none; stroke: url(&quot;#gradient-2-0&quot;); stroke-linecap: round; stroke-linejoin: round; stroke-width: 15;" x1="256" y1="127" x2="256" y2="405"/>
+  <path d="M 249.6 113.937 Q 256 110.063 262.4 113.937 L 377.6 183.668 Q 384 187.542 384 195.29 L 384 334.752 Q 384 342.5 377.6 346.374 L 262.4 416.105 Q 256 419.979 249.6 416.105 L 134.4 346.374 Q 128 342.5 128 334.752 L 128 195.29 Q 128 187.542 134.4 183.668 Z" style="fill: none; stroke-width: 30px; stroke-linecap: round; stroke-linejoin: bevel; stroke: url(&quot;#gradient-0-0&quot;);" id="MAIN" bx:shape="n-gon 256 265.021 147.802 154.958 6 0.05 1@4f0511eb"/>
+  <line style="fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 15; stroke: url(&quot;#gradient-2-1&quot;);" x1="143" y1="196" x2="369" y2="334"/>
+  <line style="fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 15; stroke: url(&quot;#gradient-2-3&quot;);" x1="143" y1="334" x2="369" y2="196"/>
+  <polygon style="stroke-width: 1; fill: url(&quot;#gradient-1-2&quot;); transform-origin: 252.285px 262.738px;" points="248.548 251.608 256.023 256.242 255.968 273.868 248.57 269.265" transform="matrix(-1, 0, 0, -1, -0.000007, -0.000013)"/>
+  <polygon style="stroke-width: 1; fill: url(&quot;#gradient-1-3&quot;); transform-origin: 259.713px 262.737px;" points="255.976 273.867 263.451 269.233 263.396 251.607 255.998 256.21"/>
+  <polygon style="fill: url(&quot;#gradient-1-0&quot;);" points="256.004 256.211 263.479 260.845 263.424 278.471 256.026 273.868"/>
+  <polygon style="fill: url(&quot;#gradient-1-1&quot;); stroke-width: 1; transform-box: fill-box; transform-origin: 50% 50%;" points="248.525 278.469 256 273.835 255.945 256.209 248.547 260.812" transform="matrix(-1, 0, 0, -1, 0, 0.000032)"/>
+  <polygon style="fill: url(&quot;#gradient-0-1&quot;);" points="255.998 273.852 263.451 269.23 256.015 264.993 248.553 269.214"/>
 </svg>

@@ -192,7 +192,26 @@ namespace Line.Framework.Default.App.Modules.UI
             //
             // 坐标直接用屏幕值：容器的 Rect 已经把缩放折进去（ResetRect），
             // 命中测试吃的是屏幕坐标。
-            Input.CursorDown += cursor => RequestFocus(cursor.Position);
+            //
+            // <b>在抬起时判定，而不是按下时</b>：拖动（例如滚动文本视图）
+            // 不应该顺手抢走焦点。只有“按下到抬起位移很小”的点击才转移焦点，
+            // 判定用的坐标取按下点，避免抬起时已经滑出目标控件。
+            Input.CursorDown += cursor =>
+            {
+                pointerDown = true;
+                pointerDownPosition = cursor.Position;
+            };
+
+            Input.CursorUp += cursor =>
+            {
+                if (!pointerDown)
+                    return;
+
+                pointerDown = false;
+
+                if (Vector2.Distance(cursor.Position, pointerDownPosition) <= FocusClickSlop)
+                    RequestFocus(pointerDownPosition);
+            };
 
             Log.Debug($"[UIModule] ready: scale={scale}, uiSize={RootSize.X}x{RootSize.Y}");
         }
@@ -212,6 +231,16 @@ namespace Line.Framework.Default.App.Modules.UI
                 return s > 0f && !float.IsNaN(s) ? s : 1f;
             }
         }
+
+        /// <summary>
+        /// 点击判定阈值（UI 空间像素）：按下到抬起的直线距离不超过它才算点击。
+        /// 与 <c>UIInput.ClickSlop</c> 取同一个量级，避免“控件认为拖动了、
+        /// 焦点系统却认为是点击”的分裂判定。
+        /// </summary>
+        private const float FocusClickSlop = 6f;
+
+        private bool pointerDown;
+        private Vector2 pointerDownPosition;
 
         // ---- 焦点请求：事件线程写入，渲染线程消费 ----
         // 用「序号 + 拆分坐标」而不是直接共享一个 Vector2：

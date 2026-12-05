@@ -1,4 +1,5 @@
 using System.Numerics;
+using Line.Framework.Default.Types;
 using Line.Framework.IO;
 using Line.Framework.Resource;
 using Line.Framework.Types;
@@ -23,6 +24,12 @@ namespace Line.Framework.Default.UIWidgets;
 /// <b>代价</b>：几何状态从一份变成了多份槽位。所以三者统一由
 /// <see cref="OnComposing"/> 从同一组（<see cref="_caretIndex"/> / <see cref="_anchor"/> /
 /// <see cref="Offset"/>）推导，不允许各自为政。
+/// </para>
+/// <para>
+/// <b>手势</b>：按下到抬起位移小于 <see cref="ClickSlop"/> 视为点击
+/// （聚焦 + 落光标）；未聚焦时的拖动平移视图，松开后按速度做惯性减速；
+/// 已聚焦时鼠标拖动直接拖选，触摸则要长按 <see cref="LongPressMilliseconds"/>
+/// 后才进入拖选，否则同样拖动视图。
 /// </para>
 /// </summary>
 public class UIInput : UIContainer
@@ -215,11 +222,28 @@ public class UIInput : UIContainer
     /// <summary>禁用时不响应输入。</summary>
     public bool Enabled { get; set; } = true;
 
-    /// <summary>滚动偏移。</summary>
-    public Vector2 Offset { get; set; }
+    // 横向 / 纵向滚动各自带惯性；读取时按真实经过时间推进。
+    private readonly InertialValue _offsetX = new() { Friction = 6.0 };
+    private readonly InertialValue _offsetY = new() { Friction = 6.0 };
 
-    /// <summary>滚轮滚动速率。</summary>
-    public float ScrollRate { get; set; } = 15f;
+    /// <summary>
+    /// 滚动偏移。读取时惯性会先推进到当前时刻。
+    /// <para>赋值会立即落到目标位置并停止该方向的惯性（用于 <c>ScrollToCaret</c> 等）。</para>
+    /// </summary>
+    public Vector2 Offset
+    {
+        get => new((float)_offsetX.Value, (float)_offsetY.Value);
+        set
+        {
+            _offsetX.Velocity = 0.0;
+            _offsetY.Velocity = 0.0;
+            _offsetX.Value = value.X;
+            _offsetY.Value = value.Y;
+        }
+    }
+
+    /// <summary>滚轮滚动速率（一格滚轮对应的总位移，像素）。</summary>
+    public float ScrollRate { get; set; } = 40f;
 
     /// <summary>是否允许滚轮滚动。</summary>
     public bool CanScrollByCursor { get; set; } = true;
@@ -247,7 +271,22 @@ public class UIInput : UIContainer
     /// 这个位移量按实际字形度量算，不是拍脑袋的 padding。
     /// </para>
     /// </summary>
-    private Vector2 TextOrigin => new(-Offset.X, _textShiftY - Offset.Y);
+    private Vector2 TextOrigin
+    {
+        get
+        {
+            var offset = Offset;
+
+            // 亚像素滚动会让字形每帧落在不同的子像素位置，纹理被反复重采样，
+            // 密集笔画（例如“第”）会表现为抖动 / 闪烁。
+            // 把文本原点的显示空间坐标吸到整像素：行内相对位置不变，
+            // 所以不会出现逐字跳动，只是整层以 1px 步进移动。
+            return new Vector2(
+                MathF.Round(-offset.X),
+                MathF.Round(_textShiftY - offset.Y)
+            );
+        }
+    }
 
     /// <summary>
     /// 把首行字形顶端推到 <c>y = 0</c> 所需的竖直位移（通常为 0 或小正数）。
@@ -379,12 +418,12 @@ public class UIInput : UIContainer
         float maxX = MathF.Max(0f, content.X - viewSize.X + CaretDisplayWidth);
         float maxY = MathF.Max(0f, content.Y - viewSize.Y);
 
-        var clamped = new Vector2(Math.Clamp(Offset.X, 0f, maxX), Math.Clamp(Offset.Y, 0f, maxY));
-
-        // 只在真的变化时写：Offset 的 setter 会一路传到 UIText.Offset，
-        // 那里会让内容缓存失效。
-        if (clamped != Offset)
-            Offset = clamped;
+        // 把范围交给惯性值本身：越界会被夹住，朝外的速度清零，
+        // 反向惯性不受影响（不会因为撞到一边把整段滑动都停掉）。
+        _offsetX.MinValue = 0;
+        _offsetY.MinValue = 0;
+        _offsetX.MaxValue = maxX;
+        _offsetY.MaxValue = maxY;
     }
 
     /// <summary>内容是否还有可滚动的空间（供上层做滚动条 / 阴影提示）。</summary>
@@ -422,6 +461,8 @@ public class UIInput : UIContainer
 
         FocusedInput = null;
         _pressing = false;
+        _dragMode = DragMode.None;
+        StopInertia();
         Invalidate();
     }
 
@@ -431,6 +472,62 @@ public class UIInput : UIContainer
 
     private InputManager _root;
     private bool _pressing;
+
+    /// <summary>当前手势的意图。</summary>
+    private enum DragMode
+    {
+        /// <summary>没有按下。</summary>
+        None,
+
+        /// <summary>已按下，但还不足以判定点击 / 拖动 / 长按拖选。</summary>
+        Pending,
+
+        /// <summary>拖动视图（滚动内容）。</summary>
+        Pan,
+
+        /// <summary>拖动选区。</summary>
+        Select,
+    }
+
+    /// <summary>按下到抬起的总位移小于此值（UI 像素）视为点击。</summary>
+    public float ClickSlop { get; set; } = 6f;
+
+    /// <summary>触摸长按多久后拖动进入拖选（毫秒）。</summary>
+    public double LongPressMilliseconds { get; set; } = 450;
+
+    /// <summary>长按判定允许的最大位移（UI 像素），超过则改为拖动视图。</summary>
+    public float LongPressSlop { get; set; } = 10f;
+
+    /// <summary>惯性滚动的速度衰减系数（每秒的指数衰减率，越大停得越快）。</summary>
+    public float PanFriction
+    {
+        get => (float)_offsetX.Friction;
+        set
+        {
+            _offsetX.Friction = value;
+            _offsetY.Friction = value;
+        }
+    }
+
+    private DragMode _dragMode;
+    private Vector2 _downScreen;
+    private Vector2 _lastDragPoint;
+    private long _downTimestamp;
+    private long _lastMoveTimestamp;
+    private float _gestureMove;
+    private bool _gestureWasFocused;
+    private bool _gestureIsTouch;
+
+    /// <summary>本次手势是否还有机会升级为触摸长按拖选（移动过大即取消）。</summary>
+    private bool _longPressPossible;
+
+    /// <summary>拖动过程中的实时速度估计，松手时交给 <see cref="InertialValue"/>。</summary>
+    private Vector2 _panVelocity;
+
+    private static long NowTicks => System.Diagnostics.Stopwatch.GetTimestamp();
+
+    private static float ElapsedMs(long since) =>
+        (NowTicks - since) * 1000f / System.Diagnostics.Stopwatch.Frequency;
 
     /// <inheritdoc/>
     protected override void OnInputRootChanged(InputManager root)
@@ -494,23 +591,58 @@ public class UIInput : UIContainer
         if (!Enabled || !HitScreen(point))
             return;
 
+        StopInertia();
+
         _pressing = true;
-        _dragging = true;
+        _dragMode = DragMode.Pending;
         _desiredColumnX = -1f;
 
-        // 点击：锚点与活动端重合，清空选区并把光标放到落点。
-        SetCaret(GetIndexOnCur(ToLocal(point)), extend: false);
+        _downScreen = point;
+        _lastDragPoint = point;
+        _gestureMove = 0f;
+        _gestureWasFocused = Focused;
+        _gestureIsTouch = cursor is not IMouse;
+        _longPressPossible = _gestureWasFocused && _gestureIsTouch;
+
+        _downTimestamp = NowTicks;
+        _lastMoveTimestamp = _downTimestamp;
+        _panVelocity = Vector2.Zero;
+
+        // 鼠标在已聚焦状态下的按下就是选区起点，拖动直接扩选；
+        // 触摸要先长按，未聚焦时任何拖动都先当视图拖动。
+        if (_gestureWasFocused && !_gestureIsTouch)
+        {
+            _dragMode = DragMode.Select;
+            SetCaret(GetIndexOnCur(ToLocal(point)), extend: false);
+        }
     }
 
     private void OnCursorUp(ICursor cursor)
     {
+        if (!_pressing)
+            return;
+
         _pressing = false;
-        _dragging = false;
+        var mode = _dragMode;
+        _dragMode = DragMode.None;
+
+        Vector2 point = cursor?.Position ?? _downScreen;
+
+        // 点击 = 按下到抬起的位移在阈值内。聚焦请求由父级在按下时发出，
+        // 这里只负责把光标落到点击位置（清掉可能存在的选区）。
+        if (mode == DragMode.Pending || (mode == DragMode.Pan && _gestureMove <= ClickSlop))
+        {
+            SetCaret(GetIndexOnCur(ToLocal(point)), extend: false);
+            return;
+        }
+
+        if (mode == DragMode.Pan)
+            StartInertia();
     }
 
     private void OnCursorMove(ICursor cursor)
     {
-        if (!_dragging)
+        if (!_pressing || _dragMode == DragMode.None)
             return;
 
         // 松开事件可能丢（窗口外松开、设备切换…），所以额外校对一次真实按键状态。
@@ -524,15 +656,112 @@ public class UIInput : UIContainer
         )
         {
             _pressing = false;
-            _dragging = false;
+            _dragMode = DragMode.None;
+            StopInertia();
             return;
         }
 
-        SetCaret(GetIndexOnCur(ToLocal(cursor?.Position ?? CursorPoint ?? default)), extend: true);
+        Vector2 point = cursor?.Position ?? CursorPoint ?? default;
+        Vector2 delta = point - _lastDragPoint;
+        _lastDragPoint = point;
+        _gestureMove = MathF.Max(_gestureMove, Vector2.Distance(point, _downScreen));
+
+        // ---- 手势意图判定 ----
+        if (_dragMode == DragMode.Pending)
+        {
+            // 长按是否成立只看“按下后是否坚持了足够久”：
+            // 移动要在达到时长之前就超过容差，才算放弃长按。
+            // 先移动后到时长时，第一次移动的步长可能很大（采样间隔），
+            // 不能再拿它来否决已经完成的长按。
+            bool longPressed =
+                _longPressPossible && ElapsedMs(_downTimestamp) >= LongPressMilliseconds;
+
+            if (!longPressed && _gestureMove > LongPressSlop)
+                _longPressPossible = false;
+
+            if (longPressed)
+            {
+                // 触摸长按成功：从长按点开始拖选，本次移动直接扩选。
+                _dragMode = DragMode.Select;
+                SetCaret(GetIndexOnCur(ToLocal(_downScreen)), extend: false);
+            }
+            else if (_gestureMove > ClickSlop)
+            {
+                // 位移超过点击阈值：这是拖动。
+                // 已聚焦的鼠标不会走到这里（按下即进入 Select）；
+                // 其余情况（未聚焦的任何指针、已聚焦但未长按的触摸）都拖动视图。
+                _dragMode = DragMode.Pan;
+            }
+            else
+            {
+                return;
+            }
+        }
+
+        if (_dragMode == DragMode.Select)
+        {
+            SetCaret(GetIndexOnCur(ToLocal(point)), extend: true);
+            return;
+        }
+
+        // ---- 拖动视图 ----
+        if (delta == Vector2.Zero)
+            return;
+
+        // 拖动期间直接改值（速度由手势自己估计，松手才交给惯性）。
+        _offsetX.Value -= delta.X;
+        _offsetY.Value -= delta.Y;
+        ClampOffset();
+
+        long now = NowTicks;
+        float seconds = MathF.Max(
+            (now - _lastMoveTimestamp) * 1f / System.Diagnostics.Stopwatch.Frequency,
+            1e-3f
+        );
+        _lastMoveTimestamp = now;
+
+        // 速度做指数滑动平均：最后一帧的抖动不应主导整段惯性。
+        Vector2 instant = delta / seconds;
+        float blend = 1f - MathF.Exp(-18f * seconds);
+        _panVelocity = Vector2.Lerp(_panVelocity, instant, Math.Clamp(blend, 0f, 1f));
     }
 
-    /// <summary>当前是否处于「本控件发起的拖选」。</summary>
-    private bool _dragging;
+    /// <summary>松开时若还有速度，把估计速度交给惯性值。</summary>
+    private void StartInertia()
+    {
+        if (!IsFinite(_panVelocity) || _panVelocity.LengthSquared() < 60f * 60f)
+        {
+            _panVelocity = Vector2.Zero;
+            return;
+        }
+
+        _offsetX.Velocity = _panVelocity.X;
+        _offsetY.Velocity = _panVelocity.Y;
+    }
+
+    private void StopInertia()
+    {
+        _panVelocity = Vector2.Zero;
+        _offsetX.Stop();
+        _offsetY.Stop();
+    }
+
+    /// <summary>
+    /// 每帧推进惯性（在渲染线程的 OnComposing 里调用）。
+    /// <para>
+    /// 实际积分发生在 <see cref="InertialValue.Value"/> 的 getter 里，
+    /// 时间基准是 Stopwatch，与帧率无关；这里读一次只是为了在当前帧
+    /// 就让它推进，后面的 TextOrigin / ClampOffset 拿到的是最新值。
+    /// </para>
+    /// </summary>
+    private void UpdateInertia()
+    {
+        _ = _offsetX.Value;
+        _ = _offsetY.Value;
+    }
+
+    private static bool IsFinite(Vector2 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y);
 
     private void OnWheel(IMouse mouse)
     {
@@ -549,9 +778,15 @@ public class UIInput : UIContainer
         if (swapAxis)
             delta = new Vector2(delta.Y, delta.X);
 
-        Offset = new Vector2(Offset.X + delta.X * ScrollRate, Offset.Y - delta.Y * ScrollRate);
+        // 滚轮也是惯性驱动：一格滚轮对应的“总位移”是 delta×ScrollRate，
+        // 在指数减速下总位移 = v/k，因此冲量取位移 × 摩擦系数。
+        // 连续滚轮会在这个速度上继续叠加，形成加速的滑行感。
+        double impulse = Math.Max(0.0, PanFriction) * Math.Max(ScrollRate, 0f);
+        _offsetX.AddVelocity(delta.X * impulse);
+        _offsetY.AddVelocity(-delta.Y * impulse);
 
-        // 滚轮是最容易越界的入口：不夹的话会一路滚出内容区。
+        // 滚轮是最容易越界的入口：先按当前内容尺寸夹一次，撞边界时
+        // InertialValue 会把朝外的速度清零。
         ClampOffset();
         Invalidate();
     }
@@ -964,6 +1199,9 @@ public class UIInput : UIContainer
     /// </summary>
     protected override void OnComposing(Vector2 size, float scale)
     {
+        // 惯性滚动按帧推进：放最前面，后续所有度量/槽位都用更新后的 Offset。
+        UpdateInertia();
+
         // 排版器的度量方法（GetTextSize / GetLineStep / GetWhereIndexCharIs …）
         // 全部乘 RenderScale，因此它们返回的是<b>显示空间</b>的值。
         // 而本方法的 size 参数是布局空间 —— 用它做度量基准会差一个倍数。

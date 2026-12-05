@@ -10,6 +10,7 @@ using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Default.App.Modules.IO;
 using Line.Framework.Default.App.Modules.Resource;
 using Line.Framework.Default.App.Modules.UI;
+using Line.Framework.Default.Types;
 using Line.Framework.Default.UIWidgets;
 using Line.Framework.Default.UIWidgets.Virtual;
 using Line.Framework.Graphics;
@@ -450,14 +451,167 @@ void main()
         float uiScale = MathF.Max(ui.Scale, 1e-4f);
         Vector2 windowSize = window.Size;
 
-        // ---- 嵌套窗口内拖拽选区 ----
+        Vector2 basis = windowSize * uiScale;
+
+        void Touch(SDL.EventType type, Vector2 uiPoint, Vector2 uiDelta = default) =>
+            PushFinger(id, type, uiPoint / basis, uiDelta / basis);
+
+        if (mainInput != null && windowSize.X > 1f)
+        {
+            // 让内容真正溢出（横竖都要），才能验证“拖动视图”和行剔除边界。
+            // 只影响测试模式的内容。
+            mainInput.Text =
+                mainInput.Text
+                + "\n"
+                + string.Join('\n', Enumerable.Repeat("拖动视图的长文本内容。", 8));
+
+            // A0. 未聚焦时拖动 → 平移视图，且不应该抢走焦点。
+            Vector2 freePanStart = WidgetLocalToUi(mainInput, new Vector2(520, 28));
+            Vector2 freePanEnd = WidgetLocalToUi(mainInput, new Vector2(300, 28));
+
+            Touch(SDL.EventType.FingerDown, freePanStart);
+            await Task.Delay(60);
+
+            Vector2 last = freePanStart;
+            for (int i = 1; i <= 5; i++)
+            {
+                Vector2 point = Vector2.Lerp(freePanStart, freePanEnd, i / 5f);
+                Touch(SDL.EventType.FingerMotion, point, point - last);
+                last = point;
+                await Task.Delay(30);
+            }
+
+            Touch(SDL.EventType.FingerUp, freePanEnd);
+            await Task.Delay(500);
+
+            Log.Info(
+                $"[SyntheticInput] free drag: focused={UIInput.FocusedInput == mainInput}, "
+                    + $"offset={mainInput.Offset}"
+            );
+
+            // 复位滚动，后续固定坐标的选区验证才有一致含义。
+            mainInput.Offset = Vector2.Zero;
+
+            // A. 未聚焦时触摸轻点 → 聚焦并落光标（不拖动）。
+            Vector2 tap = WidgetLocalToUi(mainInput, new Vector2(60, 28));
+            Touch(SDL.EventType.FingerDown, tap);
+            await Task.Delay(80);
+            Touch(SDL.EventType.FingerUp, tap);
+            await Task.Delay(500);
+
+            Log.Info(
+                $"[SyntheticInput] tap: focused={UIInput.FocusedInput == mainInput}, "
+                    + $"caret={mainInput.InputPosition}, offset={mainInput.Offset}"
+            );
+
+            // B. 已聚焦、鼠标拖动 → 直接拖选。
+            Vector2 mouseStart = WidgetLocalToUi(mainInput, new Vector2(40, 28));
+            Vector2 mouseEnd = WidgetLocalToUi(mainInput, new Vector2(420, 28));
+
+            PushMouseMotion(id, mouseStart / uiScale, Vector2.Zero);
+            await Task.Delay(80);
+            PushMouseButton(id, mouseStart / uiScale, true);
+            await Task.Delay(60);
+
+            last = mouseStart;
+            for (int i = 1; i <= 6; i++)
+            {
+                Vector2 point = Vector2.Lerp(mouseStart, mouseEnd, i / 6f);
+                PushMouseMotion(id, point / uiScale, (point - last) / uiScale);
+                last = point;
+                await Task.Delay(30);
+            }
+
+            PushMouseButton(id, mouseEnd / uiScale, false);
+            await Task.Delay(400);
+
+            Log.Info($"[SyntheticInput] mouse select: {mainInput.InputPosition}");
+
+            // D. 触摸长按后拖动 → 拖选（长按判定要等到下一次移动才生效）。
+            Vector2 pressStart = WidgetLocalToUi(mainInput, new Vector2(80, 28));
+            Vector2 pressEnd = WidgetLocalToUi(mainInput, new Vector2(320, 28));
+
+            Touch(SDL.EventType.FingerDown, pressStart);
+            await Task.Delay(650);
+
+            last = pressStart;
+            for (int i = 1; i <= 6; i++)
+            {
+                Vector2 point = Vector2.Lerp(pressStart, pressEnd, i / 6f);
+                Touch(SDL.EventType.FingerMotion, point, point - last);
+                last = point;
+                await Task.Delay(30);
+            }
+
+            Touch(SDL.EventType.FingerUp, pressEnd);
+            await Task.Delay(400);
+
+            Log.Info($"[SyntheticInput] long-press select: {mainInput.InputPosition}");
+
+            // D. 半行边界：只滚出第一行的一部分时，第一行不应被整行剔除。
+            mainInput.Offset = new Vector2(0f, 45f);
+            await Task.Delay(1200);
+            Log.Info($"[SyntheticInput] half-line offset={mainInput.Offset}");
+
+            // W. 滚轮惯性：一次滚轮后位移应随时间平滑增加并收敛。
+            Vector2 wheelPoint = WidgetLocalToUi(mainInput, new Vector2(300, 60));
+            PushMouseMotion(id, wheelPoint / uiScale, Vector2.Zero);
+            await Task.Delay(100);
+
+            double y0 = mainInput.Offset.Y;
+            PushWheel(id, new Vector2(0f, -2f), wheelPoint / uiScale);
+
+            await Task.Delay(80);
+            double y1 = mainInput.Offset.Y;
+            await Task.Delay(300);
+            double y2 = mainInput.Offset.Y;
+            await Task.Delay(800);
+            double y3 = mainInput.Offset.Y;
+
+            Log.Info(
+                $"[SyntheticInput] wheel inertia: start={y0:0.0}, "
+                    + $"+80ms={y1:0.0}, +380ms={y2:0.0}, +1180ms={y3:0.0}"
+            );
+
+            // C. 已聚焦、快速触摸拖动 → 拖动视图，不产生选区。
+            Vector2 panStart = WidgetLocalToUi(mainInput, new Vector2(520, 28));
+            Vector2 panEnd = WidgetLocalToUi(mainInput, new Vector2(180, 28));
+
+            Touch(SDL.EventType.FingerDown, panStart);
+            await Task.Delay(60);
+
+            last = panStart;
+            for (int i = 1; i <= 6; i++)
+            {
+                Vector2 point = Vector2.Lerp(panStart, panEnd, i / 6f);
+                Touch(SDL.EventType.FingerMotion, point, point - last);
+                last = point;
+                await Task.Delay(30);
+            }
+
+            Touch(SDL.EventType.FingerUp, panEnd);
+            await Task.Delay(700);
+
+            Log.Info(
+                $"[SyntheticInput] pan: canScroll={mainInput.CanScroll(true)}, "
+                    + $"offset={mainInput.Offset}, selection={mainInput.InputPosition}"
+            );
+        }
+
+        // E. 嵌套窗口内鼠标拖拽（验证转发与坐标换算）。
         if (nestedWindow != null && nestedInput != null)
         {
             Vector2 start = NestedToUi(nestedWindow, new Vector2(20, 178));
             Vector2 end = NestedToUi(nestedWindow, new Vector2(210, 178));
 
+            // 先单击聚焦嵌套输入框：未聚焦时的拖动按新语义是拖视图，不会选字。
             PushMouseMotion(id, start / uiScale, Vector2.Zero);
-            await Task.Delay(120);
+            await Task.Delay(100);
+            PushMouseButton(id, start / uiScale, true);
+            await Task.Delay(60);
+            PushMouseButton(id, start / uiScale, false);
+            await Task.Delay(500);
+
             PushMouseButton(id, start / uiScale, true);
             await Task.Delay(120);
 
@@ -471,37 +625,34 @@ void main()
             }
 
             PushMouseButton(id, end / uiScale, false);
-            Log.Info("[SyntheticInput] nested mouse drag done.");
+            await Task.Delay(300);
+
+            Log.Info(
+                $"[SyntheticInput] nested select: focus={nestedWindow.IsFocus}, "
+                    + $"pos={nestedInput.InputPosition}"
+            );
         }
 
-        await Task.Delay(1200);
-
-        // ---- 主输入框上用触摸拖拽（按控件局部坐标定位，避免写死屏幕坐标）----
-        if (mainInput != null && windowSize.X > 1f)
+        // Z. 平滑缩放：在背景上滚一格，root.Scale 应平滑趋近目标而不是瞬间跳变。
         {
-            Vector2 start = WidgetLocalToUi(mainInput, new Vector2(40, 30));
-            Vector2 end = WidgetLocalToUi(mainInput, new Vector2(420, 30));
-            Vector2 basis = windowSize * uiScale;
-
-            PushFinger(id, SDL.EventType.FingerDown, start / basis, Vector2.Zero);
+            Vector2 bgPoint = new(200f, 200f);
+            PushMouseMotion(id, bgPoint / uiScale, Vector2.Zero);
             await Task.Delay(120);
 
-            Vector2 last = start;
-            for (int i = 1; i <= 8; i++)
-            {
-                Vector2 point = Vector2.Lerp(start, end, i / 8f);
-                PushFinger(
-                    id,
-                    SDL.EventType.FingerMotion,
-                    point / basis,
-                    (point - last) / basis
-                );
-                last = point;
-                await Task.Delay(40);
-            }
+            double s0 = ui.Root.Scale.Value;
+            PushWheel(id, new Vector2(0f, 1f), bgPoint / uiScale);
 
-            PushFinger(id, SDL.EventType.FingerUp, end / basis, Vector2.Zero);
-            Log.Info("[SyntheticInput] touch drag done.");
+            await Task.Delay(60);
+            double s1 = ui.Root.Scale.Value;
+            await Task.Delay(300);
+            double s2 = ui.Root.Scale.Value;
+            await Task.Delay(900);
+            double s3 = ui.Root.Scale.Value;
+
+            Log.Info(
+                $"[SyntheticInput] smooth zoom: start={s0:0.000}, "
+                    + $"+60ms={s1:0.000}, +360ms={s2:0.000}, +1260ms={s3:0.000}"
+            );
         }
     }
 
@@ -562,6 +713,27 @@ void main()
 
         if (!SDL.PushEvent(ref evt))
             Log.Warning($"[SyntheticInput] PushEvent(button) failed: {SDL.GetError()}");
+    }
+
+    /// <summary>注入滚轮事件（坐标是 SDL 窗口逻辑坐标）。</summary>
+    static void PushWheel(uint windowId, Vector2 wheel, Vector2 pointer)
+    {
+        var evt = default(SDL.Event);
+        evt.Wheel = new SDL.MouseWheelEvent
+        {
+            Type = SDL.EventType.MouseWheel,
+            Timestamp = (ulong)Environment.TickCount64,
+            WindowID = windowId,
+            Which = 1,
+            X = wheel.X,
+            Y = wheel.Y,
+            MouseX = pointer.X,
+            MouseY = pointer.Y,
+        };
+        evt.Type = (uint)SDL.EventType.MouseWheel;
+
+        if (!SDL.PushEvent(ref evt))
+            Log.Warning($"[SyntheticInput] PushEvent(wheel) failed: {SDL.GetError()}");
     }
 
     /// <summary>注入触摸事件；位置与增量为 0..1 归一化坐标。</summary>
@@ -1184,6 +1356,21 @@ void main()
         float pendingZoom = 0f;
         bool zoomReset = false;
 
+        // 平滑缩放：把“目标速度”设成 (目标 - 当前) × 摩擦，
+        // 指数减速正好让 Scale 平滑趋近目标，而不是每个滚轮刻度瞬间跳变。
+        // 连续滚轮只更新目标，动画会自然接上。
+        var zoomScale = new InertialValue { Friction = 14.0, MinimumVelocity = 0.002 };
+        zoomScale.Value = root.Scale.Value;
+        float zoomTarget = (float)zoomScale.Value;
+
+        void AimZoom(float target)
+        {
+            zoomTarget = MathF.Max(target, MinScale);
+
+            double current = zoomScale.Value;
+            zoomScale.Velocity = (zoomTarget - current) * zoomScale.Friction;
+        }
+
         ui.Input.MouseWheel += mouse =>
         {
             float delta = mouse.WheelDelta.Y;
@@ -1225,16 +1412,20 @@ void main()
 
             if (reset)
             {
-                root.Scale.SetValue(1f);
+                AimZoom(1f);
             }
             else if (zoom != 0f && root.GetWidgetAt(ui.Input.Mouse.Position) == null)
             {
                 // 命中 null = 指针落在背景/装饰层上（背景、图表、文字都是
                 // TouchMode.None，不参与命中）；落在输入框等可交互控件上时不缩放。
                 // 指数步进：一格滚轮 ×1.1，触控板的细碎增量也能平滑生效。
-                float next = root.Scale.Value * MathF.Pow(ZoomStep, zoom);
-                root.Scale.SetValue(MathF.Max(next, MinScale));
+                AimZoom(zoomTarget * MathF.Pow(ZoomStep, zoom));
             }
+
+            // 把平滑值落到根容器；没有变化时不写，避免无谓的重新布局。
+            float smoothScale = (float)zoomScale.Value;
+            if (MathF.Abs(root.Scale.Value - smoothScale) > 1e-6f)
+                root.Scale.SetValue(smoothScale);
 
             if (cursor.Visible.Value != ui.EnableMouseRelative)
                 cursor.Visible = ui.EnableMouseRelative;

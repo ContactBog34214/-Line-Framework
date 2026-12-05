@@ -672,8 +672,14 @@ public sealed class UIText : UIWidget
             if (skipLine)
                 continue;
 
-            // 整行已在控件上方之外（构建空间判定）
-            if (baseline.Y + buildOffset.Y + descender < 0)
+            // 整行已在控件上方之外（构建空间判定）。
+            //
+            // 用 lineStep 而不是字体 descender 做下界：descender 只描述
+            // 字体声明的下降部，实际字形（CJK、标点）的底边往往更靠下。
+            // 用 descender 会把“刚滚出一点点、底部仍然可见”的一行提前剔除，
+            // 表现为滚动时最上面一行突然整行消失。
+            // lineStep 是下一行的基线，作为“本行最低可能触达”的保守下界。
+            if (baseline.Y + buildOffset.Y + lineStep < 0)
                 continue;
 
             if (c == ' ')
