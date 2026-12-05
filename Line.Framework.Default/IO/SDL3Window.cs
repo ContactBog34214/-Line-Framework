@@ -22,6 +22,8 @@ namespace Line.Framework.Default.IO;
 /// </summary>
 public sealed class SDL3Window : ISdl3Window
 {
+    private readonly int windowThreadId = Environment.CurrentManagedThreadId;
+    private readonly ConcurrentQueue<Action> pendingWindowThreadActions = new();
     private bool ownsWindow;
     private nint window;
     private SwapchainSource source;
@@ -497,7 +499,52 @@ public sealed class SDL3Window : ISdl3Window
         if (disposed)
             return;
 
+        DrainWindowThreadActions();
         Sdl3EventPump.Pump(force: false);
+    }
+
+    private void ApplyTextInputOnWindowThread(bool enable)
+    {
+        if (Environment.CurrentManagedThreadId == windowThreadId)
+        {
+            ApplyTextInput(enable);
+            return;
+        }
+
+        pendingWindowThreadActions.Enqueue(() => ApplyTextInput(enable));
+    }
+
+    private void ApplyTextInput(bool enable)
+    {
+        if (disposed || window == nint.Zero)
+            return;
+
+        Log.Debug(
+            $"[SDL3Window] ApplyTextInput({enable}) thread={Environment.CurrentManagedThreadId}"
+        );
+
+        // 刻意不调 SDL_RaiseWindow：开启文本输入不需要提前台，而 RaiseWindow
+        // 在 X11 / XWayland 下可能同步等待窗口管理器，平铺合成器长期不应答时
+        // 会阻塞调用线程。
+        if (enable)
+            SDL.StartTextInput(window);
+        else
+            SDL.StopTextInput(window);
+    }
+
+    private void DrainWindowThreadActions()
+    {
+        while (pendingWindowThreadActions.TryDequeue(out var action))
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[SDL3Window] window-thread action failed: {ex}");
+            }
+        }
     }
 
     /// <summary>
@@ -512,6 +559,7 @@ public sealed class SDL3Window : ISdl3Window
         if (disposed)
             return;
 
+        DrainWindowThreadActions();
         Sdl3EventPump.Pump(force);
     }
 
@@ -999,28 +1047,14 @@ public sealed class SDL3Window : ISdl3Window
                 break;
 
             case WindowAttribute.TextInput:
-                if ((bool)e.NewValue)
-                {
-                    // <b>刻意不调 SDL_RaiseWindow</b>。
-                    //
-                    // 开启文本输入并不需要把窗口提到前台 —— SDL 只要求
-                    // SDL_StartTextInput 就能收到文本事件。而 RaiseWindow 在
-                    // X11 / XWayland 下是**同步等待窗口管理器确认**的
-                    //（SDL3 为了状态一致性会做 sync），平铺型合成器
-                    //（niri / sway 等）对 activate 请求可能长期不应答，
-                    // 于是这个调用会一直阻塞。
-                    //
-                    // 后果取决于调用方在哪条线程：以前它跑在主线程、没人等它，
-                    // 表现为「启动慢几秒」；而 App 把 UI 构建放在应用线程上之后，
-                    // 主线程会同步等这次调用 —— 就变成启动即死锁。
-                    //
-                    // 真要提前台请由调用方显式 <see cref="Raise"/>，并自行接受
-                    // 它可能阻塞。UIInput 构造时只是想输入而已。
-                    SDL.StartTextInput(window);
-                }
-                else
-                    SDL.StopTextInput(window);
+                // 文本输入（Windows 上是 IMM 上下文）绑定创建窗口的那条线程。
+                // UI 的 TextInput 开关是从渲染线程设置的；直接在那里调
+                // SDL_StartTextInput，主线程/窗口线程收不到 WM_CHAR，
+                // 表现就是「窗口能点、键盘没反应、英文也打不进去」。
+                // 所以这里只登记，等窗口线程下一次 PumpEvents 时再应用。
+                ApplyTextInputOnWindowThread((bool)e.NewValue);
                 break;
+
 
             case WindowAttribute.AlwaysOnTop:
             case WindowAttribute.Opacity:

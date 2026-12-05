@@ -207,7 +207,11 @@ void main()
         ui = new UIModule();
 
         // ---- 5. 合成 + 绘制 ----
-        rendererModule = new UIRendererModule { FramePerSecond = FramePerSecond };
+        rendererModule = new UIRendererModule
+        {
+            FramePerSecond = FramePerSecond,
+            EnableDiagnostics = args.Contains("--uiDiagnostics"),
+        };
 
         // ---- 6. 资产 ----
         resourceModule = new ResourceModule();

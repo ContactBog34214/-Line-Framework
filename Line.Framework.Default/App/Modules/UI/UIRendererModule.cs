@@ -44,6 +44,12 @@ namespace Line.Framework.Default.App.Modules.UI
         public int LastVertexCount { get; private set; }
 
         /// <summary>
+        /// 是否输出逐帧诊断日志（帧统计与一次性树导出）。
+        /// <para>默认关闭：高频运行时它们会刷屏，需要排查时再打开。</para>
+        /// </summary>
+        public bool EnableDiagnostics { get; set; }
+
+        /// <summary>
         /// 根容器 Scale 的生效值（非法值按 1）。
         /// <para>
         /// 指针坐标要按它换算：Scale 把内容压进逻辑空间的左上一块，
@@ -128,7 +134,7 @@ namespace Line.Framework.Default.App.Modules.UI
                 UIWindow.TickHiddenWindows();
 
                 // 第 2 帧起布局才真正可用（第 1 帧 PrepareViews 刚建 view）。
-                if (frame == 2 || frame % 600 == 0)
+                if (EnableDiagnostics && (frame == 2 || frame % 600 == 0))
                     Log.Debug(
                         $"[UIRenderer] frame={frame} arena={into.Count} "
                             + $"screen={screen.X}x{screen.Y} layout={layoutSize.X}x{layoutSize.Y} s={rootScale} "
@@ -137,7 +143,7 @@ namespace Line.Framework.Default.App.Modules.UI
 
                 // 一次性导出整棵树各控件的顶点数。查“某控件不显示”时先看这个：
                 // verts=0 → 布局/缓存问题；verts>0 → 几何没问题，问题在纹理或混合。
-                if (!dumpedTree && count > 0)
+                if (EnableDiagnostics && !dumpedTree && count > 0)
                 {
                     dumpedTree = true;
                     Log.Debug("[UIRenderer] tree dump:\n" + ui.Root.Describe());
