@@ -326,11 +326,23 @@ namespace Line.Framework.Default.App.Modules.UI
         private double last;
 
         /// <param name="tick">每轮回调，参数为该轮周期（毫秒）。</param>
-        /// <param name="perSecond">目标频率；默认 1000。</param>
+        /// <param name="perSecond">
+        /// 目标频率；默认 1000。<b>小于等于 0 表示不限速</b>（<see cref="AppThread.Interval"/>
+        /// 为 0，醒着就跑）—— 与 <c>AutoRendererModule</c> 的帧率语义保持一致。
+        /// </param>
         public GameUpdateThread(Action<double> tick, float perSecond = 1000f)
         {
             this.tick = tick ?? throw new ArgumentNullException(nameof(tick));
-            Interval = TimeSpan.FromMilliseconds(1000.0 / Math.Max(perSecond, 0.001f));
+
+            // 不能用 TimeSpan.FromMilliseconds(1000 / perSecond)：
+            // perSecond == 0 时结果是 Infinity，TimeSpan 会抛 OverflowException。
+            // 之前用 Math.Max(perSecond, 0.001) 兜底也不对 —— 那会得到 1000 秒，
+            // 表现成「不限速的线程十几分钟才跑一轮」。
+            Interval =
+                perSecond > 0
+                    ? TimeSpan.FromMilliseconds(1000.0 / perSecond)
+                    : TimeSpan.Zero;
+
             Name = "GameUpdate";
         }
 

@@ -926,10 +926,12 @@ namespace Line.Framework.Default.App
             if (cancellationToken.IsCancellationRequested)
                 return DefaultInterval;
 
-            if (++processTicks == 1)
+            // 只保留「第一轮跑起来了」这一条。曾经每 5000 轮打一条心跳，
+            // 在不限速（Interval = 0）下循环能跑到十万次/秒 —— 于是变成
+            // 每 20ms 刷一条日志，把真正的信息全冲掉了。
+            // 需要「还活着」的诊断请看慢轮告警（按时间限流），它更有意义。
+            if (processTicks++ == 0)
                 Log.Debug("[Application] OnProcess first run (main-thread tick is live).");
-            else if (processTicks % 5000 == 0)
-                Log.Debug($"[Application] OnProcess has run {processTicks} iterations.");
 
             try
             {

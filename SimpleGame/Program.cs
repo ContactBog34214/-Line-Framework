@@ -75,6 +75,7 @@ public static class SimpleGameMain
     /// 它只是本示例自己起的那条线程的目标速率。
     /// </summary>
     static readonly float UpdatePerSecond = 1000f;
+    static readonly float FramePerSecond = 960f;
 
     static readonly List<string> Fonts = ["GenJyuuGothic", "Noto"];
 
@@ -137,7 +138,7 @@ public static class SimpleGameMain
         ui = new UIModule();
 
         // ---- 5. 合成 + 绘制 ----
-        rendererModule = new UIRendererModule { FramePerSecond = 1000 };
+        rendererModule = new UIRendererModule { FramePerSecond = FramePerSecond };
 
         // ---- 6. 资产 ----
         resourceModule = new ResourceModule();
@@ -338,32 +339,59 @@ public static class SimpleGameMain
         };
         root.AddChild(perfText);
 
-        // ---- 性能计数：渲染线程只计数，更新线程按「时间窗口」结算 ----
+        // ---- 性能计数：osu 式的「测量 + 显示」两层平滑 ----
         //
-        // 原实现每帧做一次 EMA（renderFps += (1000/period - renderFps)/200），
-        // 系数是「帧数」而不是「时间」：
-        //   - 1000fps 时窗长约 0.2s，60fps 时要 200 帧 ≈ 3.3s 才追上真实值，
-        //     掉帧之后数字严重滞后，看起来永远「回不来」；
-        //   - 且 renderFps 在渲染线程写、更新线程读，float 没有可见性保证。
+        // 测量层：
+        //   - 渲染线程只做一次原子计数 + 记一帧原始耗时，不做任何格式化；
+        //   - FPS = 250ms 窗口内的「帧数差 / 时间差」；
+        //   - 更新耗时 = 更新线程自己的单拍周期。
         //
-        // 现在渲染线程只做一次原子自增（不做任何格式化），更新线程用
-        // 「帧数差 / 时间差」结算，天然就是窗口平均值，没有收敛滞后，
-        // 也不存在跨线程共享的可变浮点。
+        // 显示层：两者都再经过一次「半衰期 100ms」的指数阻尼，每个更新 tick
+        // 逼近目标。目标虽然 4Hz 才跳一次，显示值却是连续滑过去的 ——
+        // 不会出现每 250ms 整块跳一级的台阶。
+        //
+        // 外加两条「平滑但不撒谎」的规则：
+        //   - 尖峰直通：单帧超过 20ms 时跳过阻尼，直接显示真实值；
+        //   - 文本限频：最多 10ms 改一次 Text，且字符串没变就不写
+        //     （Text 的 setter 会整段重排版 + 重建字形）。
         long renderFrames = 0;
-        ui.OnRender += _ => Interlocked.Increment(ref renderFrames);
+        double lastRenderFrameMs = 0;
+        ui.OnRender += period =>
+        {
+            Volatile.Write(ref lastRenderFrameMs, period);
+            Interlocked.Increment(ref renderFrames);
+        };
 
-        // 结算窗口：250ms（4Hz）。字符串重排版也跟着收敛到这个节奏 ——
-        // 原来更新线程 1kHz、每个 tick 都改 Text，等于每秒 1000 次整段
-        // 重排版 + 字形重建，纯属拿自己的帧时间换一个没人看得清的读数。
         const long StatsWindowMs = 250;
+        const double DampHalfLifeMs = 100;
+        const double SpikeThresholdMs = 20;
+        const long MinTextUpdateMs = 10;
 
-        // 用 <see cref="Environment.TickCount64"/>（单调、毫秒级、无锁）而不是
-        // 共享的 sw：sw 是「可暂停/可变速」的计时器，每次读都要抢一把锁，
-        // 而渲染线程每帧也在读它（转盘动画）—— 统计没必要时时读它。
+        // 用 Environment.TickCount64（单调、毫秒级、无锁）而不是共享的 sw：
+        // sw 是「可暂停/可变速」的计时器，每次读都要抢一把锁，而渲染线程
+        // 每帧也在读它（转盘动画）—— 统计没必要时时读它。
         long statsWindowStartMs = Environment.TickCount64;
         long statsWindowFrames = Interlocked.Read(ref renderFrames);
-        double updateMsSum = 0;
-        int updateMsCount = 0;
+
+        double aimFps = 0; // 250ms 窗口平均，阻尼的目标
+        double displayedFps = 0;
+        double displayedUpdateMs = 0;
+        long lastTextUpdateMs = 0;
+
+        // 目标值为 0 = 不限速，显示成 ∞（与 AutoRendererModule.ResolveInterval 同语义）。
+        // 不能直接写 `1000f / UpdatePerSecond`：0 会得到 Infinity，格式化出来是
+        // "∞" 甚至平台相关的 "Infinity"，读数就没法看了。
+        string fpsTargetText =
+            rendererModule.FramePerSecond > 0 ? $"{rendererModule.FramePerSecond:0}" : "∞";
+        string updateTargetText = UpdatePerSecond > 0 ? $"{1000f / UpdatePerSecond:0.00}" : "∞";
+
+        // 与 osu.Framework 的 Interpolation.DampContinuously 同一个公式：
+        // 每 dt 毫秒补掉「到目标距离」的 1 - 0.5^(dt/halfLife)。
+        // 用时间而不是固定系数，所以刷新率变化时观感不变。
+        static double Damp(double current, double target, double halfLifeMs, double dtMs) =>
+            dtMs <= 0
+                ? target
+                : current + (target - current) * (1 - Math.Pow(0.5, dtMs / halfLifeMs));
 
         // ---- 性能曲线：右上 / 右下，互不重叠 ----
         // Position.scale 是指“父尺寸的百分比”，(1,0) 是右上角、(1,1) 是右下角；
@@ -413,31 +441,45 @@ public static class SimpleGameMain
         var updateThread = new GameUpdateThread(
             period =>
             {
-                // 更新线程自己也在被统计：把这一轮的周期累计进当前窗口。
-                // 窗口内取算术平均，而不是逐 tick 的 EMA —— 两者都是低通，
-                // 但时间窗口的滞后是固定的 250ms，与目标频率无关。
-                updateMsSum += period;
-                updateMsCount++;
+                // ---- ① 更新耗时：阻尼「单帧原始值」，而不是窗口平均 ----
+                // 对原始值做平滑，短促的卡顿才不会被摊薄；尖峰直通保证它
+                // 又不会被平滑吃掉。
+                bool updateSpike =
+                    period > SpikeThresholdMs && displayedUpdateMs < SpikeThresholdMs;
+                displayedUpdateMs = updateSpike
+                    ? period
+                    : Damp(displayedUpdateMs, period, DampHalfLifeMs, period);
 
+                // ---- ② FPS：先按窗口结算目标，再把显示值阻尼过去 ----
                 long nowMs = Environment.TickCount64;
+
                 if (nowMs - statsWindowStartMs >= StatsWindowMs)
                 {
                     long frames = Interlocked.Read(ref renderFrames);
-                    double elapsed = nowMs - statsWindowStartMs;
-
-                    double fps = (frames - statsWindowFrames) * 1000.0 / elapsed;
-                    double avgMs = updateMsCount > 0 ? updateMsSum / updateMsCount : 0;
-
-                    // 只有「窗口到期」才写 Text：`Text` 的 setter 会整段重排版
-                    // + 重建字形，按 1kHz 写等于把文字渲染开销放大一千倍。
-                    perfText.Text =
-                        $"{fps:0}/{rendererModule.FramePerSecond:0}FPS\n"
-                        + $"{avgMs:0.0}/{1000f / UpdatePerSecond:0.0}Ms";
-
+                    aimFps = (frames - statsWindowFrames) * 1000.0 / (nowMs - statsWindowStartMs);
                     statsWindowStartMs = nowMs;
                     statsWindowFrames = frames;
-                    updateMsSum = 0;
-                    updateMsCount = 0;
+                }
+
+                // 帧时钟的窗口平均会把单帧尖峰摊掉，所以判定尖峰要用原始值。
+                double renderMs = Volatile.Read(ref lastRenderFrameMs);
+                bool drawSpike =
+                    displayedFps > 1000.0 / SpikeThresholdMs && renderMs > SpikeThresholdMs;
+
+                displayedFps = drawSpike
+                    ? 1000.0 / renderMs
+                    : Damp(displayedFps, aimFps, DampHalfLifeMs, period);
+
+                // ---- ③ 文本：限频 + 只有字符串真的变了才写 ----
+                if (nowMs - lastTextUpdateMs >= MinTextUpdateMs)
+                {
+                    lastTextUpdateMs = nowMs;
+
+                    string text =
+                        $"{displayedFps:0}/{fpsTargetText}FPS\n"
+                        + $"{displayedUpdateMs:0.000}/{updateTargetText}Ms";
+                    if (!string.Equals(perfText.Text.Value, text, StringComparison.Ordinal))
+                        perfText.Text = text;
                 }
 
                 // 曲线要的是逐拍样本，这个仍然每个 tick 都喂。
@@ -446,8 +488,9 @@ public static class SimpleGameMain
             UpdatePerSecond
         )
         {
+            // Interval 由 GameUpdateThread 构造器按 UpdatePerSecond 算好
+            //（0 = 不限速 → Interval.Zero），这里不要再覆盖一遍。
             Priority = 150,
-            Interval = TimeSpan.FromMilliseconds(1000d / UpdatePerSecond),
         };
 
         app.RegisterThreads([updateThread]);
