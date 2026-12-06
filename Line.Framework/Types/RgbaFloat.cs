@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace Line.Framework.Types;
 
 [StructLayout(LayoutKind.Explicit, Size = 16)]
-public struct RgbaFloat
+public struct RgbaFloat : IEquatable<RgbaFloat>
 {
     /// <summary>
     /// Red
@@ -46,11 +46,9 @@ public struct RgbaFloat
         A = a / 255f;
     }
 
-    public static implicit operator Vector4(RgbaFloat rgba) =>
-        new Vector4(rgba.R, rgba.G, rgba.B, rgba.A);
+    public static implicit operator Vector4(RgbaFloat rgba) => new(rgba.R, rgba.G, rgba.B, rgba.A);
 
-    public static implicit operator RgbaFloat(Vector4 vec) =>
-        new RgbaFloat(vec.X, vec.Y, vec.Z, vec.W);
+    public static implicit operator RgbaFloat(Vector4 vec) => new(vec.X, vec.Y, vec.Z, vec.W);
 
     public static RgbaFloat operator +(RgbaFloat a, RgbaFloat b) => (Vector4)a + (Vector4)b;
 
@@ -59,4 +57,9 @@ public struct RgbaFloat
     public static RgbaFloat operator *(RgbaFloat a, RgbaFloat b) => (Vector4)a * (Vector4)b;
 
     public static RgbaFloat operator /(RgbaFloat a, RgbaFloat b) => (Vector4)a / (Vector4)b;
+
+    public readonly bool Equals(RgbaFloat other)
+    {
+        return other.A == A && other.R == R && other.G == G && other.B == B;
+    }
 }

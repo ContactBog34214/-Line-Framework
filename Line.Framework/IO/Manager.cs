@@ -83,6 +83,17 @@ public class InputManager
     /// </summary>
     /// <returns>系统剪切板文本</returns>
     public virtual string GetClipBoardText() => GetClipboardText();
+
+    /// <summary>
+    /// 写入剪切板文本。
+    /// <para>
+    /// SDL 侧要求在主线程上调用（<c>SDL_SetClipboardText</c> 会触发
+    /// X11 / Wayland 的 selection 交换）。这里不做线程校验 ——
+    /// 调用点只有输入框，而输入框回调本身跑在事件线程上。
+    /// </para>
+    /// </summary>
+    /// <returns>是否写入成功</returns>
+    public virtual bool SetClipBoardText(string text) => SetClipboardText(text ?? "");
     /// <summary>
     /// 最新一个光标位置
     /// </summary>
@@ -172,6 +183,22 @@ public class InputManager
 
     protected virtual Task OnMouseButton(MouseButtonEvent e)
     {
+        IsPointerTouch = e.IsTouch;
+
+        // 按键事件自带坐标，先用它同步一次光标位置。
+        // 首次进入一个还没收到过 Motion 的宿主（典型：刚获得键盘焦点的嵌套窗口）
+        // 时，Mouse.Position 可能仍是 (0,0)，直接用它会点到错误的位置。
+        // 相对模式的光标位置由增量累加维护，不能拿绝对坐标覆盖。
+        if (!_window.EnableMouseRelative)
+        {
+            Vector2 position = e.Position * _window.Scale;
+            if (position != Mouse.Position)
+            {
+                Mouse.Position = position;
+                CursorMove?.Invoke(Mouse);
+            }
+        }
+
         if (e.IsDown)
         {
             if (!Mouse.down.Contains(e.Button))
@@ -216,6 +243,8 @@ public class InputManager
     /// </summary>
     protected virtual Task OnMotion(MouseMotionEvent e)
     {
+        IsPointerTouch = e.IsTouch;
+
         Vector2 next;
 
         if (_window.EnableMouseRelative)
@@ -283,6 +312,24 @@ public class InputManager
     /// <param name="鼠标按键"></param>
     /// <returns>按下状态</returns>
     public virtual bool IsMouseButtonDown(MouseButton button) => Mouse.IsMouseButtonDown(button);
+
+    /// <summary>
+    /// 是否有任意触摸点处于按下状态。
+    /// <para>
+    /// 触摸不会写入鼠标按键状态（那是两条独立的事件流），但“拖拽是否还在进行”
+    /// 的健壮性检查需要同时认这两种指针。
+    /// </para>
+    /// </summary>
+    public bool IsTouchActive => Touch.Touches.Count > 0;
+
+    /// <summary>
+    /// 当前指针事件是否由触摸转换而来。
+    /// <para>
+    /// 嵌套窗口内部只认识鼠标事件；这个标记让手势判断仍能区分
+    /// “手指”和“鼠标”（例如触摸拖选需要长按）。
+    /// </para>
+    /// </summary>
+    public bool IsPointerTouch { get; private set; }
 
     //触摸
     protected virtual Task OnTouch(TouchEvent e)

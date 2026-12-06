@@ -33,16 +33,28 @@ public sealed class SDL3ResourceSet : IResourceSet
     internal GPUTextureSamplerBinding[] VertexSamplers { get; }
     internal GPUTextureSamplerBinding[] FragmentSamplers { get; }
 
-    /// <summary>按声明顺序排列，槽位从 SetGraphicsResourceSet 的 slot 起递增。</summary>
+    /// <summary>
+    /// 按声明顺序排列的 uniform。绑定时使用的 binding 是
+    /// <see cref="VertexUniformBindings"/> / <see cref="FragmentUniformBindings"/>
+    /// 里的「组内编号」，不是 SetGraphicsResourceSet 的 slot。
+    /// </summary>
     internal SDL3UniformBuffer[] VertexUniforms { get; }
     internal SDL3UniformBuffer[] FragmentUniforms { get; }
+
+    /// <summary>与 <see cref="VertexUniforms"/> 一一对应的 binding 编号。</summary>
+    internal int[] VertexUniformBindings { get; }
+
+    /// <summary>与 <see cref="FragmentUniforms"/> 一一对应的 binding 编号。</summary>
+    internal int[] FragmentUniformBindings { get; }
 
     internal SDL3ResourceSet(
         IResourceLayout layout,
         GPUTextureSamplerBinding[] vertexSamplers,
         GPUTextureSamplerBinding[] fragmentSamplers,
         SDL3UniformBuffer[] vertexUniforms,
-        SDL3UniformBuffer[] fragmentUniforms
+        SDL3UniformBuffer[] fragmentUniforms,
+        int[] vertexUniformBindings,
+        int[] fragmentUniformBindings
     )
     {
         Layout = layout;
@@ -50,6 +62,8 @@ public sealed class SDL3ResourceSet : IResourceSet
         FragmentSamplers = fragmentSamplers;
         VertexUniforms = vertexUniforms;
         FragmentUniforms = fragmentUniforms;
+        VertexUniformBindings = vertexUniformBindings;
+        FragmentUniformBindings = fragmentUniformBindings;
     }
 
     public void Dispose()

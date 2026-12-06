@@ -1,25 +1,31 @@
+using System.Numerics;
 using Line.Framework.Default.App.Modules.Graphics;
+using Line.Framework.Default.UIWidgets.Virtual;
 using Line.Framework.Graphics;
 using Line.Framework.Types;
+using Line.Framework.UI;
 
 namespace Line.Framework.Default.App.Modules.UI
 {
     /// <summary>
-    /// 把 UI 控件树画到窗口上的渲染器模块。
+    /// 把新 UI 容器树画到窗口上的渲染器模块。
     /// <para>
-    /// 分层是：<see cref="UIModule"/>（输入 / 坐标 / 根）
-    /// → 本模块（合成 UI 顶点、喂给渲染器）
-    /// → <see cref="SpriteRendererModule"/>（像素 → NDC、分批、提交）。
-    /// 三者之间只传 <see cref="Vertex"/>，谁也不认识谁的内部结构。
+    /// 分层：<see cref="UIModule"/>（输入 / 缩放 / 根）→ 本模块（驱动合成器）
+    /// → <see cref="SpriteRendererModule"/>（内容坐标 → NDC、分批、提交）。
     /// </para>
     /// <para>
-    /// 挂载顺序：<b>在 <see cref="UIModule"/> 与 <see cref="GPUModule"/> 之后</b>。
+    /// <b>arena 就是基类的 frameCache</b>：<c>BuildFrame</c> 拿到的 <c>List&lt;Vertex&gt;</c>
+    /// 每次调用前已被清空，合成器直接往里写。于是「写顶点」到「上传 GPU」之间
+    /// <b>没有任何一次全量复制</b> —— 旧版这里是 合成器返回数组 → 逐个乘系数再拷一遍。
     /// </para>
     /// </summary>
     public sealed class UIRendererModule : AutoRendererModule
     {
         private UIModule ui;
-        private ICompositor compositor;
+        private ArenaWriter arena;
+        private List<Vertex> arenaOwner;
+        private int frame;
+        private bool dumpedTree;
 
         /// <summary>
         /// 清屏色。UI 全屏铺满时它并不可见，但窗口缩放的那一帧、
@@ -28,35 +34,58 @@ namespace Line.Framework.Default.App.Modules.UI
         /// </summary>
         public RgbaFloat Background { get; set; } = new(0f, 0f, 0f, 1f);
 
+        /// <summary>
+        /// 合成器（可替换：调试线框、只画某棵子树、统计顶点数）。
+        /// <para><b>实现不得持有跨 root 的状态</b>，否则两棵根会互相串。</para>
+        /// </summary>
+        public IUIContainerCompositor Compositor { get; set; } = new DefaultUIContainerCompositor();
+
+        /// <summary>上一帧写入的顶点数（诊断用）。</summary>
+        public int LastVertexCount { get; private set; }
+
+        /// <summary>
+        /// 是否输出逐帧诊断日志（帧统计与一次性树导出）。
+        /// <para>默认关闭：高频运行时它们会刷屏，需要排查时再打开。</para>
+        /// </summary>
+        public bool EnableDiagnostics { get; set; }
+
+        /// <summary>
+        /// 根容器 Scale 的生效值（非法值按 1）。
+        /// <para>
+        /// 指针坐标要按它换算：Scale 把内容压进逻辑空间的左上一块，
+        /// 屏幕坐标却是全屏，两者相差就是这个倍数。
+        /// </para>
+        /// </summary>
+        public float RootPointerScale
+        {
+            get
+            {
+                float s = ui?.Root?.Scale?.Value ?? 1f;
+                return s > 0f && !float.IsNaN(s) ? s : 1f;
+            }
+        }
+
         protected override void Init()
         {
-            // 先解析依赖，再 base.Init()：
-            // base 会在末尾注册渲染节拍线程，而 autoRun 为真时
-            // Application 的循环可能马上就来取一帧 —— 那时 ui 必须已经就绪。
+            // 先解析依赖，再 base.Init()：base 会在末尾注册渲染节拍线程，
+            // 而 autoRun 为真时 Application 的循环可能马上就来取一帧。
             if (!TargetApplication.TryGetModule<UIModule>(out var u) || !u.Inited)
                 throw new InvalidOperationException("UIRendererModule requires a UIModule.");
 
             ui = u;
-            compositor = new Compositor();
-
             base.Init();
         }
 
         /// <summary>
-        /// 一帧的顶点来自合成器。
+        /// arena 里是 UI 空间坐标，所以 NDC 换算要用 UI 空间尺寸而不是像素尺寸。
         /// <para>
-        /// <b>坐标换算在这里而不在渲染器里</b>：合成器输出的是 UI 空间坐标
-        /// （<c>窗口逻辑尺寸 × Scale</c>），而 <see cref="SpriteRendererModule"/>
-        /// 按「目标像素尺寸」做 NDC 换算。两者相差一个比例系数，
-        /// 在这边乘回去，渲染器就保持「输入即像素」这条简单契约。
-        /// </para>
-        /// <para>
-        /// 等价于旧渲染器里的
-        /// <c>ndc' = (ndc + (1-s, s-1)) / s</c> 那行 —— 那行化简后就是
-        /// 「用 UI 空间尺寸代替窗口尺寸做 NDC」。这里改成在像素空间乘系数，
-        /// 数学上一致，但不再需要注释三大段解释「为什么不用视口」。
+        /// 旧版是「合成器输出 UI 坐标 → 本模块逐顶点乘 <c>target/screen</c>」；
+        /// 现在这一步直接并进了渲染器的缩放系数，省掉一次整帧拷贝。
         /// </para>
         /// </summary>
+        protected override Vector2 ResolveContentSize(uint targetWidth, uint targetHeight) =>
+            ui?.RootSize ?? new Vector2(targetWidth, targetHeight);
+
         protected override void BuildFrame(List<Vertex> into)
         {
             var target = Swapchain?.RenderTarget;
@@ -69,37 +98,60 @@ namespace Line.Framework.Default.App.Modules.UI
             lastFrameTime = now;
             ui.RaiseRender(dt);
 
-            var screen = ui.Size * ui.Scale;
+            var screen = ui.RootSize;
             if (screen.X <= 0 || screen.Y <= 0 || target.Width == 0 || target.Height == 0)
                 return;
 
-            IEnumerable<Vertex> source;
+            // 根容器的「布局尺寸」= 屏幕尺寸 / 根 Scale。
+            //
+            // 子项的 Rect 全部乘了 Scale（见 UIView.ResetRect），所以：
+            //   布局尺寸 × Scale = 屏幕尺寸  →  正好铺满，不会沿某个方向溢出。
+            // 用屏幕尺寸直接当布局尺寸，Scale>1 时内容会超出屏幕右/下边界。
+            float rootScale = RootPointerScale;
+            var layoutSize = screen / MathF.Max(rootScale, 1e-6f);
+
+            if (!ReferenceEquals(arenaOwner, into))
+            {
+                arenaOwner = into;
+                arena = new ArenaWriter(into);
+            }
+
+            frame++;
+
+            // ---- 焦点：点击时转移，不是每帧跟随指针 ----
+            // 指针当前悬停在谁身上属于“查询”，用 Root.GetWidgetAt(point) 取；
+            // 焦点只在用户按下时改变。请求由事件线程投递，在这里（渲染线程）
+            // 才真正做命中测试，因为布局快照归本线程所有。
+            if (ui.TryConsumeFocusRequest(out var clickPoint))
+                ui.Root.FocusAt(clickPoint);
+
             try
             {
-                // Composite 内部会用 Task.Run 并行请求各控件的绘制数据，
-                // 但它自己会 await 完成 —— 这里同步等待是安全的：
-                // 它不会再回调渲染线程。
-                source = compositor.Composite(ui.Root).GetAwaiter().GetResult();
+                var (_, count) = Compositor.Composite(ui.Root, arena, layoutSize, frame);
+                LastVertexCount = count;
+
+                // 不可见的 UIWindow 没有父级 Compose 调用，由这里按 1fps 补驱动。
+                UIWindow.TickHiddenWindows();
+
+                // 第 2 帧起布局才真正可用（第 1 帧 PrepareViews 刚建 view）。
+                if (EnableDiagnostics && (frame == 2 || frame % 600 == 0))
+                    Log.Debug(
+                        $"[UIRenderer] frame={frame} arena={into.Count} "
+                            + $"screen={screen.X}x{screen.Y} layout={layoutSize.X}x{layoutSize.Y} s={rootScale} "
+                            + $"focus=[{string.Join(",", ui.Root.Focus.Select(w => w.Name))}]"
+                    );
+
+                // 一次性导出整棵树各控件的顶点数。查“某控件不显示”时先看这个：
+                // verts=0 → 布局/缓存问题；verts>0 → 几何没问题，问题在纹理或混合。
+                if (EnableDiagnostics && !dumpedTree && count > 0)
+                {
+                    dumpedTree = true;
+                    Log.Debug("[UIRenderer] tree dump:\n" + ui.Root.Describe());
+                }
             }
             catch (Exception ex)
             {
-                Log.Error($"[UIRendererModule] compose failed: {ex}");
-                return;
-            }
-
-            float kx = target.Width / screen.X;
-            float ky = target.Height / screen.Y;
-
-            foreach (var v in source)
-            {
-                into.Add(
-                    new Vertex(
-                        new(v.Position.X * kx, v.Position.Y * ky),
-                        v.Color,
-                        v.UV,
-                        v.ResourceSet
-                    )
-                );
+                Log.Error($"[UIRenderer] compose failed: {ex}");
             }
         }
 
@@ -107,15 +159,14 @@ namespace Line.Framework.Default.App.Modules.UI
             Line.Framework.Types.Stopwatch.StartNew();
         private double lastFrameTime;
 
-        /// <summary>
-        /// 用本模块自己的清屏色覆盖基类那个固定值。
-        /// </summary>
+        /// <summary>用本模块自己的清屏色覆盖基类那个固定值。</summary>
         protected override RgbaFloat ClearColor => Background;
 
         protected override void OnDispose()
         {
             ui = null;
-            compositor = null;
+            arena = null;
+            arenaOwner = null;
             base.OnDispose();
         }
     }

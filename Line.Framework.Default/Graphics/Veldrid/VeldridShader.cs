@@ -237,10 +237,11 @@ public sealed partial class VeldridResourceFactory
         if (ShaderFormatSniffer.Detect(createInfo.Bytes) == ShaderFormatSniffer.Kind.Glsl)
         {
             // 校验：抽象层约定所有资源都在 set 0（Veldrid 的
-            // ResourceBindingModel.Default 按 ResourceLayouts 下标分配 set，
-            // 通常只有 set 0）。若调用方手写了别后端的 set 编号（如 SDL3 的
-            // 片元采样器 set 2），这里不会报错，只会在运行时采样到 0 ——
-            // 表现为「画面全黑但没有异常」，极难定位。所以主动告警。
+            // ResourceBindingModel.Default 按 ResourceLayouts 下标分配 set。
+            // set = 1 之类在多布局管线里是合法的（例如着色器容器把材质 UBO
+            // 单独放一个布局），但若管线没有对应数量的布局，资源就会静默采样
+            // 到 0。这里只做一条 Debug 提示，真正的约定是
+            // 「set 编号 = 管线 ResourceLayouts 的下标」。
             WarnOnNonZeroSet(createInfo);
 
             description = new global::Veldrid.ShaderDescription(
@@ -267,17 +268,18 @@ public sealed partial class VeldridResourceFactory
     }
 
     /// <summary>
-    /// 检查 GLSL 里是否出现非 0 的 <c>set = N</c>，出现则警告一次。
+    /// 检查 GLSL 里是否出现非 0 的 <c>set = N</c>，出现则记一条 Debug。
     /// <para>
-    /// 抽象层的约定是「所有资源都在 set 0」。写错不会导致编译或创建失败，
-    /// 只会让资源绑不上、采样到 0（画面全黑、无异常），因此必须主动提示。
-    /// 对应的另一侧：SDL3 后端会在编译前把它改写成自己的编号，
-    /// 所以同一份 shader 在 SDL3 上可能反而正常，更容易误导。
+    /// 本框架的约定是「set 编号 = 管线 <c>ResourceLayouts</c> 的下标」：
+    /// 只有一个布局时资源必须写在 set 0；用了多个布局（如 ShaderContainer
+    /// 把材质 UBO 放第二个布局）时 set 1 是合法的。绑定失败不会导致编译
+    /// 或创建失败，只会让资源采样到 0，所以这里提示调用方核对管线布局数量。
+    /// SDL3 后端会按资源种类重写 set 编号，同一份 shader 在两边都成立。
     /// </para>
     /// </summary>
     private static void WarnOnNonZeroSet(ShaderCreateInfo createInfo)
     {
-        if (!Line.Framework.Log.IsEnabled(Line.Framework.LogLevel.Warning))
+        if (!Line.Framework.Log.IsEnabled(Line.Framework.LogLevel.Debug))
             return;
 
         var span = createInfo.Bytes.AsSpan();
@@ -299,11 +301,11 @@ public sealed partial class VeldridResourceFactory
         if (!m.Success)
             return;
 
-        Line.Framework.Log.Warning(
-            $"[Veldrid] {createInfo.Stage} shader declares 'set = {m.Groups[1].Value}'. "
-                + "This framework expects all resources in set 0 "
-                + "(SDL3's backend rewrites the set number automatically; Veldrid does not). "
-                + "A non-zero set will not bind and will sample as zero (black screen, no error)."
+        Line.Framework.Log.Debug(
+            $"[Veldrid] {createInfo.Stage} shader declares 'set = {m.Groups[1].Value}'; "
+                + "this maps to ResourceLayouts "
+                + $"[{m.Groups[1].Value}] — make sure the pipeline provides that many layouts "
+                + "(otherwise the resource samples as zero)."
         );
     }
 

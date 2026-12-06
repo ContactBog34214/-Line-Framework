@@ -302,6 +302,15 @@ namespace Line.Framework.Default.App
         protected virtual void RunLoop()
         {
             appThreadId = Environment.CurrentManagedThreadId;
+
+            // 给应用循环线程登记日志名（见 Log.ResolveSource）。
+            //
+            // 不能用 Thread.Name：这条线程是 Task.Factory.StartNew(LongRunning)
+            // 起的，运行时已经把它叫成 ".NET Long Running Task"，而
+            // Thread.Name 只允许赋值一次 —— 改不动，只能走登记表。
+            // 顺带一提：不登记也不会错，只是日志前缀会退回方法名（[Invoke/…]）。
+            Log.BindCurrentThread("App");
+
             loopStarted.Set();
 
             var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -331,8 +340,15 @@ namespace Line.Framework.Default.App
                 //
                 // <b>这里曾经写成 `if (st >= 0) st = 10ms`，等于无条件睡 10ms</b>：
                 // 帧率被硬顶在 ~100fps，而所有线程间隔配置都形同虚设。
+                //
+                // 下限只由 <see cref="MinSleep"/> 决定（默认 0 = 不设下限）。
+                // 负值必须夹到 0：due 已经过去了，立刻跑就对了，
+                // 传负时长给等待函数会让它直接返回，语义上等价，但夹一下更清楚。
                 if (st < MinSleep)
                     st = MinSleep;
+
+                if (st < TimeSpan.Zero)
+                    st = TimeSpan.Zero;
 
                 if (cancellationToken.IsCancellationRequested)
                     break;
@@ -601,10 +617,12 @@ namespace Line.Framework.Default.App
                     for (int n = moduleOrder.Count - 1; n >= 0; n--)
                         RemoveModuleCore(moduleOrder[n].GetType());
 
-                    // ③ 兜底：模块没自己注销的线程（异常路径、忘了调的模块）
-                    // 在这里统一停掉，避免进程退出时还挂着活线程。
-                    foreach (var i in _Threads.Values)
-                    foreach (var t in i.threads.ToArray())
+                    // ① 停掉所有线程（含模块没自己注销的）。
+                    AppThread[] registered;
+                    lock (threadsLock)
+                        registered = threadSnapshot;
+
+                    foreach (var t in registered)
                         UnRegisterThread(t);
                 });
             }
@@ -638,12 +656,35 @@ namespace Line.Framework.Default.App
             }
         }
 
-        protected readonly Lock threadBagLock = new();
+        /// <summary>保护 <see cref="threads"/> 与 <see cref="threadSnapshot"/>。</summary>
+        protected readonly Lock threadsLock = new();
 
-        protected readonly ConcurrentDictionary<
-            TimeSpan,
-            (Lock l, List<AppThread> threads)
-        > _Threads = [];
+        /// <summary>
+        /// 已注册的线程（<see cref="threadsLock"/> 保护）。
+        /// <para>
+        /// 之前是按 <c>Interval</c> 分桶的 <c>ConcurrentDictionary</c>：每次
+        /// <see cref="OnProcess"/> 都要读 <c>.Values</c>（每次复制一份）并逐桶
+        /// <c>[.. bag.threads]</c> 快照 —— 在 1kHz 的调度频率下这是纯粹的浪费，
+        /// 也是「周期被抬到 5~8ms」的主因之一。
+        /// </para>
+        /// </summary>
+        private readonly List<AppThread> threads = [];
+
+        /// <summary>
+        /// 派发用的只读快照（按优先级降序）。只在注册 / 注销时重建，
+        /// 于是 <see cref="OnProcess"/> 每轮可以<b>零分配、无锁</b>地遍历。
+        /// </summary>
+        private AppThread[] threadSnapshot = [];
+
+        /// <summary>重建快照。调用方必须已持有 <see cref="threadsLock"/>。</summary>
+        private void RebuildThreadSnapshot()
+        {
+            // 一次分配，附带排序：优先级决定「同一轮里谁先跑」。
+            // 用 Array.Sort 而不是 LINQ OrderBy：前者原地排序，不产生迭代器与中间数组。
+            var arr = threads.ToArray();
+            Array.Sort(arr, (a, b) => b.Priority.CompareTo(a.Priority));
+            threadSnapshot = arr;
+        }
 
         public DynamicValue<double> ProcessingFrequencyMultiplier
         {
@@ -659,14 +700,19 @@ namespace Line.Framework.Default.App
         } = 1;
         protected readonly Stopwatch stopwatch = new();
 
+        /// <summary>应用时钟的当前时刻（供线程计时用）。</summary>
+        internal TimeSpan Now => stopwatch.Elapsed;
+
         private void OnMultiplierChanged(double newValue)
         {
             stopwatch.Speed = newValue;
         }
 
-        public void RegisterThreads(AppThread[] threads)
+        public void RegisterThreads(AppThread[] newThreads)
         {
-            foreach (var t in threads)
+            bool changed = false;
+
+            foreach (var t in newThreads)
             {
                 if (t.TargetApplication == this)
                     continue;
@@ -679,65 +725,40 @@ namespace Line.Framework.Default.App
                         $"{nameof(t)} already binded an application"
                     );
 
-                var nowInterval = t.Interval;
-                (Lock, List<AppThread>) bag = new();
-                lock (threadBagLock)
-                {
-                    if (!_Threads.TryGetValue(nowInterval, out bag))
-                        bag = new(new(), []);
-                    _Threads.TryAdd(nowInterval, bag);
-                }
-
-                t._IntervalInBag = nowInterval;
-
                 // 新线程继承应用的全局档位。放在这里而不是让线程读全局，
                 // 是为了允许之后单独覆盖某个线程。
                 t.WaitMode = threadWaitMode;
 
-                // 独占型：起一条独立线程，Do 自己跑满整个生命周期。
-                //
-                // 必须用 LongRunning：它是一条长期占用的线程，
-                // 放进线程池会长期霸占一个 pool 槽位（默认上限 = CPU 核数），
-                // 几个这样的线程就能把线程池饿死。
-                //
-                // Doing 存的就是这条线程的 Task：AppThread.Dispose 里的
-                // Doing.Wait(3000) 因此能等到它真正退出。
-                if (t.IsDedicated)
-                {
-                    var dedicated = t;
+                // 记录当前间隔，作为「间隔变过没有」的基线（见 OnProcess）。
+                t._IntervalInBag = t.Interval;
 
-                    // <b>必须 Unwrap</b>：RunDedicated 返回 Task，
-                    // 所以 StartNew(Func<Task>) 产生的是 Task&lt;Task&gt;。
-                    // 直接把它存进 Doing 的话，外层 Task 在 RunDedicated
-                    // <b>第一次 await 让出时</b>就完成了 —— 于是
-                    // AppThread.Dispose 里的 Doing.Wait 立刻返回，
-                    // UnRegisterThread 认为「线程已停」，而循环其实还在跑，
-                    // 结果就是拆除时窗口在回调里被销毁（缺纹理 / 139）。
-                    t.Doing = Task.Factory
-                        .StartNew(
-                            () => dedicated.RunDedicated(),
-                            CancellationToken.None,
-                            TaskCreationOptions.LongRunning,
-                            TaskScheduler.Default
-                        )
-                        .Unwrap();
-                }
-                else
-                {
-                    t.OnStart();
-                }
+                // <b>注册时不建任何线程</b>：线程在「第一次被派发」时才懒创建
+                // （见 AppThread.EnsureWorker），免得一个从没跑过的线程白占一条栈。
+                //
+                // 唯一在注册期就要线程的是「初始化阶段就得在这条线程上干活」的模块 ——
+                // 那种模块自己调 StartWorker（例如 GPU 模块要在渲染线程上建设备）。
+                t.OnStart();
 
-                lock (bag.Item1)
-                    bag.Item2.Add(t);
+                lock (threadsLock)
+                {
+                    threads.Add(t);
+                    changed = true;
+                }
             }
+
+            // 快照只在集合变化时重建（注册/注销都是低频操作）。
+            if (changed)
+                lock (threadsLock)
+                    RebuildThreadSnapshot();
         }
 
         public void UnRegisterThread(AppThread thread)
         {
-            if (!_Threads.TryGetValue(thread._IntervalInBag, out var bag))
-                return;
-            if (!bag.threads.Contains(thread))
-                return;
+            lock (threadsLock)
+            {
+                if (!threads.Contains(thread))
+                    return;
+            }
 
             try
             {
@@ -749,24 +770,62 @@ namespace Line.Framework.Default.App
                 // OperationCanceledException，并且会把 _disposed 复位。
                 // 那种情况下这个线程仍然「活着」，但这里的调用大多来自应用
                 // 退出路径 —— 抛出去只会让后面的模块得不到释放，
-                // 所以记一笔、留在桶里（进程马上就结束了）。
+                // 所以记一笔、留在表里（进程马上就结束了）。
                 Log.Error(
                     $"[Application] thread {thread.Name} could not stop cleanly "
-                        + $"(still in its bucket): {ex.Message}"
+                        + $"(still registered): {ex.Message}"
                 );
                 return;
             }
 
-            lock (bag.l)
+            lock (threadsLock)
             {
-                bag.threads.Remove(thread);
-                lock (threadBagLock)
-                    if (bag.threads.Count == 0)
-                        _Threads.TryRemove(thread._IntervalInBag, out _);
+                threads.Remove(thread);
+                RebuildThreadSnapshot();
             }
         }
 
-        public bool MultiThread { get; set; } = true;
+        /// <summary>
+        /// 线程模型开关，<b>可热切换</b>（<see cref="OnProcess"/> 每轮实时读取）。
+        /// <para>
+        /// <c>true</c>（默认）：<b>每条注册的线程都跑在自己的 OS 线程上</b>，
+        /// 各自的循环按 <see cref="AppThread.Interval"/> 调用
+        /// <see cref="AppThread.Do"/>。
+        /// </para>
+        /// <para>
+        /// <c>false</c>（单线程模式）：<b>所有能串的活全部串到应用循环上</b>。
+        /// 「有自己线程」的线程也不例外 —— 但它们的 <see cref="AppThread.Do"/>
+        /// 仍在自己那条线程上跑（线程亲和不能被破坏），只是「何时跑」改由
+        /// 应用循环决定：请求 → 跑一轮 → 回报，而且应用循环会<b>等它跑完</b>。
+        /// 于是串行顺序成立，且同一时刻只有一方在跑 <c>Do</c>。
+        /// </para>
+        /// <para>
+        /// 唯一不受本开关影响的是 <see cref="AppThread.RequiresAppThread"/>
+        /// 为真的线程 —— 它们本来就只能在应用线程上（Wayland / Windows 的事件泵）。
+        /// </para>
+        /// <para>
+        /// 注意「有没有自己的线程」是<b>懒创建</b>的：第一次派发时才建
+        /// （<see cref="AppThread.EnsureWorker"/>），之后一直复用。
+        /// 运行期切换 <see cref="MultiThread"/> 只改「这一轮投给谁」。
+        /// </para>
+        /// </summary>
+        public bool MultiThread
+        {
+            get => multiThread;
+            set
+            {
+                if (multiThread == value)
+                    return;
+
+                multiThread = value;
+
+                Log.Info(
+                    $"[Application] Thread mode -> {(value ? "multi (dedicated threads)" : "single (serialized on app loop)")}"
+                );
+            }
+        }
+
+        private volatile bool multiThread = true;
 
         /// <summary>
         /// 全局等待策略。<b>新注册的线程会继承它</b>，改值也会传播到已有线程。
@@ -792,17 +851,12 @@ namespace Line.Framework.Default.App
 
                 // 传播到已注册的线程。逐个改而不是让它们读全局，
                 // 是为了保留「单个线程覆盖」的能力（见 AppThread.CustomSpinThreshold）。
-                lock (threadBagLock)
-                {
-                    foreach (var bag in _Threads.Values)
-                    {
-                        lock (bag.l)
-                        {
-                            foreach (var t in bag.threads)
-                                t.WaitMode = value;
-                        }
-                    }
-                }
+                AppThread[] registered;
+                lock (threadsLock)
+                    registered = threadSnapshot;
+
+                foreach (var t in registered)
+                    t.WaitMode = value;
             }
         }
 
@@ -811,16 +865,34 @@ namespace Line.Framework.Default.App
         public TimeSpan DefaultInterval { get; set; } = TimeSpan.FromMilliseconds(10);
 
         /// <summary>
-        /// 每轮循环的最小休眠。太小会空转吃满一个核，太大会压住帧率上限。
+        /// 每轮循环的最小休眠。<b>默认 0</b>：该干就干，不在调度层人为设下限。
         /// <para>
-        /// 500µs 是折中：Task.Delay 在 Linux 上的实际精度约 1ms，
-        /// 低于它基本等于「不休眠」。真要跑 960fps 得改成忙等（spin），
-        /// 那会占满一整核，不适合默认开启。
+        /// 这一轮睡多久，完全由「最近一个线程什么时候开工」决定
+        /// （<see cref="OnProcess"/> 取各线程 due 的最小值），
+        /// 并以上限 <see cref="DefaultInterval"/> 兜底 —— 否则低频线程
+        /// 会把投递到应用线程的任务（Invoke / AddModule）一起拖住。
+        /// </para>
+        /// <para>
+        /// <b>设成 0 不等于空转</b>：没有线程 due 时 <see cref="OnProcess"/>
+        /// 返回的仍是 DefaultInterval；只有「0.2ms 后的活」这种情形才会
+        /// 立刻再跑一轮，而那一轮本身就是要跑的。
+        /// </para>
+        /// <para>
+        /// 需要省电时把它调大（例如 1ms）即可 —— 那是显式的策略选择，
+        /// 不该由框架替使用者默认。
         /// </para>
         /// </summary>
-        public TimeSpan MinSleep { get; set; } = TimeSpan.FromMicroseconds(500);
+        public TimeSpan MinSleep { get; set; } = TimeSpan.Zero;
 
-        private readonly ConcurrentQueue<AppThread> pendingThreads = [];
+        /// <summary>
+        /// 本轮 due 的线程（<b>复用缓冲</b>，每轮只改前 <c>dueCount</c> 项）。
+        /// <para>
+        /// 用 <see cref="List{T}"/> 而不是 <c>ConcurrentQueue</c>：这里只有
+        /// 应用循环线程自己读写，队列的线程安全开销纯属浪费。
+        /// </para>
+        /// </summary>
+        private readonly List<AppThread> pendingThreads = [];
+
         private readonly List<AppThread> needUpdateTimeSpanGroup = [];
         protected readonly CancellationTokenSource cancellationToken = new();
 
@@ -842,15 +914,24 @@ namespace Line.Framework.Default.App
 
         private int processTicks;
 
+        /// <summary>上一次「OnProcess 慢」告警的时刻（限流用）。</summary>
+        /// <remarks>不能用 <see cref="TimeSpan.MinValue"/>：`time - MinValue` 会溢出。</remarks>
+        private TimeSpan lastSlowProcessLog = TimeSpan.FromSeconds(-10);
+
+        /// <summary>限流窗口内累计的慢轮耗时（诊断用）。</summary>
+        private double lastSlowProcessMs;
+
         public TimeSpan OnProcess()
         {
             if (cancellationToken.IsCancellationRequested)
                 return DefaultInterval;
 
-            if (++processTicks == 1)
+            // 只保留「第一轮跑起来了」这一条。曾经每 5000 轮打一条心跳，
+            // 在不限速（Interval = 0）下循环能跑到十万次/秒 —— 于是变成
+            // 每 20ms 刷一条日志，把真正的信息全冲掉了。
+            // 需要「还活着」的诊断请看慢轮告警（按时间限流），它更有意义。
+            if (processTicks++ == 0)
                 Log.Debug("[Application] OnProcess first run (main-thread tick is live).");
-            else if (processTicks % 5000 == 0)
-                Log.Debug($"[Application] OnProcess has run {processTicks} iterations.");
 
             try
             {
@@ -864,56 +945,34 @@ namespace Line.Framework.Default.App
             if (stopwatch.IsPaused)
                 stopwatch.Start();
             TimeSpan time = stopwatch.Elapsed;
-            pendingThreads.Clear();
 
-            // 串行遍历，不用 Parallel.ForEach：
-            //   1) SDL3 GPU / D3D11 要求 GPU 调用发生在创建设备的线程上，
-            //      并行派发会把 Do 甩到池线程；
-            //   2) bag.threads 是 List，RegisterThreads / 换桶会同时改它，
-            //      无锁并行读会读到中间态。
-            foreach (var bag in _Threads.Values)
+            // 自计时：OnProcess 是唯一的定拍者，它慢了所有线程一起慢。
+            // 正常情况下几微秒；一旦超过 1ms，说明本轮被谁占住了 ——
+            // 不打日志就只能靠猜（这正是「周期卡在 9~10ms」最难查的地方）。
+            var processClock = System.Diagnostics.Stopwatch.GetTimestamp();
+
+            // <b>复用同一份缓冲</b>：OnProcess 每秒要跑上千次，
+            // 每轮 new 一个列表/队列等于给 GC 送工作量。
+            // 这里只做「过期判定」，真正的派发看下面的 due 判断。
+            var snapshot = threadSnapshot;
+            int dueCount = 0;
+
+            // 遍历不加锁、不复制、不排序：快照已经是「按优先级降序」的数组，
+            // 只在注册 / 注销时重建。
+            foreach (var t in snapshot)
             {
-                AppThread[] snapshot;
-                lock (bag.l)
-                    snapshot = [.. bag.threads];
+                if (t._disposed)
+                    continue;
 
-                foreach (var t in snapshot.OrderBy(c => -c.Priority))
-                {
-                    // 独占型线程自己管自己的循环，不参与节拍派发 ——
-                    // 派发它只会重复调用 Do，而 Do 是跑满整个生命周期的长循环。
-                    if (t.IsDedicated)
-                        continue;
+                if (t.Interval > time - t.LastDidTime)
+                    continue;
 
-                    if (t.Doing != null && (t.Doing.IsCompleted || t.Doing.IsCanceled))
-                    {
-                        try
-                        {
-                            t.Doing.GetAwaiter().GetResult();
-                        }
-                        catch (Exception ex)
-                        {
-                            Log.Error($"[{t.GetType().Name}]{ex}");
-                        }
-                        try
-                        {
-                            t.Done(time - t.LastDidTime);
-                        }
-                        catch (Exception ex)
-                        {
-                            Log.Error($"[{t.GetType().Name}]{ex}");
-                        }
-                        t.Doing = null;
-                    }
-                    if (t._disposed)
-                        continue;
-                    var dt = time - t.LastDidTime;
-                    if (t.Interval <= dt)
-                        pendingThreads.Enqueue(t);
-                    t._nextTime = t.LastDidTime + t.Interval;
+                if (dueCount == pendingThreads.Count)
+                    pendingThreads.Add(t);
+                else
+                    pendingThreads[dueCount] = t;
 
-                    if (t.Depends.Length != t.DependCounterNums.Length)
-                        t.DependCounterNums = [.. t.Depends.Select(c => c.DoneCounter)];
-                }
+                dueCount++;
             }
 
             needUpdateTimeSpanGroup.Clear();
@@ -926,12 +985,28 @@ namespace Line.Framework.Default.App
             // 自激式增长。表现是所有投递到应用线程的任务都要等几秒到几分钟，
             // 而任务本身只需几毫秒；日志上看起来像「每轮翻倍」。
             TimeSpan nowElapsed = stopwatch.Elapsed;
-            TimeSpan allowSleep = default;
 
-            foreach (var i in pendingThreads.OrderBy(c => c._nextTime))
+            // ⚠️ 不能用 `allowSleep == default` 当「还没算过」的哨兵：
+            // Interval = 0（不限速的线程）算出来的 due 就是 0，与哨兵撞车，
+            // 结果会被下面那行当成“没人 due”覆盖成 DefaultInterval ——
+            // 不限速的线程于是变成每 10ms 才跑一次。用独立标志位。
+            TimeSpan allowSleep = default;
+            bool haveDue = false;
+
+            // dueCount 是上面填进 pendingThreads 的有效条数（缓冲是复用的，
+            // 不能用 pendingThreads.Count —— 它只增不减）。
+            for (int pi = 0; pi < dueCount; pi++)
             {
+                var i = pendingThreads[pi];
+
                 if (i.Interval != i._IntervalInBag)
                     needUpdateTimeSpanGroup.Add(i);
+                // 首次派发前还没有依赖快照（DependCounterNums 为空）。
+                // 先以“依赖的当前计数”为基线：依赖跑过一轮、计数变化之后，
+                // 本线程才会被放行。不初始化就直接下标会越界，线程永远起不来。
+                if (i.DependCounterNums.Length != i.Depends.Length)
+                    i.DependCounterNums = [.. i.Depends.Select(c => c.DoneCounter)];
+
                 int idx = 0;
                 foreach (var d in i.Depends)
                 {
@@ -944,37 +1019,119 @@ namespace Line.Framework.Default.App
                 continue;
                 nx:
                 ;
-                if (i.Doing != null && MultiThread)
+                // <b>这一轮投给谁</b>（每轮实时判断，所以 MultiThread 可热切换）：
+                //
+                //   onOwnThread = 多线程模式 || RequiresOwnThread（且不能是应用线程专属）
+                //
+                // 投给自己的线程时：多线程模式下发起后不等（各跑各的）；
+                // 单线程模式下等它跑完（串行顺序成立，而线程归属不变）。
+                bool onOwnThread = !i.RequiresAppThread && (multiThread || i.RequiresOwnThread);
+
+
+                if (onOwnThread)
+                {
+                    bool wait = !multiThread;
+
+                    if (i.RunRound(wait, cancellationToken.Token))
+                    {
+                        // 本轮的完成由那条线程自己回调 Done（见 RunWorker），
+                        // 这里只更新调度用的时间戳。
+                        i.DoneCounter++;
+
+                        // 线程补偿：把最近一轮超出 Interval 的耗时从下一拍的
+                        // 到期时间里扣掉，也就是让下一次派发提前。
+                        //
+                        // 只在多线程下做：单线程是同步派发，下一拍本来就以
+                        // 「本轮结束」为起点，再提前就会把周期压短。
+                        // LastRoundExtra 已夹在 [0, Interval]，所以最长只是
+                        // 「提前一个周期」（等价于立刻再跑）。
+                        var extra =
+                            multiThread && i.CompensateExtraTime
+                                ? i.LastRoundExtra
+                                : TimeSpan.Zero;
+
+                        // 间隔可能在测量之后被改小：按当前 Interval 再夹一次。
+                        if (extra > i.Interval)
+                            extra = i.Interval;
+                        if (extra < TimeSpan.Zero)
+                            extra = TimeSpan.Zero;
+
+                        i.LastDidTime = stopwatch.Elapsed - extra;
+                    }
+                    else
+                    {
+                        // 没跑成（线程起不来 / 上一轮还在跑）：不补偿 —— 这一拍
+                        // 根本没执行，没有可依据的额外耗时；下一轮会按原节拍再试。
+                        i.LastDidTime = stopwatch.Elapsed;
+                    }
+
+                    TimeSpan dueOwn = i.LastDidTime + i.Interval - nowElapsed;
+                    if (!haveDue || allowSleep > dueOwn)
+                    {
+                        allowSleep = dueOwn;
+                        haveDue = true;
+                    }
+
                     continue;
-                i.tokenSource.TryReset();
-                if (MultiThread)
-                {
-                    i.Doing = i.Do(i.tokenSource.Token);
                 }
-                else
+
+                // 那条线程正跑着自己的一轮（刚切到单线程时可能有一轮在飞）：
+                // 跳过这一拍，别让同一个 Do 并发执行。
+                // 注意判 IsRoundInFlight 而不是 Doing —— 后者对「有线程」的
+                // 线程是整条 worker 的 Task，永远非 null。
+                if (i.IsRoundInFlight)
+                    continue;
+
+                i.tokenSource.TryReset();
+
+                // 没有自己的线程：只能在应用循环上原地跑。
+                // 第一次派发时认领当前线程，于是 OnThread / Invoke 都指向它
+                // （否则 Invoke 会入队等一条并不存在的线程来取）。
+                i.AdoptCurrentThread();
+
+                // <b>日志名按作用域切换</b>：串行模式下所有逻辑线程共用应用循环
+                // 这一条 OS 线程，而日志登记表是按线程 ID 索引的 ——
+                // 不切换的话，最后一个登记的名字（通常是最先派发的输入泵）
+                // 会把整条线程的日志都盖成「InputThread」。
+                var previousName = Log.SwapThreadName(i.Name);
+
+                try
                 {
-                    try
-                    {
-                        if (i.Doing == null)
-                            i.Do(i.tokenSource.Token).GetAwaiter().GetResult();
-                        else
-                        {
-                            i.Doing.GetAwaiter().GetResult();
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error($"[{i.GetType().Name}]{ex}");
-                    }
-                    i.Doing = null;
-                    try
-                    {
-                        i.Done(stopwatch.Elapsed - i.LastDidTime);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error($"[{i.GetType().Name}]{ex}");
-                    }
+                    // <b>先泵邮箱</b>：这一轮就占了整条应用循环，期间没有别人
+                    // 替它取邮箱。漏掉这一句的后果是 `thread.Invoke(...)`
+                    // 永久阻塞（Invoke 默认不设超时）。
+                    i.ProcessMessages();
+
+                    // 记时：内联 Do 期间应用循环什么都不能做（含事件泵），
+                    // 慢一轮就等于输入卡一轮。超过 1s 说明有人把重活放进了 Do。
+                    var doClock = System.Diagnostics.Stopwatch.StartNew();
+
+                    var round = i.Do(i.tokenSource.Token);
+                    round?.GetAwaiter().GetResult();
+
+                    if (doClock.Elapsed > TimeSpan.FromSeconds(1))
+                        Log.Warning(
+                            $"[{i.GetType().Name}] Inline Do for '{i.Name}' took "
+                                + $"{doClock.ElapsedMilliseconds}ms; the app loop (including event pump) was blocked."
+                        );
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"[{i.GetType().Name}]{ex}");
+                }
+
+                try
+                {
+                    i.Done(stopwatch.Elapsed - i.LastDidTime);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"[{i.GetType().Name}]{ex}");
+                }
+                finally
+                {
+                    // 换回应用循环自己的名字（通常是 "App"）。
+                    Log.SwapThreadName(previousName);
                 }
                 i.DoneCounter++;
                 i.LastDidTime = stopwatch.Elapsed;
@@ -990,35 +1147,41 @@ namespace Line.Framework.Default.App
 
                 // 相对时长：离下一次该跑还有多久。
                 TimeSpan due = i.LastDidTime + i.Interval - nowElapsed;
-                if (allowSleep == default || allowSleep > due)
+                if (!haveDue || allowSleep > due)
+                {
                     allowSleep = due;
+                    haveDue = true;
+                }
             }
+
+            // 间隔变过的线程：只需要记住新值（派发直接读 Interval，不再分桶）。
             foreach (var i in needUpdateTimeSpanGroup)
-            {
-                var n = i.Interval;
-                if (i._IntervalInBag == n)
-                    continue;
-                if (!_Threads.TryGetValue(i._IntervalInBag, out var bag))
-                    continue;
-                lock (bag.l)
-                {
-                    bag.threads.Remove(i);
-                    if (bag.threads.Count == 0)
-                        lock (threadBagLock)
-                            _Threads.TryRemove(i._IntervalInBag, out _);
-                }
-                lock (threadBagLock)
-                {
-                    if (!_Threads.TryGetValue(n, out bag))
-                        bag = new(new(), []);
-                    _Threads.TryAdd(n, bag);
-                }
-                lock (bag.l)
-                    bag.threads.Add(i);
                 i._IntervalInBag = i.Interval;
+
+            // <b>「这一轮没有线程到期」不等于「未来 DefaultInterval 都没事」</b>。
+            //
+            // 循环的等待目标是一层层累加的（RunLoop 里的 target += st），而实际
+            // 醒来时刻总会比 target 早/晚几微秒；上一轮派发也会消耗掉一点时间。
+            // 于是经常出现：醒来时每个线程都只差 1~10µs 才到期，dueCount == 0。
+            // 此时若退回 DefaultInterval（10ms），这点相位误差就被放大成
+            // <b>所有线程一起停摆 10ms</b> —— 表现为周期稳定地掉到 ~100Hz，
+            // 两条计时曲线同时出 10~20ms 的尖峰。
+            //
+            // 正确做法是把「所有线程里最近的一次到期」当作睡眠时长：
+            // 差 2µs 就 2µs 后回来（RunLoop 会夹到 0，立刻再跑一轮），
+            // DefaultInterval 只作为上限兜底，而不是「无事可做」的默认值。
+            TimeSpan nextDue = DefaultInterval;
+            foreach (var t in snapshot)
+            {
+                if (t._disposed)
+                    continue;
+
+                var remaining = t.LastDidTime + t.Interval - nowElapsed;
+                if (remaining < nextDue)
+                    nextDue = remaining;
             }
-            if (allowSleep == default)
-                allowSleep = DefaultInterval;
+
+            allowSleep = nextDue;
 
             // <b>睡眠上限</b>：这一轮睡多久，决定了
             //   - 投递到应用线程的任务（Invoke / AddModule）最晚多久被处理；
@@ -1026,10 +1189,32 @@ namespace Line.Framework.Default.App
             // 若不加限制，一个 Interval = 5s 的线程会把整轮睡眠拉到 5s，
             // 期间所有 Invoke 都要干等 —— 加载期表现为「几十秒没反应」。
             //
-            // 上限取 DefaultInterval（10ms）：对高频线程没有影响
-            //（它们的 due 更短，取 min 会赢），对低频线程只是多醒几次。
+            // <b>下限是 0</b>（见 Application.MinSleep）：有活就立刻跑。
+            // 对 Interval = 0 的线程，due 恒为 0，于是这里返回 0 ——
+            // 调用方下一轮不等待，直接再跑一遍，正是「不限速」的意思。
             if (allowSleep > DefaultInterval)
                 allowSleep = DefaultInterval;
+
+            // 慢轮告警（限流：2s 一次）。它同时解释了「所有线程的周期都变长」。
+            double processMs =
+                (System.Diagnostics.Stopwatch.GetTimestamp() - processClock)
+                * 1000.0
+                / System.Diagnostics.Stopwatch.Frequency;
+
+            if (processMs >= 1.0)
+            {
+                lastSlowProcessMs += processMs;
+                if (time - lastSlowProcessLog > TimeSpan.FromSeconds(2))
+                {
+                    lastSlowProcessLog = time;
+                    Log.Warning(
+                        $"[Application] OnProcess took {processMs:0.00}ms"
+                            + $" (due={dueCount}/{snapshot.Length}, "
+                            + $"multi={multiThread}, cumulative {lastSlowProcessMs:0.0}ms)."
+                    );
+                    lastSlowProcessMs = 0;
+                }
+            }
 
             return allowSleep;
         }

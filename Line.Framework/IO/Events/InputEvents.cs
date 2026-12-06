@@ -61,7 +61,8 @@ public sealed class MouseMotionEvent : IWindowEvent
         TimeSpan time,
         Vector2 position,
         Vector2 delta,
-        MouseButtons buttons
+        MouseButtons buttons,
+        bool isTouch = false
     )
     {
         Window = window;
@@ -69,6 +70,7 @@ public sealed class MouseMotionEvent : IWindowEvent
         Position = position;
         Delta = delta;
         Buttons = buttons;
+        IsTouch = isTouch;
     }
 
     public IWindow Window { get; }
@@ -83,6 +85,16 @@ public sealed class MouseMotionEvent : IWindowEvent
 
     /// <summary>此刻按下的鼠标键集合。</summary>
     public MouseButtons Buttons { get; }
+
+    /// <summary>
+    /// 这个事件是否由触摸转换而来。
+    /// <para>
+    /// 嵌套窗口会把触摸转成鼠标事件（内部 UI 只认识鼠标），但手势语义
+    /// 仍应区分触摸与鼠标（例如触摸需要长按才能拖选）。用这个标记携带
+    /// 原始指针类型，而不是让消费方猜。
+    /// </para>
+    /// </summary>
+    public bool IsTouch { get; }
 }
 
 /// <summary>鼠标按键按下 / 松开。</summary>
@@ -94,7 +106,8 @@ public sealed class MouseButtonEvent : IWindowEvent
         MouseButton button,
         bool isDown,
         Vector2 position,
-        byte clickCount
+        byte clickCount,
+        bool isTouch = false
     )
     {
         Window = window;
@@ -103,6 +116,7 @@ public sealed class MouseButtonEvent : IWindowEvent
         IsDown = isDown;
         Position = position;
         ClickCount = clickCount;
+        IsTouch = isTouch;
     }
 
     public IWindow Window { get; }
@@ -118,6 +132,9 @@ public sealed class MouseButtonEvent : IWindowEvent
 
     /// <summary>连击计数（1 = 单击，2 = 双击）。后端不支持时为 1。</summary>
     public byte ClickCount { get; }
+
+    /// <summary>这个事件是否由触摸转换而来（见 <see cref="MouseMotionEvent.IsTouch"/>）。</summary>
+    public bool IsTouch { get; }
 }
 
 /// <summary>鼠标滚轮。</summary>

@@ -7,7 +7,7 @@ namespace Line.Framework.Graphics;
 /// 其余字段留默认值时后端会按「二维、单层、单 mip、单采样」处理。
 /// </para>
 /// </summary>
-public struct TextureCreateInfo
+public struct TextureCreateInfo : IEquatable<TextureCreateInfo>
 {
     /// <summary>宽度（纹素）。</summary>
     public uint Width { get; set; }
@@ -39,4 +39,40 @@ public struct TextureCreateInfo
     /// <see cref="TextureUsage.Sampled"/>），否则绑定时会被拒绝。
     /// </summary>
     public TextureUsage Usage { get; set; }
+
+    /// <inheritdoc/>
+    public readonly bool Equals(TextureCreateInfo other) =>
+        other.Width == Width
+        && other.Height == Height
+        && other.ArrayLayers == ArrayLayers
+        && other.MipLevels == MipLevels
+        && other.Depth == Depth
+        && other.Type == Type
+        && other.Format == Format
+        && other.SampleCount == SampleCount
+        && other.Usage == Usage;
+
+    /// <inheritdoc/>
+    public readonly override bool Equals(object obj) =>
+        obj is TextureCreateInfo other && Equals(other);
+
+    /// <inheritdoc/>
+    public readonly override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Width);
+        hash.Add(Height);
+        hash.Add(ArrayLayers);
+        hash.Add(MipLevels);
+        hash.Add(Depth);
+        hash.Add(Type);
+        hash.Add(Format);
+        hash.Add(SampleCount);
+        hash.Add(Usage);
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(TextureCreateInfo a, TextureCreateInfo b) => a.Equals(b);
+
+    public static bool operator !=(TextureCreateInfo a, TextureCreateInfo b) => !a.Equals(b);
 }

@@ -180,7 +180,7 @@ void main()
             // 提前 return 等于把「没有东西要画」当成「这一帧不呈现」——
             // 在 Wayland 下 surface 拿不到第一个 buffer 就不会被映射，
             // 表现是窗口根本不存在，而不是空窗口。
-            BuildVertexData(vertices, width, height);
+            BuildVertexData(vertices, ResolveContentSize(width, height));
 
             bool hasGeometry = gpuVertices.Count > 0;
 
@@ -213,24 +213,35 @@ void main()
         }
 
         /// <summary>
-        /// 像素坐标 → NDC，并回填空资源集。
+        /// 顶点坐标所表示的“内容空间”尺寸，用于像素 → NDC 换算。
+        /// <para>
+        /// 默认是目标像素尺寸（顶点即像素）。UI 这类自己定义坐标系的绘制方
+        /// 可以覆盖成「UI 空间尺寸」—— 于是顶点从 arena 到 NDC 只需要一次乘法，
+        /// 中间不再有“先把坐标换算成像素”的全量拷贝。
+        /// </para>
+        /// </summary>
+        protected virtual Vector2 ResolveContentSize(uint targetWidth, uint targetHeight) =>
+            new(targetWidth, targetHeight);
+
+        /// <summary>
+        /// 内容坐标 → NDC，并回填空资源集。
         /// <para>
         /// <b>Y 轴要翻转</b>：<see cref="Vertex.Position"/> 是左上原点到下的屏幕坐标，
         /// NDC 的原点在中间且 Y 向上。
         /// </para>
         /// <para>
-        /// 尺寸用 <paramref name="width"/>/<paramref name="height"/>（像素），
-        /// 不用逻辑尺寸 —— HiDPI 下两者不同。
+        /// 尺寸用内容空间（<paramref name="contentSize"/>），不是像素 ——
+        /// HiDPI 下两者不同，见 <see cref="ResolveContentSize"/>。
         /// </para>
         /// </summary>
-        private void BuildVertexData(ReadOnlySpan<Vertex> vertices, uint width, uint height)
+        private void BuildVertexData(ReadOnlySpan<Vertex> vertices, Vector2 contentSize)
         {
             gpuVertices.Clear();
             batches.Clear();
             batchStarts.Clear();
 
-            float scaleX = 2f / width;
-            float scaleY = 2f / height;
+            float scaleX = 2f / contentSize.X;
+            float scaleY = 2f / contentSize.Y;
 
             IResourceSet current = null;
             bool started = false;

@@ -22,6 +22,14 @@ internal class LogEntry
     public LogLevel Level { get; }
     public string Message { get; }
     public DateTime Time { get; }
+
+    /// <summary>
+    /// 输出方括号里的前一半：<b>线程名优先，方法名兜底</b>。
+    /// <para>
+    /// 取值在 <see cref="Log.Enqueue"/> 里决定（必须在那条线程上取）：
+    /// 产生日志的线程有名字就用它，否则用 <c>[CallerMemberName]</c> 的方法名。
+    /// </para>
+    /// </summary>
     public string Source { get; }
 
     /// <summary>
@@ -261,7 +269,91 @@ public static class Log
     {
         if (level < s_minLevel)
             return; // 低于设定级别直接丢弃
-        s_queue.Enqueue(new LogEntry(level, msg, source, DateTime.Now, 0, foldKey));
+
+        // 必须在<b>这里</b>解析来源，不能等到消费者线程再算：那条线程是日志
+        // 工作线程，跟产生这条日志的线程根本不是同一条。
+        s_queue.Enqueue(
+            new LogEntry(level, msg, ResolveSource(source), DateTime.Now, 0, foldKey)
+        );
+    }
+
+    // ---------- 线程名 ----------
+    //
+    // 目标：括号里尽可能显示「哪条线程」，只有实在不知道时才退回方法名。
+
+    /// <summary>
+    /// 线程 ID → 显示名。用登记表而不是只读 <see cref="Thread.Name"/>，原因是：
+    /// <c>Task.Factory.StartNew(..., LongRunning)</c> 起的线程已经被运行时
+    /// 命名成 ".NET Long Running Task"，而 <c>Thread.Name</c> <b>只允许赋值一次</b>，
+    /// 想改成自己的名字会抛 <see cref="InvalidOperationException"/>。
+    /// </summary>
+    private static readonly ConcurrentDictionary<int, string> s_threadNames = new();
+
+    /// <summary>
+    /// 给<b>当前线程</b>登记一个显示名（日志里优先用它）。
+    /// <para>
+    /// 框架内部由 <c>AppThread</c> 在自己启动时调用；使用方给自己的线程起名
+    /// 也可以直接调它，比 <c>Thread.Name</c> 更可靠（不受上面那条限制）。
+    /// </para>
+    /// </summary>
+    public static void BindCurrentThread(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return;
+
+        s_threadNames[Environment.CurrentManagedThreadId] = name;
+    }
+
+    /// <summary>取消当前线程的登记（线程退出前调用，避免 ID 复用后串名）。</summary>
+    public static void UnbindCurrentThread() =>
+        s_threadNames.TryRemove(Environment.CurrentManagedThreadId, out _);
+
+    /// <summary>
+    /// 切换当前线程的显示名，返回切换前的名字（可能为 <c>null</c>）。
+    /// <para>
+    /// 给<b>一条 OS 线程上轮流跑多个逻辑线程</b>的场景用（串行/单线程模式）：
+    /// 那种情况下所有逻辑线程共用同一条 OS 线程，而登记表是按线程 ID 索引的 ——
+    /// 谁最后登记，整条线程的日志就都变成谁的名字。所以要在派发前后
+    /// 「换上 → 干活 → 换回」，像作用域一样。
+    /// </para>
+    /// <para>
+    /// 传 <c>null</c>/空串表示清除当前登记。
+    /// </para>
+    /// </summary>
+    public static string SwapThreadName(string name)
+    {
+        int id = Environment.CurrentManagedThreadId;
+        s_threadNames.TryGetValue(id, out var previous);
+
+        if (string.IsNullOrEmpty(name))
+            s_threadNames.TryRemove(id, out _);
+        else
+            s_threadNames[id] = name;
+
+        return previous;
+    }
+
+    /// <summary>
+    /// 运行时给线程起的通用名字 —— 对所有同类线程都相同，没有区分度，
+    /// 一律当作「没有名字」。包括 ".NET Long Running Task"、".NET TP Worker" 等。
+    /// </summary>
+    private static bool IsRuntimeDefaultThreadName(string name) =>
+        name.StartsWith(".NET ", StringComparison.Ordinal);
+
+    /// <summary>决定括号里的前半部分：登记名 → OS 线程名 → 调用方方法名。</summary>
+    private static string ResolveSource(string member)
+    {
+        // ① 显式登记（框架的 AppThread 都走这条）。
+        if (s_threadNames.TryGetValue(Environment.CurrentManagedThreadId, out var bound))
+            return bound;
+
+        // ② OS 线程名，但跳过运行时给的通用名。
+        var threadName = Thread.CurrentThread.Name;
+        if (!string.IsNullOrEmpty(threadName) && !IsRuntimeDefaultThreadName(threadName))
+            return threadName;
+
+        // ③ 兜底：调用方方法名（[CallerMemberName]）。
+        return member;
     }
 
     /// <summary>

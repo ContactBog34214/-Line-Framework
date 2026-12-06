@@ -42,18 +42,22 @@ namespace Line.Framework.Default.App.Modules.IO
         public virtual bool EnableEventOutput { get; set; }
 
         /// <summary>
-        /// 是否用独占线程泵事件。
+        /// 是否允许在独立线程上泵事件。
         /// <para>
         /// <b>null（默认）= 按平台 + 驱动自动选</b>：
         /// </para>
         /// <list type="bullet">
         /// <item><b>Linux + X11</b>：<c>true</c>。X11 协议允许任意线程收发，
-        ///       单独开线程泵事件不会与渲染抢占，输入延迟不再等于帧时长。</item>
+        ///       泵事件不占应用循环，输入延迟不再等于帧时长。</item>
         /// <item><b>Linux + Wayland</b>：<c>false</c>。见下方说明，
         ///       这里跨线程泵会直接卡死。</item>
         /// <item><b>其他平台</b>：<c>false</c>。SDL 没有承诺
         ///       <c>SDL_PumpEvents</c> 可跨线程，Windows 上明确要求主线程。</item>
         /// </list>
+        /// <para>
+        /// 注意这只影响「能不能用自己的线程」：<c>false</c> 时事件泵仍在跑，
+        /// 只是留在应用循环上（见 <c>InputEventThread.RequiresAppThread</c>）。
+        /// </para>
         /// <para>
         /// <b>Wayland 为什么必须单线程泵</b>：<c>wl_display</c> 的事件队列
         /// 与线程绑定。窗口在应用线程创建，那么 <c>configure</c> 事件必须由
@@ -93,7 +97,7 @@ namespace Line.Framework.Default.App.Modules.IO
         }
 
         /// <summary>
-        /// 事件泵的轮询间隔（**独占模式**下有效，见 <see cref="MultiThreadPumpEvents"/>）。
+        /// 事件泵的轮询间隔（仅当它能拥有自己的线程时有效，见 <see cref="MultiThreadPumpEvents"/>）。
         /// <para>
         /// SDL 没有可等待的事件句柄，只能轮询。默认 1ms 是「尽量及时」的值：
         /// 调大直接增加输入延迟；调小<b>不会更快</b> —— 内核定时器粒度就在
@@ -110,26 +114,38 @@ namespace Line.Framework.Default.App.Modules.IO
             get => eventPumpInterval;
             set
             {
-                // 下限 1ms：更小的值没有意义（见上方说明），而且会让自旋占比失控。
-                if (value < TimeSpan.FromMilliseconds(1))
-                    value = TimeSpan.FromMilliseconds(1);
+                // 负值按 0 处理（0 = 连续泵，不设人为下限）。
+                //
+                // 这里曾经把下限钳在 1ms，于是 `EventPumpInterval = 0.8ms`
+                // 静默变成 1ms —— 调用方以为自己调了，实际没生效，
+                // 排查输入延迟时会一直对不上账。下限归调度层
+                //（Application.MinSleep，默认 0）决定，本模块不擅自加阀。
+                if (value < TimeSpan.Zero)
+                    value = TimeSpan.Zero;
 
                 if (value == eventPumpInterval)
                     return;
 
                 eventPumpInterval = value;
 
-                // 运行期改动立即生效：直接改线程的节拍即可，
-                // Application 会按新 Interval 重新分桶。
-                if (EventThread != null)
-                    EventThread.Interval = value;
+                // 泵线程现在归 <c>InputModule</c>：这里只发通知，由它改自己的节拍。
+                PumpIntervalChanged?.Invoke(value);
             }
         }
 
+        /// <summary>
+        /// 泵间隔变化（<see cref="EventPumpInterval"/> 被改时触发）。
+        /// <para>
+        /// 用回调而不是让调用方持有线程引用：线程归 InputModule 所有，
+        /// 而「间隔该多小」这个策略归窗口（只有它知道平台与驱动）。
+        /// </para>
+        /// </summary>
+        internal Action<TimeSpan> PumpIntervalChanged;
+
         private TimeSpan eventPumpInterval = TimeSpan.FromMilliseconds(1);
 
-        /// <summary>泵事件并分发的线程；无窗口时为 null。</summary>
-        public WindowEventThread EventThread { get; protected set; }
+        /// <summary>把窗口操作队列排空到应用线程的线程（仅独立事件泵时需要）。</summary>
+        private WindowActionThread windowActionThread;
 
         protected WindowModule(WindowCreateInfo createInfo)
         {
@@ -156,34 +172,67 @@ namespace Line.Framework.Default.App.Modules.IO
                     + $"driver={SDL3.SDL.GetCurrentVideoDriver()}"
             );
 
-            // 事件泵 + 分发。
-            //
-            // 必须是独立节拍而不是「谁想起来谁泵」：SDL 的事件队列是进程级的，
-            // 而 Wayland 下窗口要收到 configure 才会被映射 —— 那些事件只能靠
-            // PumpEvents 取，晚一步就是「窗口不出现」。
-            //
-            // 至于是「独占线程」还是「Application 循环上的节拍」，
-            // 由 <see cref="UseDedicatedEventThread"/> 决定（见属性说明）。
-            var dedicated = UseDedicatedEventThread;
-            EventThread = new WindowEventThread(this)
-            {
-                Priority = 200,
-                Interval = EventPumpInterval,
-                ForceDedicated = dedicated,
-            };
-            TargetApplication.RegisterThreads([EventThread]);
+            // 事件泵不在这里：泵线程归 InputModule（见其 InputEventThread）。
+            // 本模块只负责「怎么泵一次」（PumpAndDispatch）与「该多快泵」（EventPumpInterval）。
+            // 这样拆的理由：窗口后端只知道自己有什么限制（Wayland 不能跨线程泵），
+            // 而输入层才知道「多久泵一次才够及时」。
 
-            Log.Debug(
-                $"[{GetType().Name}] event pump: "
-                    + $"mode={(dedicated ? "dedicated-thread" : "app-loop-tick")}, "
-                    + $"interval={EventPumpInterval.TotalMilliseconds:0.##}ms, "
-                    + $"source={(MultiThreadPumpEvents is null ? "auto" : "explicit")}, "
-                    + $"driver={SDL3.SDL.GetCurrentVideoDriver()}"
-            );
+            // 事件泵能跑在独立线程上时（X11），PumpEvents 不再经过应用线程，
+            // 窗口操作队列如果跟着它排空，SDL 调用就落在了错误的线程上。
+            // 另起一条必须留在应用线程的线程，专门把队列排空。
+            if (Window is SDL3Window sdl3Window && UseDedicatedEventThread)
+            {
+                windowActionThread = new WindowActionThread(sdl3Window) { Priority = 300 };
+                TargetApplication?.RegisterThreads([windowActionThread]);
+            }
+        }
+
+        protected internal override void OnShutdown()
+        {
+            StopWindowActionThread();
+            base.OnShutdown();
+        }
+
+        private void StopWindowActionThread()
+        {
+            if (windowActionThread == null)
+                return;
+
+            TargetApplication?.UnRegisterThread(windowActionThread);
+            windowActionThread = null;
         }
 
         /// <summary>
-        /// 泵一次事件并分发出去。由 <see cref="WindowEventThread"/> 每轮调用。
+        /// 在应用线程上排空 <see cref="SDL3Window"/> 的窗口操作队列。
+        /// <para>
+        /// 只在事件泵拥有独立线程时需要 —— 那时 <c>PumpEvents</c> 不是创建窗口的
+        /// 那条线程，队列不能跟着它在输入线程上执行。
+        /// </para>
+        /// </summary>
+        private sealed class WindowActionThread(SDL3Window window) : AppThread
+        {
+            public override bool RequiresAppThread => true;
+
+            public override bool CompensateExtraTime => false;
+
+            public override required int Priority { get; set; }
+
+            public override TimeSpan Interval { get; set; } = TimeSpan.FromMilliseconds(2);
+
+            protected internal override void OnStart() { }
+
+            protected internal override Task Do(CancellationToken token)
+            {
+                window.DrainWindowThreadActions();
+                return Task.CompletedTask;
+            }
+
+            protected override void OnDispose() { }
+        }
+
+        /// <summary>
+        /// 泵一次事件并分发出去。由 <c>InputModule</c> 的泵线程每轮调用 ——
+        /// 本模块不再持有线程，「什么时候泵」归输入层。
         /// </summary>
         internal async Task PumpAndDispatch()
         {
@@ -229,138 +278,14 @@ namespace Line.Framework.Default.App.Modules.IO
 
         protected abstract IWindow CreateWindow(WindowCreateInfo createInfo);
 
-        /// <summary>
-        /// <b>拆除第一步：停掉事件泵。</b>
-        /// <para>
-        /// 事件分发会回调到 UI / 输入模块，而在资源被释放之后再分发事件
-        /// 就是「对已死的字体 / 纹理动手」。所以必须在任何资源释放之前停掉。
-        /// </para>
-        /// </summary>
-        protected internal override void OnShutdown()
-        {
-            StopEventThread();
-            base.OnShutdown();
-        }
-
-        private void StopEventThread()
-        {
-            if (EventThread == null)
-                return;
-
-            TargetApplication?.UnRegisterThread(EventThread);
-            EventThread = null;
-        }
-
         protected override void OnDispose()
         {
             // 幂等：正常路径上 OnShutdown 已经停过了。
-            StopEventThread();
+            StopWindowActionThread();
 
             Window?.Dispose();
             Window = null;
         }
-    }
-
-    /// <summary>
-    /// 窗口事件线程：泵事件 → 逐条分发。
-    /// <para>
-    /// <b>两种运行模式</b>，由 <see cref="WindowModule.MultiThreadPumpEvents"/> 决定：
-    /// </para>
-    /// <list type="bullet">
-    /// <item><b>独占线程</b>（<c>IsDedicated = true</c>）：自己写循环，
-    ///       每轮泵一次、休眠 <see cref="AppThread.Interval"/>。
-    ///       渲染一帧要几十毫秒（等交换链图像），分开之后两者互不阻塞。</item>
-    /// <item><b>节拍型</b>（<c>IsDedicated = false</c>）：<see cref="Do"/> 只跑一轮，
-    ///       由 <see cref="Application.OnProcess"/> 派发，跑在 Application 的循环线程上。
-    ///       用于 SDL 没有承诺可以跨线程泵事件的平台（Windows 要求主线程）。</item>
-    /// </list>
-    /// </summary>
-    public sealed class WindowEventThread : AppThread
-    {
-        private readonly WindowModule module;
-
-        /// <summary>
-        /// 强制指定的模式；<c>null</c> 表示按平台默认（这里恒为独占，
-        /// 由 <see cref="WindowModule"/> 显式传值覆盖）。见 <see cref="IsDedicated"/>。
-        /// </summary>
-        public bool? ForceDedicated { get; set; }
-
-        public override bool IsDedicated => ForceDedicated ?? true;
-
-        public WindowEventThread(WindowModule module)
-        {
-            this.module = module ?? throw new ArgumentNullException(nameof(module));
-            // 实际间隔由 WindowModule.EventPumpInterval 决定，那里会显式赋值；
-            // 这里只是给一个合法的初值（required 成员 / 分桶用）。
-            Interval = TimeSpan.FromMilliseconds(1);
-        }
-
-        protected internal override void OnStart() { }
-
-        protected internal override Task Do(CancellationToken token)
-        {
-            // 节拍型：只跑一轮，交给 Application 定时重复调用。
-            if (!IsDedicated)
-                return module.PumpAndDispatch();
-
-            // 独占型：自己跑满整个生命周期。
-            RunDedicatedLoop(token);
-            return Task.CompletedTask;
-        }
-
-        /// <summary>
-        /// 独占循环。<b>完全同步</b> —— 这一点是硬要求，见下方说明。
-        /// </summary>
-        private void RunDedicatedLoop(CancellationToken token)
-        {
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-
-            // 目标时刻累加（不是「现在 + Interval」），避免每轮误差累积。
-            var target = Interval;
-
-            while (!token.IsCancellationRequested)
-            {
-                // 邮箱优先：窗口操作（raise / 图标 / 属性）必须在这条线程上。
-                ProcessMessages();
-
-                try
-                {
-                    // <b>不能用 await</b>：没有 SynchronizationContext 时，
-                    // await 之后的续体会跑到线程池上 —— 于是后续的
-                    // ProcessMessages / PumpEvents 都不在 ThreadId 所宣称的
-                    // 线程上。后果有两层：
-                    //   1. Wayland / Windows 要求事件泵固定在特定线程，
-                    //      线程漂移会让 PumpEvents 行为未定义；
-                    //   2. 处理器里若调 EventThread.Invoke，OnThread 会判成
-                    //      false → 入队后等待，而只有本循环会取邮箱 →
-                    //      自我死锁。
-                    //
-                    // 阻塞等待（GetResult）只是把「循环暂停」变成「线程暂停」：
-                    // 两种情况都拿不到邮箱，但这里至少保住了线程归属。
-                    // 处理器应当避免长时间的异步等待。
-                    module.PumpAndDispatch().GetAwaiter().GetResult();
-                }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    Log.Error($"[{Name}] event pump threw: {ex}");
-                }
-
-                // 精确节拍（粗睡 + 自旋）。不用 Task.Delay：它的系统粒度会让
-                // 实际间隔在 1ms / 2ms 之间跳，输入延迟跟着忽大忽小。
-                if (!HibernateUntil(clock, target, token))
-                    break;
-
-                target += Interval;
-                if (target < clock.Elapsed)
-                    target = clock.Elapsed + Interval;
-            }
-        }
-
-        protected override void OnDispose() { }
     }
 
     /// <summary>SDL3 窗口。</summary>

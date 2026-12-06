@@ -14,7 +14,7 @@ namespace Line.Framework.Graphics
     /// <c>createInfo.Target = source;</c>；需要两者都给时用构造器。
     /// </para>
     /// </summary>
-    public readonly struct SwapchainTarget
+    public readonly struct SwapchainTarget : IEquatable<SwapchainTarget>
     {
         public SwapchainTarget(IWindow window, SwapchainSource source)
         {
@@ -61,12 +61,37 @@ namespace Line.Framework.Graphics
         /// </summary>
         public static implicit operator SwapchainTarget(SwapchainSource source) =>
             new(null, source);
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// <see cref="Window"/> 按引用比较（同一个窗口对象），
+        /// <see cref="Source"/> 按值比较（两个原生句柄 + 类型）。
+        /// </remarks>
+        public bool Equals(SwapchainTarget other) =>
+            ReferenceEquals(other.Window, Window) && other.Source.Equals(Source);
+
+        /// <inheritdoc/>
+        public override bool Equals(object obj) =>
+            obj is SwapchainTarget other && Equals(other);
+
+        /// <inheritdoc/>
+        public override int GetHashCode()
+        {
+            var hash = new HashCode();
+            hash.Add(GraphicsEquality.RefHash(Window));
+            hash.Add(Source);
+            return hash.ToHashCode();
+        }
+
+        public static bool operator ==(SwapchainTarget a, SwapchainTarget b) => a.Equals(b);
+
+        public static bool operator !=(SwapchainTarget a, SwapchainTarget b) => !a.Equals(b);
     }
 
     /// <summary>
     /// 创建交换链的参数。
     /// </summary>
-    public struct SwapchainCreateInfo
+    public struct SwapchainCreateInfo : IEquatable<SwapchainCreateInfo>
     {
         /// <summary>
         /// 来源。优先 <see cref="SwapchainTarget.Window"/>。
@@ -164,5 +189,40 @@ namespace Line.Framework.Graphics
                     nameof(Target)
                 );
         }
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// <see cref="Width"/> / <see cref="Height"/> 参与比较，尽管有窗口时它们会被
+        /// <see cref="Resolve"/> 忽略 —— 相等比较回答的是“两份创建参数是否一致”，
+        /// 而不是“解析后的结果是否一致”。想要后者请比较 <see cref="Resolve"/> 的输出。
+        /// </remarks>
+        public readonly bool Equals(SwapchainCreateInfo other) =>
+            other.Target.Equals(Target)
+            && other.Width == Width
+            && other.Height == Height
+            && other.DepthFormat == DepthFormat
+            && other.SyncToVerticalBlank == SyncToVerticalBlank
+            && other.ColorSrgb == ColorSrgb;
+
+        /// <inheritdoc/>
+        public readonly override bool Equals(object obj) =>
+            obj is SwapchainCreateInfo other && Equals(other);
+
+        /// <inheritdoc/>
+        public readonly override int GetHashCode()
+        {
+            var hash = new HashCode();
+            hash.Add(Target);
+            hash.Add(Width);
+            hash.Add(Height);
+            hash.Add(DepthFormat);
+            hash.Add(SyncToVerticalBlank);
+            hash.Add(ColorSrgb);
+            return hash.ToHashCode();
+        }
+
+        public static bool operator ==(SwapchainCreateInfo a, SwapchainCreateInfo b) => a.Equals(b);
+
+        public static bool operator !=(SwapchainCreateInfo a, SwapchainCreateInfo b) => !a.Equals(b);
     }
 }

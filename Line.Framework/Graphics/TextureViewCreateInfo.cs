@@ -7,7 +7,7 @@ namespace Line.Framework.Graphics;
 /// 因此需要跨后端一致时，不要依赖视图做局部访问。
 /// </para>
 /// </summary>
-public struct TextureViewCreateInfo
+public struct TextureViewCreateInfo : IEquatable<TextureViewCreateInfo>
 {
     /// <summary>源纹理。视图不拥有它，释放顺序应为「先视图后纹理」。</summary>
     public ITexture TargetTexture { get; set; }
@@ -29,4 +29,39 @@ public struct TextureViewCreateInfo
     /// SDL3 后端不支持。
     /// </summary>
     public PixelFormat? FormatOverride { get; set; }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// <see cref="TargetTexture"/> 按<b>引用</b>比较 —— 视图的意义就是“指向哪块纹理”，
+    /// 内容相等但对象不同的两块纹理不能混为一谈。
+    /// </remarks>
+    public readonly bool Equals(TextureViewCreateInfo other) =>
+        ReferenceEquals(other.TargetTexture, TargetTexture)
+        && other.BaseMipLevel == BaseMipLevel
+        && other.MipLevels == MipLevels
+        && other.BaseArrayLayer == BaseArrayLayer
+        && other.ArrayLayers == ArrayLayers
+        && other.FormatOverride == FormatOverride;
+
+    /// <inheritdoc/>
+    public readonly override bool Equals(object obj) =>
+        obj is TextureViewCreateInfo other && Equals(other);
+
+    /// <inheritdoc/>
+    public readonly override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(GraphicsEquality.RefHash(TargetTexture));
+        hash.Add(BaseMipLevel);
+        hash.Add(MipLevels);
+        hash.Add(BaseArrayLayer);
+        hash.Add(ArrayLayers);
+        hash.Add(FormatOverride);
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(TextureViewCreateInfo a, TextureViewCreateInfo b) => a.Equals(b);
+
+    public static bool operator !=(TextureViewCreateInfo a, TextureViewCreateInfo b) =>
+        !a.Equals(b);
 }

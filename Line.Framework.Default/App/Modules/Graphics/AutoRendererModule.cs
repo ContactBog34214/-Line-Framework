@@ -240,15 +240,24 @@ namespace Line.Framework.Default.App.Modules.Graphics
         }
 
         /// <summary>
-        /// 节拍间隔。&lt;= 0 时返回 1ms：框架的调度本身只有毫秒级粒度，
-        /// 更小的值没有意义，反而让线程空转。
+        /// 节拍间隔。<c>&lt;= 0</c> 表示<b>不限速</b>（间隔为零，醒着就跑）。
+        /// <para>
+        /// 这里曾经把下限钳在 1ms，于是「FramePerSecond = 0（不限速）」
+        /// 实际等于 1000fps —— 日志里那个 `992/0FPS` 就是这么来的：
+        /// 目标写着 0，实测卡在 992，因为真正的上限是那行 1ms 的地板。
+        /// </para>
+        /// <para>
+        /// 下限交给 <see cref="Application.MinSleep"/>（默认 0）与调度器决定，
+        /// 渲染模块不再自己拍一个数字。设成 0 之后由交换链获取本身限速
+        /// （阻塞等下一张图），CPU 不会无限狂转。
+        /// </para>
         /// </summary>
         internal static TimeSpan ResolveInterval(double framePerSecond)
         {
             if (framePerSecond <= 0)
-                return TimeSpan.FromMilliseconds(1);
+                return TimeSpan.Zero;
 
-            return TimeSpan.FromMilliseconds(Math.Max(1000.0 / framePerSecond, 1.0));
+            return TimeSpan.FromMilliseconds(1000.0 / framePerSecond);
         }
     }
 }

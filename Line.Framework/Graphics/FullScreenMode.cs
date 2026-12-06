@@ -9,7 +9,7 @@ namespace Line.Framework.Graphics;
 /// 取决于视频驱动。抽象层目前没有暴露切换全屏的入口。
 /// </para>
 /// </summary>
-public struct FullScreenMode
+public readonly struct FullScreenMode : IEquatable<FullScreenMode>
 {
     /// <summary>分辨率（像素）。</summary>
     public Vector2 Size { get; init; }
@@ -29,5 +29,12 @@ public struct FullScreenMode
         Size = s;
         RefreshRate = rfr;
         PixelDensity = pd;
+    }
+
+    public bool Equals(FullScreenMode other)
+    {
+        return other.Size == Size
+            && other.RefreshRate == RefreshRate
+            && other.PixelDensity == PixelDensity;
     }
 }

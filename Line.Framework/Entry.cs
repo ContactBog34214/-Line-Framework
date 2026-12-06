@@ -1,170 +1,87 @@
-using System.Collections.Concurrent;
-using System.Diagnostics;
-
 namespace Line.Framework;
 
+/// <summary>
+/// 主线程入口：<b>只是门面</b>。
+/// <para>
+/// 线程 / 调度 / 取消状态已经全部搬进 <see cref="EntryHandle"/>，本类只负责
+/// 把静态调用转发给“当前句柄”（<see cref="EntryHandle.Current"/>），
+/// 没有异步上下文时退回 <see cref="EntryHandle.Authority"/>。
+/// </para>
+/// <para>
+/// <b>为什么要句柄</b>：套娃（窗口里的窗口）里每个应用都需要自己的取消与
+/// 主线程投递通道。如果它们都共用 Entry 的全局状态，内层应用一关就会
+/// 把外层一起带走，或者反过来谁也没法单独停下来。
+/// </para>
+/// <para>
+/// <b>Run 的目标方法签名</b>：<c>Func&lt;EntryHandle, string[], Task&gt;</c>。
+/// 第一参数从旧的 <c>CancellationToken</c> 变成了句柄 —— 令牌仍然可以从
+/// <see cref="EntryHandle.Token"/> 取到。
+/// </para>
+/// </summary>
 public static class Entry
 {
-    private static ConcurrentDictionary<Action<CancellationToken>, double> Funcs = new();
-    private static ConcurrentQueue<Action<CancellationToken>> OnceFuncs = new();
     /// <summary>
-    /// 基准频率(单位=秒)
+    /// 主线程泵的基准频率（Hz）。&lt;= 0 表示不主动休眠。
     /// </summary>
     public static double BaseFrequency { get; set; } = 10000;
-    private static Stopwatch stopwatch = new();
-    /// <summary>
-    /// 新增主线程托管任务
-    /// </summary>
-    /// <param name="任务"></param>
-    /// <param name="频率"></param>
-    /// <exception cref="InvalidOperationException"></exception>
-    public static void AddFunc(Action<CancellationToken> func, double Frequency)
-    {
-        if (Frequency <= 0 && Frequency != -1) throw new InvalidOperationException($"Frequency cannot be {Frequency}");
-        if (!Funcs.TryAdd(func, Frequency)) throw new InvalidOperationException("Action already exists");
-    }
-    public static void DoOnMainThread(Action<CancellationToken> action)
-    {
-        OnceFuncs.Enqueue(action);
-    }
-    /// <summary>
-    /// 更新主线程托管任务频率
-    /// </summary>
-    /// <param name="任务"></param>
-    /// <param name="频率"></param>
-    /// <exception cref="InvalidOperationException"></exception>
-    public static void UpdateFunc(Action<CancellationToken> func, double Frequency)
-    {
-        if (Frequency <= 0 && Frequency != -1) throw new InvalidOperationException($"Frequency cannot be {Frequency}");
-        if (!Funcs.TryGetValue(func, out var val)) throw new InvalidOperationException("Action does not exist");
-        Funcs.TryUpdate(func, Frequency, val);
-    }
-    /// <summary>
-    /// 获取主线程托管任务频率
-    /// </summary>
-    /// <param name="任务"></param>
-    /// <returns>频率</returns>
-    public static double GetFuncFrequency(Action<CancellationToken> func)
-    {
-        if (Funcs.TryGetValue(func, out var val)) return val;
-        return 0;
-    }
-    /// <summary>
-    /// 移除托管任务
-    /// </summary>
-    /// <param name="任务"></param>
-    public static void RemoveFunc(Action<CancellationToken> func)
-    {
-        Funcs.TryRemove(func, out _);
-    }
-    private static bool MainThreadRunning = false;
-    private static CancellationTokenSource token = new();
-    private static Task MainTask = null;
-    /// <summary>
-    /// 附带托管运行主程序
-    /// </summary>
-    /// <param name="主程序代码"></param>
-    /// <param name="参数"></param>
-    /// <returns></returns>
-    /// <exception cref="InvalidOperationException"></exception>
-    public static async Task Run(Func<CancellationToken, string[], Task> main, string[] args)
-    {
-        if (MainThreadRunning) throw new InvalidOperationException($"Main is already running");
-        MainThreadRunning = true;
-        token?.Dispose();
-        token = new();
-        try
-        {
-            MainTask = main(token.Token, args);
-            MainLoop();
-            await MainTask;
-        }
-        finally
-        {
-            MainThreadRunning = false;
-        }
-    }
-    /// <summary>
-    /// 停止主程序运行
-    /// </summary>
-    /// <returns></returns>
-    public static async Task Cancel()
-    {
-        if (!MainThreadRunning) return;
-        if (token != null) await token.CancelAsync();
-    }
-    /// <summary>
-    /// 杀死主程序
-    /// </summary>
-    public static void ForceStop()
-    {
-        if (token != null) token.Cancel();
-        if (!MainThreadRunning) return;
-        MainTask?.Dispose();
-        MainThreadRunning = false;
-    }
-    /// <summary>
-    /// 是否运行中
-    /// </summary>
-    public static bool Running => MainThreadRunning;
-    private static void MainLoop()
-    {
-        stopwatch.Restart();
-        ConcurrentDictionary<Action<CancellationToken>, double> lastExecuteTime = new();
-        double LastSleep = 0;
-        while ((!(MainTask?.IsCompleted ?? true)) && Running && !token.Token.IsCancellationRequested)
-        {
-            long tick = stopwatch.ElapsedTicks;
-            double milliseconds = (double)tick / Stopwatch.Frequency * 1000.0;
 
-            IEnumerable<Action<CancellationToken>> Executions = Funcs
-            .Where(f =>
-            {
-                double r = 0;
-                if (f.Value > 0) r = 1000d / f.Value;
-                if (!lastExecuteTime.TryGetValue(f.Key, out var last))
-                {
-                    lastExecuteTime.TryAdd(f.Key, 0);
-                    last = 0;
-                }
-                if (milliseconds - last < r) return false;
-                lastExecuteTime.TryUpdate(f.Key, milliseconds, last);
-                return true;
-            })
-            .Select(f => f.Key);
+    /// <summary>是否还有存活的应用在运行。</summary>
+    public static bool Running => EntryHandle.Authority != null;
 
-            foreach (var i in Executions)
-                try
-                {
-                    i.Invoke(token.Token);
-                }
-                catch (Exception ex)
-                {
-                    Log.Error(ex);
-                }
-            while (OnceFuncs.TryDequeue(out var result))
-            {
-                try
-                {
-                    result?.Invoke(token.Token);
-                }
-                catch (Exception ex)
-                {
-                    Log.Error(ex);
-                }
-            }
-            //休眠
-            double wait = 0;
-            if (BaseFrequency > 0) wait = 1000d / BaseFrequency;
-            tick = stopwatch.ElapsedTicks;
-            milliseconds = (double)tick / Stopwatch.Frequency * 1000.0;
-            double t = wait - Math.Min(wait, milliseconds - LastSleep);
-            LastSleep = milliseconds + t;
-            try
-            {
-                Task.Delay(TimeSpan.FromMilliseconds(t), token.Token).GetAwaiter().GetResult();
-            }
-            catch (TaskCanceledException) {/*_*/return; }
-        }
+    /// <summary>新增主线程托管任务（投递到当前句柄）。</summary>
+    public static void AddFunc(Action<CancellationToken> func, double frequency) =>
+        Handle.AddFunc(func, frequency);
+
+    /// <summary>移除主线程托管任务。</summary>
+    public static void RemoveFunc(Action<CancellationToken> func) => Handle.RemoveFunc(func);
+
+    /// <summary>更新主线程托管任务的频率。</summary>
+    public static void UpdateFunc(Action<CancellationToken> func, double frequency) =>
+        Handle.UpdateFunc(func, frequency);
+
+    /// <summary>取主线程托管任务的频率；不存在时返回 0。</summary>
+    public static double GetFuncFrequency(Action<CancellationToken> func) =>
+        Handle.GetFuncFrequency(func);
+
+    /// <summary>把一次性任务提交到主线程。</summary>
+    public static void DoOnMainThread(Action<CancellationToken> action) =>
+        Handle.DoOnMainThread(action);
+
+    /// <summary>
+    /// 运行一个应用。根调用负责驱动共享的主线程泵；在已有句柄的上下文里调用时
+    /// 创建子句柄，只等待自己的主任务，不再启动第二条泵。
+    /// </summary>
+    /// <param name="main">目标方法，参数为本应用的句柄与命令行参数。</param>
+    /// <param name="args">命令行参数。</param>
+    public static Task Run(Func<EntryHandle, string[], Task> main, string[] args) =>
+        EntryHandle.Run(main, args, trap: null);
+
+    /// <inheritdoc cref="Run(Func{EntryHandle, string[], Task}, string[])"/>
+    /// <param name="trap">
+    /// 越权取消的裁决回调，只对最外层（权威）句柄生效。
+    /// 见 <see cref="EntryHandle.Trap"/>。
+    /// </param>
+    public static Task Run(
+        Func<EntryHandle, string[], Task> main,
+        string[] args,
+        Func<EntryHandle, bool> trap
+    ) => EntryHandle.Run(main, args, trap);
+
+    /// <summary>取消当前应用（连同它的后代）。</summary>
+    public static Task Cancel()
+    {
+        (EntryHandle.Current ?? EntryHandle.Authority)?.Cancel();
+        return Task.CompletedTask;
     }
+
+    /// <summary>强制停止当前应用（等价于取消 + 从存活表摘除）。</summary>
+    public static void ForceStop() =>
+        (EntryHandle.Current ?? EntryHandle.Authority)?.Dispose();
+
+    private static EntryHandle Handle =>
+        EntryHandle.Current
+        ?? EntryHandle.Authority
+        ?? throw new InvalidOperationException(
+            "No active EntryHandle; call Entry.Run before using Entry methods."
+        );
 }

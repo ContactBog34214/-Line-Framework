@@ -19,11 +19,19 @@ namespace Line.Framework.Default.Graphics.Veldrid;
 /// <c>ResourceFactory.CreateSwapchain(...)</c> 创建更多交换链。
 /// </para>
 /// </summary>
-public sealed class VeldridDevice : IGraphicsDevice
+public sealed class VeldridDevice : IGraphicsDevice, IGraphicsDeviceLifetime, IGraphicsDeviceFences
 {
     private readonly GraphicsDevice graphicsDevice;
+    private bool disposed;
 
     public string Name => graphicsDevice.DeviceName;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// 在 <see cref="Dispose"/> 的最开始触发 —— 必须早于
+    /// <c>graphicsDevice.Dispose()</c>，否则订阅者会对着已销毁的设备释放资源。
+    /// </remarks>
+    public event Action<IGraphicsDevice> Disposing;
 
     /// <summary>
     /// 创建设备，并同时创建第一个交换链。
@@ -164,6 +172,15 @@ public sealed class VeldridDevice : IGraphicsDevice
 
     public void Dispose()
     {
+        if (disposed)
+            return;
+        disposed = true;
+
+        // 设备还活着，但即将销毁：先让虚拟设备回收自己的资源。
+        // 必须早于 graphicsDevice.Dispose()，否则资源释放会打到已销毁的设备上。
+        Disposing?.Invoke(this);
+        Disposing = null;
+
         // 先释放工厂持有的常驻资源（默认采样器等），再释放设备。
         // 交换链由调用方持有，此处不释放。
         (ResourceFactory as VeldridResourceFactory)?.DisposeOwned();
@@ -180,6 +197,69 @@ public sealed class VeldridDevice : IGraphicsDevice
         if (commandList is not VeldridCommandList)
             throw new InvalidDataException();
         graphicsDevice?.SubmitCommands((commandList as VeldridCommandList).cl);
+    }
+
+    /// <summary>
+    /// 提交并创建一个与该次提交关联的 fence。
+    /// <para>
+    /// Veldrid 的 <c>SubmitCommands(CommandList, Fence)</c> 会在这次提交
+    /// 完成时自动 signal，因此等待它不会阻塞更晚的提交。
+    /// </para>
+    /// </summary>
+    public IGraphicsFence SubmitCommandsAndAcquireFence(ICommandList commandList)
+    {
+        if (commandList is not VeldridCommandList vcl)
+            throw new ArgumentException(
+                $"Command list {commandList?.GetType().Name ?? "null"} is not a VeldridCommandList.",
+                nameof(commandList)
+            );
+
+        var fence = graphicsDevice.ResourceFactory.CreateFence(false);
+        try
+        {
+            graphicsDevice.SubmitCommands(vcl.cl, fence);
+            return new VeldridFence(graphicsDevice, fence);
+        }
+        catch
+        {
+            fence.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Veldrid fence 的抽象层包装；Dispose 只释放 fence 本身。</summary>
+    private sealed class VeldridFence(GraphicsDevice device, Fence fence) : IGraphicsFence
+    {
+        private Fence inner = fence;
+
+        public bool IsSignaled => inner?.Signaled ?? true;
+
+        public void Wait()
+        {
+            var f = inner;
+            if (f == null)
+                return;
+
+            try
+            {
+                device.WaitForFence(f);
+            }
+            catch (Exception ex)
+            {
+                // 设备正在销毁等边缘情况：退回整设备等待，至少保证语义是「已完成」。
+                Log.Warning(
+                    $"[Veldrid] WaitForFence failed ({ex.Message}); falling back to WaitForIdle."
+                );
+                device.WaitForIdle();
+            }
+        }
+
+        public void Dispose()
+        {
+            var f = inner;
+            inner = null;
+            f?.Dispose();
+        }
     }
 
     /// <summary>

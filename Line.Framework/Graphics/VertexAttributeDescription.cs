@@ -8,7 +8,7 @@ namespace Line.Framework.Graphics;
 /// 只会让着色器读到垃圾数据。
 /// </para>
 /// </summary>
-public struct VertexAttributeDescription
+public struct VertexAttributeDescription : IEquatable<VertexAttributeDescription>
 {
     /// <summary>属性格式（分量类型与个数，是否归一化）。</summary>
     public VertexFormat Format { get; set; }
@@ -21,4 +21,28 @@ public struct VertexAttributeDescription
     /// 留 0 即可；显式填写也不会出错。
     /// </summary>
     public uint SizeInBytes { get; set; }
+
+    /// <inheritdoc/>
+    public readonly bool Equals(VertexAttributeDescription other) =>
+        other.Format == Format && other.Offset == Offset && other.SizeInBytes == SizeInBytes;
+
+    /// <inheritdoc/>
+    public readonly override bool Equals(object obj) =>
+        obj is VertexAttributeDescription other && Equals(other);
+
+    /// <inheritdoc/>
+    public readonly override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Format);
+        hash.Add(Offset);
+        hash.Add(SizeInBytes);
+        return hash.ToHashCode();
+    }
+
+    public static bool operator ==(VertexAttributeDescription a, VertexAttributeDescription b) =>
+        a.Equals(b);
+
+    public static bool operator !=(VertexAttributeDescription a, VertexAttributeDescription b) =>
+        !a.Equals(b);
 }

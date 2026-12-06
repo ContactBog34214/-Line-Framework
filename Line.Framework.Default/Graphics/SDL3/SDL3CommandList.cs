@@ -75,10 +75,22 @@ public sealed class SDL3CommandList : ICommandList
 
     private bool recording;
 
-    /// <summary>连续拿到空交换链纹理的帧数，用于一次性告警。</summary>
+    /// <summary>连续拿到空交换链纹理的帧数。</summary>
     private static int emptyAcquireCount;
 
     /// <summary>
+    /// 是否已进入“持续拿不到交换链纹理”的降级态。
+    /// <para>
+    /// 用状态机而不是“每次连击的第一帧就报”：高帧率下 Wayland 合成器来不及消费，
+    /// 会形成「空 1~5 帧 → 成功 1 帧 → 再空」的锯齿，若每个锯齿都报一条，
+    /// 日志会被 Warning/Debug 交替项塞满 —— 而<b>折叠只合并连续相同的条目</b>，
+    /// 交替出现的两条永远不会被折叠。
+    /// </para>
+    /// </summary>
+    private static bool swapchainDegraded;
+
+    /// <summary>连续空多少帧才算进入降级态（1kHz 下约 30ms，60Hz 下约 0.5s）。</summary>
+    private static readonly int EmptyAcquireDegradeThreshold = 30;    /// <summary>
     /// acquire 超过这个耗时才算「异常」并告警。
     /// <para>
     /// 参考值：交换链有多张图像，渲染快于合成器时 acquire 会阻塞到下一张可用，
@@ -428,10 +440,11 @@ public sealed class SDL3CommandList : ICommandList
         // 真要看节奏请看 RendererModule 的慢帧告警（它测的是整帧）。
         // 这里只报「明显异常」的停顿，并用固定 foldKey 让连续刷屏能折叠。
         if (acquireClock.ElapsedMilliseconds >= AcquireWarnThresholdMs)
-            Log.Warning(
-                $"[SDL3] AcquireGPUSwapchainTexture took {acquireClock.ElapsedMilliseconds}ms "
-                    + $"(ok={acquired})",
-                foldKey: "sdl3.acquire.slow"
+            LogPerfWarn(
+                "sdl3.acquire.slow",
+                () =>
+                    $"[SDL3] AcquireGPUSwapchainTexture took {acquireClock.ElapsedMilliseconds}ms "
+                    + $"(ok={acquired})"
             );
 
         if (!acquired)
@@ -451,27 +464,41 @@ public sealed class SDL3CommandList : ICommandList
             return;
         }
 
-        // 成功但纹理为 0：窗口最小化、尚未真正呈现等情况下正常发生。
+        // 成功但纹理为 0：窗口最小化、尚未真正呈现、或合成器来不及消费等情况下正常发生。
         // 必须放弃本帧 —— 拿 0 去 BeginGPURenderPass 会在原生层直接段错误。
         if (texture == IntPtr.Zero)
         {
             ResetSwapTarget();
+            emptyAcquireCount++;
 
-            if (++emptyAcquireCount == 1)
-                Log.Warning(
-                    "[SDL3] AcquireGPUSwapchainTexture returned a null texture; skipping frame."
-                        + $" driver={SDL.GetCurrentVideoDriver()} "
+            // 短促的空档是正常背压（渲染快于合成器），不报。
+            // 只有持续拿不到才说明真出问题，且只在**进入**降级态时报一次 ——
+            // 退出时再报一次，中间完全静默。
+            if (!swapchainDegraded && emptyAcquireCount >= EmptyAcquireDegradeThreshold)
+            {
+                swapchainDegraded = true;
+                LogPerfWarn(
+                    "sdl3.acquire.empty",
+                    () =>
+                        $"[SDL3] no swapchain texture for {emptyAcquireCount} consecutive frames; "
+                        + "presentation is stalled (compositor not consuming frames?). "
+                        + $"driver={SDL.GetCurrentVideoDriver()} "
                         + $"windowFlags=0x{(ulong)SDL.GetWindowFlags(sc.Window):X} "
                         + $"logical={LogicalSizeText(sc.Window)} "
                         + $"pixel={PixelSizeText(sc.Window)}"
                 );
+            }
             return;
         }
 
-        if (emptyAcquireCount > 0)
+        if (swapchainDegraded)
+        {
+            swapchainDegraded = false;
             Log.Debug(
-                $"[SDL3] swapchain texture recovered (was empty for {emptyAcquireCount} frames)."
+                $"[SDL3] presentation recovered (was stalled for {emptyAcquireCount} frames).",
+                foldKey: "sdl3.acquire.recovered"
             );
+        }
         emptyAcquireCount = 0;
 
         acquiredSwapTarget = sc;
@@ -615,13 +642,28 @@ public sealed class SDL3CommandList : ICommandList
         // 它只需要命令缓冲有效，**不需要**渲染通道，也**不需要**交换链纹理。
         // 因此这里在一切之前先推：调用方把 SetGraphicsResourceSet 放在
         // SetRenderTarget / SetPipeline 之前或之后都能工作。
-        uint vslot = slot;
-        foreach (var u in rs.VertexUniforms)
-            SDL.PushGPUVertexUniformData(cmd, vslot++, u.Bytes, (uint)u.SizeInBytes);
+        // uniform 的推送位置 = 布局里的「组内编号」，与 shader 中声明的
+        // binding 一一对应；不是 ResourceLayout 的 slot。
+        //
+        // 两个后端因此可以用同一份 shader：Veldrid 按 ResourceLayouts 下标分 set、
+        // 每个 set 内 binding 从 0 起；SDL3 把同阶段的所有 uniform 放进一个 set，
+        // 这里按组内编号推送。前提是同一阶段最多只有一个 set 带 uniform
+        //（SDL3 的 uniform 没有 set 维度，多个 set 的 0 号会撞车）。
+        for (int i = 0; i < rs.VertexUniforms.Length; i++)
+            SDL.PushGPUVertexUniformData(
+                cmd,
+                (uint)rs.VertexUniformBindings[i],
+                rs.VertexUniforms[i].Bytes,
+                (uint)rs.VertexUniforms[i].SizeInBytes
+            );
 
-        uint fslot = slot;
-        foreach (var u in rs.FragmentUniforms)
-            SDL.PushGPUFragmentUniformData(cmd, fslot++, u.Bytes, (uint)u.SizeInBytes);
+        for (int i = 0; i < rs.FragmentUniforms.Length; i++)
+            SDL.PushGPUFragmentUniformData(
+                cmd,
+                (uint)rs.FragmentUniformBindings[i],
+                rs.FragmentUniforms[i].Bytes,
+                (uint)rs.FragmentUniforms[i].SizeInBytes
+            );
 
         // 采样器绑定必须发生在渲染通道内（SDL_BindGPU*Samplers 的第一个参数是
         // render pass）。而调用方可能在通道开启之前就绑定资源集，
@@ -756,10 +798,69 @@ public sealed class SDL3CommandList : ICommandList
         );
     }
 
+    /// <summary>
+    /// 同一类「性能类」告警的最小间隔。
+    /// <para>
+    /// 这类告警（acquire 慢 / submit 慢）在高帧率下会连着刷屏，而
+    /// <see cref="Log"/> 的折叠只合并<b>连续相同</b>的条目 —— 一旦两种告警交替出现，
+    /// 折叠就完全失效。所以在这里再做一层时间限流：同一 key 每 5 秒最多一条，
+    /// 并附带这 5 秒内被压下去的次数。
+    /// </para>
+    /// </summary>
+    public static TimeSpan PerfWarnInterval { get; set; } = TimeSpan.FromSeconds(5);
+
+    private static readonly Dictionary<string, (long LastMs, int Suppressed)> PerfWarnState = [];
+
+    /// <summary>
+    /// 按 <see cref="PerfWarnInterval"/> 限流地打一条性能告警。
+    /// <para>被压下去的会在下一条里以 <c>(suppressed N)</c> 报出来，不丢信息。</para>
+    /// </summary>
+    /// <returns>本次是否真的输出了。</returns>
+    private static bool LogPerfWarn(string key, Func<string> message)
+    {
+        long now = Environment.TickCount64;
+        long interval = (long)PerfWarnInterval.TotalMilliseconds;
+
+        if (!PerfWarnState.TryGetValue(key, out var state))
+        {
+            // 首次出现：立即输出，让问题能被马上看到。
+            PerfWarnState[key] = (now, 0);
+            Log.Warning(message(), foldKey: key);
+            return true;
+        }
+
+        if (now - state.LastMs < interval)
+        {
+            // 间隔内：只累加，不输出。
+            PerfWarnState[key] = (state.LastMs, state.Suppressed + 1);
+            return false;
+        }
+
+        // 到点了：输出，并带上这期间被压下去的条数 —— 不丢信息。
+        PerfWarnState[key] = (now, 0);
+        Log.Warning(
+            state.Suppressed > 0
+                ? $"{message()} (suppressed {state.Suppressed} in {PerfWarnInterval.TotalSeconds:0}s)"
+                : message(),
+            foldKey: key
+        );
+        return true;
+    }
+
     // ---------------------------------------------------------------- 提交
 
-    internal void Submit()
+    internal void Submit() => SubmitCore(acquireFence: false);
+
+    /// <summary>
+    /// 提交并取得 fence。返回 <see cref="IntPtr.Zero"/> 表示提交失败或
+    /// 无法取得 fence；命令缓冲无论如何都已交给 SDL，不能再次提交。
+    /// </summary>
+    internal IntPtr SubmitWithFence() => SubmitCore(acquireFence: true);
+
+    private IntPtr SubmitCore(bool acquireFence)
     {
+        IntPtr fence = IntPtr.Zero;
+
         // 注意：不能因为 recording == false 就提前返回。
         // using (cl.Record()) 结束时 Dispose 已把 recording 置回 false，
         // 而真正的提交发生在那之后 —— 用 recording 判空会把正常路径也吞掉。
@@ -774,22 +875,34 @@ public sealed class SDL3CommandList : ICommandList
             // 返回值必须检查：它失败时画面会原样停住（不再呈现新帧），
             // 而没有异常、没有断言，是最容易误判成「渲染没生效」的一种失败。
             var submitClock = System.Diagnostics.Stopwatch.StartNew();
-            bool ok = SDL.SubmitGPUCommandBuffer(cmd);
+
+            bool ok;
+            if (acquireFence)
+            {
+                // SDL 的 fence 只能在提交时取得，没有独立的 CreateFence。
+                fence = SDL.SubmitGPUCommandBufferAndAcquireFence(cmd);
+                ok = fence != IntPtr.Zero;
+            }
+            else
+            {
+                ok = SDL.SubmitGPUCommandBuffer(cmd);
+            }
 
             // 提交里包含呈现，慢下来通常说明交换链图像被耗尽、在等回收。
             // 阈值同样要高于正常背压，并给固定 foldKey 让连续刷屏能折叠。
             if (submitClock.ElapsedMilliseconds >= AcquireWarnThresholdMs)
-                Log.Warning(
-                    $"[SDL3] SubmitGPUCommandBuffer took {submitClock.ElapsedMilliseconds}ms "
-                        + $"(ok={ok})",
-                    foldKey: "sdl3.submit.slow"
+                LogPerfWarn(
+                    "sdl3.submit.slow",
+                    () =>
+                        $"[SDL3] {(acquireFence ? "SubmitGPUCommandBufferAndAcquireFence" : "SubmitGPUCommandBuffer")} "
+                        + $"took {submitClock.ElapsedMilliseconds}ms (ok={ok})"
                 );
 
             if (!ok && !reportedSubmitFailure)
             {
                 reportedSubmitFailure = true;
                 Log.Error(
-                    $"[SDL3] SDL_SubmitGPUCommandBuffer failed: {SDL.GetError()}. "
+                    $"[SDL3] {(acquireFence ? "SDL_SubmitGPUCommandBufferAndAcquireFence" : "SDL_SubmitGPUCommandBuffer")} failed: {SDL.GetError()}. "
                         + "Frames will stop being presented."
                 );
             }
@@ -800,6 +913,8 @@ public sealed class SDL3CommandList : ICommandList
         activeTarget = null;
         pendingClear = null;
         pendingSet = null;
+
+        return fence;
     }
 
     public void Dispose()
