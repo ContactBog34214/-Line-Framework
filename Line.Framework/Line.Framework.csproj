@@ -28,7 +28,21 @@
     <PackageReference Include="SDL3-CS.MacOS" Version="3.4.16" />
     <PackageReference Include="SDL3-CS.Windows" Version="3.4.16" />
     <PackageReference Include="TagLibSharp" Version="2.3.0" />
+    <!--
+      Veldrid.SPIRV 传递依赖 Veldrid 4.8.0，而 4.8 仍带 SharpDX（并牵出
+      很老的 Microsoft.NETCore.App/Jit，触发 NU1903）。这里显式提升到 4.9：
+      与 Default 使用同一版本，D3D 路径改为 Vortice，旧包链消失。
+    -->
+    <PackageReference Include="Veldrid" Version="4.9.0" />
     <PackageReference Include="Veldrid.SPIRV" Version="1.0.15" />
+
+    <!--
+      Veldrid → NativeLibraryLoader → Microsoft.Extensions.DependencyModel 2.0.3
+      会传递引入 Newtonsoft.Json 9.0.1（NU1903 高危）。这里把 DependencyModel
+      提升到 8.0：它改用 System.Text.Json，不再引入 Newtonsoft。
+      只覆盖传递依赖，不改变 Veldrid / NativeLibraryLoader 本身。
+    -->
+    <PackageReference Include="Microsoft.Extensions.DependencyModel" Version="8.0.2" />
   </ItemGroup>
 
   <ItemGroup>
