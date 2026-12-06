@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Numerics;
-using SDL3;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -18,6 +17,7 @@ using Line.Framework.IO;
 using Line.Framework.Resource.Graphic;
 using Line.Framework.Types;
 using Line.Framework.UI;
+using SDL3;
 using StbImageSharp;
 using Stopwatch = Line.Framework.Types.Stopwatch;
 
@@ -115,7 +115,6 @@ public static class SimpleGameMain
 
     static UIInput mainInputInfo;
     static UIInput nestedInputInfo;
-
 
     /// <summary>ShaderContainer 演示：顶点着色器原样透传，额外把屏幕坐标传给片元。</summary>
     private const string ShaderContainerVertexCode =
@@ -281,14 +280,13 @@ void main()
         // 用来验证「设备共享 + 资源归虚拟层所有 + 父设备释放时自动回收」。
         // --sdl3gpu：改用 SDL3 自带的 GPU 后端，验证同一份 UI / 着色器
         // 在两条后端上都成立（两者对 descriptor set 的编号方式不同）。
-        gpuModule =
-            args.Contains("--sdl3gpu")
-                ? args.Contains("--virtualGpu")
-                    ? new VirtualSDL3GPUModule { Backend = GraphicBackend.Vulkan }
-                    : new SDL3GPUModule { Backend = GraphicBackend.Vulkan }
+        gpuModule = args.Contains("--sdl3gpu")
+            ? args.Contains("--virtualGpu")
+                ? new VirtualSDL3GPUModule { Backend = GraphicBackend.Vulkan }
+                : new SDL3GPUModule { Backend = GraphicBackend.Vulkan }
             : args.Contains("--virtualGpu")
                 ? new VirtualVeldridGPUModule { Backend = GraphicBackend.Vulkan }
-            : new VeldridGPUModule { Backend = GraphicBackend.Vulkan };
+                : new VeldridGPUModule { Backend = GraphicBackend.Vulkan };
 
         // ---- 3. 输入：InputManager + 事件泵线程（消费 window 模块的事件） ----
         inputModule = new InputModule();
@@ -399,7 +397,13 @@ void main()
         }
 
         if (syntheticInputTest)
-            _ = RunSyntheticInputTest(windowModule, ui, nestedWindowInfo, mainInputInfo, nestedInputInfo);
+            _ = RunSyntheticInputTest(
+                windowModule,
+                ui,
+                nestedWindowInfo,
+                mainInputInfo,
+                nestedInputInfo
+            );
 
         // 焦点变化时切 vsync（延迟合并，避免 alt-tab 抖动连着重建交换链）。
         windowModule.Window.FocusGained += () => gpuModule.RequestVSync(false, 200);
@@ -1073,10 +1077,15 @@ void main()
         // 早先两张都写成 Origin(1,1)+右下半区，结果完全重叠、上面那张被盖住。
         var mono = new List<string> { "Mono" };
 
-        var renderChart = new PerformanceChart(res)
+        var renderChart = new PerformanceChart(
+            res,
+            gpuModule.Device,
+            rendererModule.ResourceLayout,
+            rendererModule.DefaultResourceSet
+        )
         {
             Name = "renderChart",
-            Num = 100,
+            Num = 1024,
             // 只显示最近 100 根柱，缓冲留 4096 已足够（960fps 下约 4 秒余量）。
             // 原来给到 1M：LongArray 一页 1M 个 double，单张图就要占 8MB，
             // 而图表根本看不到那么久的历史。
@@ -1091,10 +1100,15 @@ void main()
         };
         root.AddChild(renderChart);
 
-        var updateChart = new PerformanceChart(res)
+        var updateChart = new PerformanceChart(
+            res,
+            gpuModule.Device,
+            rendererModule.ResourceLayout,
+            rendererModule.DefaultResourceSet
+        )
         {
             Name = "updateChart",
-            Num = 100,
+            Num = 1024,
             BufferSize = 4096,
             MarkFontId = mono,
             MarkPrefix = d => $"{d}ms",
