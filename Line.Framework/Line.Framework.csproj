@@ -18,9 +18,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="ManagedBass" Version="4.1.0-prerelease" />
-    <PackageReference Include="ManagedBass.Fx" Version="4.1.0-prerelease" />
-    <PackageReference Include="ppy.osu.Framework.NativeLibs" Version="2025.806.0-nativelibs" />
+    <PackageReference Include="ManagedBass" Version="4.0.2" />
+    <PackageReference Include="ManagedBass.Fx" Version="4.0.2" />
+    <PackageReference Include="ppy.osu.Framework.NativeLibs" Version="2026.1029.0" />
     <PackageReference Include="SDL3-CS" Version="3.4.16.1" />
     <PackageReference Include="SDL3-CS.Android" Version="3.4.16" />
     <PackageReference Include="SDL3-CS.iOS" Version="3.4.16" />
