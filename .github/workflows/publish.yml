@@ -1,8 +1,23 @@
-# .github/workflows/release.yml
+# .github/workflows/publish.yml
 name: .NET Build and Publish
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Publish target"
+        required: true
+        default: both
+        type: choice
+        options:
+          - both
+          - github
+          - nuget
+      version:
+        description: "Custom version (leave empty to auto-generate, e.g. 2026.1206.0)"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   build-and-publish:
@@ -10,6 +25,7 @@ jobs:
 
     permissions:
       contents: write
+      id-token: write # NuGet trusted publishing (OIDC → temporary API key)
 
     steps:
       - uses: actions/checkout@v4
@@ -25,8 +41,25 @@ jobs:
       - name: Calculate version
         id: version
         shell: bash
+        env:
+          CUSTOM_VERSION: ${{ inputs.version }}
         run: |
           set -e
+
+          # 自定义版本优先；允许带前缀 v，但 tag 仍会统一成 v<VERSION>。
+          CUSTOM="${CUSTOM_VERSION#v}"
+          CUSTOM="${CUSTOM//[[:space:]]/}"
+
+          if [ -n "$CUSTOM" ]; then
+            if [[ ! "$CUSTOM" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "Invalid custom version: '$CUSTOM' (expected e.g. 2026.1206.0)" >&2
+              exit 1
+            fi
+
+            echo "Using custom version: $CUSTOM"
+            echo "version=$CUSTOM" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           TZ=UTC
 
@@ -125,6 +158,7 @@ jobs:
       # v2026.302.0
       # ============================================================
       - name: Create and push tag
+        if: inputs.target != 'nuget'
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           TAG="v${VERSION}"
@@ -149,6 +183,7 @@ jobs:
       # GitHub Release
       # ============================================================
       - name: Create GitHub Release
+        if: inputs.target != 'nuget'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
@@ -157,15 +192,26 @@ jobs:
           generate_release_notes: true
 
       # ============================================================
-      # Push NuGet packages
+      # Push NuGet packages (trusted publishing / OIDC)
+      #
+      # 临时 key 只有 1 小时有效期、且一次 OIDC token 只能换一次，
+      # 所以登录步骤必须紧挨着推送执行。
       # ============================================================
+      - name: NuGet login (OIDC → temp API key)
+        if: inputs.target != 'github'
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: SmellyFish
+
       - name: Push both packages to NuGet.org
+        if: inputs.target != 'github'
         run: |
           for pkg in ./packages/*.nupkg; do
             echo "Pushing $pkg"
 
             dotnet nuget push "$pkg" \
               --source https://api.nuget.org/v3/index.json \
-              --api-key "${{ secrets.NUGET_API_KEY }}" \
+              --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" \
               --skip-duplicate
           done
