@@ -172,6 +172,46 @@ void main()
     fsout_Color = c;
 }";
 
+    /// <summary>
+    /// ShaderContainer 模糊演示：3×3 高斯近似，半径随材质参数缓慢呼吸，
+    /// 用来观察“随容器旋转的自身裁剪框”。
+    /// </summary>
+    private const string ShaderContainerBlurFragmentCode =
+        @"
+#version 450
+layout(location = 0) in vec4 fsin_Color;
+layout(location = 1) in vec2 fsin_UV;
+layout(location = 2) in vec2 fsin_Screen;
+
+layout(location = 0) out vec4 fsout_Color;
+
+layout(set = 0, binding = 0) uniform sampler2D _texture;
+
+layout(set = 1, binding = 0, std140) uniform Material
+{
+    vec4 Tint;
+    float Time;
+} material;
+
+void main()
+{
+    vec2 texel = 1.0 / vec2(textureSize(_texture, 0));
+    float radius = 2.0 + (0.5 + 0.5 * sin(material.Time * 2.0));
+
+    // 3×3 高斯近似：中心 0.25，十字 0.125，对角 0.0625（和为 1）。
+    vec4 sum = texture(_texture, fsin_UV) * 0.25;
+    sum += texture(_texture, fsin_UV + vec2( texel.x, 0.0) * radius) * 0.125;
+    sum += texture(_texture, fsin_UV - vec2( texel.x, 0.0) * radius) * 0.125;
+    sum += texture(_texture, fsin_UV + vec2(0.0,  texel.y) * radius) * 0.125;
+    sum += texture(_texture, fsin_UV - vec2(0.0,  texel.y) * radius) * 0.125;
+    sum += texture(_texture, fsin_UV + vec2( texel.x,  texel.y) * radius) * 0.0625;
+    sum += texture(_texture, fsin_UV + vec2(-texel.x,  texel.y) * radius) * 0.0625;
+    sum += texture(_texture, fsin_UV + vec2( texel.x, -texel.y) * radius) * 0.0625;
+    sum += texture(_texture, fsin_UV + vec2(-texel.x, -texel.y) * radius) * 0.0625;
+
+    fsout_Color = vec4(sum.rgb * material.Tint.rgb, sum.a) * fsin_Color;
+}";
+
     public static async Task Main(string[] args)
     {
         sw.Start();
@@ -810,7 +850,7 @@ void main()
                 rendererModule.ResourceLayout,
                 rendererModule.DefaultResourceSet,
                 ShaderContainerVertexCode,
-                ShaderContainerFragmentCode,
+                shaderClip ? ShaderContainerBlurFragmentCode : ShaderContainerFragmentCode,
                 // 材质按 UI（窗口）尺寸分配，随窗口变化；不随缩放动画逐帧重建。
                 () => ui.RootSize,
                 // vec4 Tint + float Time，std140 补齐到 32 字节。
@@ -844,58 +884,20 @@ void main()
                     + $"(buffers={shaderBufferCount}, immediate={shaderImmediate})."
             );
 
-        // --shaderClip：把 ShaderContainer 放进一个带 UIClipItem 的 500×500 容器，
-        // 裁剪区只有中间的 250×250。旋转中的 quad 一旦越界应被裁掉，
-        // 用来验证祖级裁剪确实作用到了离屏容器的合成输出。
+        // --shaderClip：只使用容器自己的裁剪（局部空间，随容器一起旋转），
+        // 配合模糊片元着色器观察“旋转的裁剪框”效果。
         if (useShaderContainer && shaderClip)
         {
-            var clipHost = new UIContainer
-            {
-                Name = "SpinnerClipHost",
-                Position = new Coord2(Vector2.Zero, new Vector2(0.5f, 0.5f)),
-                Size = new Coord2(new Vector2(500), Vector2.Zero),
-                Origin = new Vector2(0.5f, 0.5f),
-                Anchor = new Vector2(0.5f, 0.5f),
-                TouchMode = TouchMode.Children,
-            };
-
-            new UIClipItem(clipHost)
+            new UIClipItem(spinnerGroup)
             {
                 Position = new DynamicValue<Coord2>(
-                    new Coord2(new Vector2(125), Vector2.Zero)
+                    new Coord2(new Vector2(110, 110), Vector2.Zero)
                 ),
-                Size = new DynamicValue<Coord2>(new Coord2(new Vector2(250), Vector2.Zero)),
+                Size = new DynamicValue<Coord2>(new Coord2(new Vector2(180), Vector2.Zero)),
             };
-
-            // 故意再隔一层普通容器：验证祖级裁剪能穿过多层容器，
-            // 而不只是作用在 clipHost 的直接子项上。
-            var clipInner = new UIContainer
-            {
-                Name = "SpinnerClipInner",
-                Position = new Coord2(Vector2.Zero, new Vector2(0.5f, 0.5f)),
-                Size = new Coord2(new Vector2(400), Vector2.Zero),
-                Origin = new Vector2(0.5f, 0.5f),
-                TouchMode = TouchMode.Children,
-            };
-
-            // 第二层裁剪：与外层 250×250 错开，最终可见区域应是两者的交集
-            //（约 145×200），用来验证多层 UIClipItem 是求交而不是覆盖。
-            new UIClipItem(clipInner)
-            {
-                Position = new DynamicValue<Coord2>(
-                    new Coord2(new Vector2(180, 100), Vector2.Zero)
-                ),
-                Size = new DynamicValue<Coord2>(new Coord2(new Vector2(200), Vector2.Zero)),
-            };
-
-            clipInner.AddChild(spinnerGroup);
-            clipHost.AddChild(clipInner);
-            root.AddChild(clipHost);
         }
-        else
-        {
-            root.AddChild(spinnerGroup);
-        }
+
+        root.AddChild(spinnerGroup);
 
         // ---- 标题 ----
         var title = new UIText(res)

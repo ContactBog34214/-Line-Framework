@@ -511,9 +511,10 @@ public class UIContainer : UIWidget
     /// </param>
     /// <param name="inheritedClip">
     /// 祖级裁剪区的交集，已换算到<b>屏幕 UI 空间</b>
-    /// （与 <paramref name="transform"/> 的输出同空间）。普通容器把裁剪
-    /// 交给各自的 view 处理；<c>ShaderContainer</c> 这类离屏容器必须自己
-    /// 消费它，否则合成 quad 会画出祖级边界。
+    /// （与 <paramref name="transform"/> 的输出同空间）。
+    /// 普通容器会把它继续下传给子容器与叶子控件（叶子在
+    /// <see cref="UIView.WriteVertices"/> 里做几何裁剪）；
+    /// <c>ShaderContainer</c> 这类离屏容器则自己消费它。
     /// </param>
     public virtual (int start, int count) Compose(
         IArenaWriter arena,
@@ -639,7 +640,8 @@ public class UIContainer : UIWidget
             ?? Math.Clamp(opacity * Math.Clamp(Opacity.Value, 0f, 1f), 0f, 1f);
         _selfView.Visible = true;
 
-        _selfView.WriteVertices(arena, transform);
+        // 容器自身的内容也要受祖级裁剪约束（否则背景色/边框会盖出裁剪边界）。
+        _selfView.WriteVertices(arena, transform, inheritedClip);
 
         float childOpacity = _selfView.FinalOpacity;
 
@@ -660,24 +662,24 @@ public class UIContainer : UIWidget
             if (!view.Visible)
                 continue;
 
+            // ClipRect 是本容器局部空间的矩形，用本容器的变换换算成
+            // 屏幕空间；再与祖级裁剪区求交 —— 多层裁剪因此是交集关系，
+            // 而不是“最近一层覆盖掉更外层”。叶子和容器共用同一份结果。
+            UIClipRegion childClip = inheritedClip;
+
+            if (view.HasClip)
+            {
+                var localClip = UIClipQuad.FromRect(view.ClipRect, transform);
+                childClip = inheritedClip.HasClip
+                    ? inheritedClip.Intersect(localClip)
+                    : UIClipRegion.FromQuad(localClip);
+            }
+
             if (view.Widget is UIContainer container)
             {
                 // 传<b>布局空间尺寸</b>（LayoutSize，未缩放）：
                 // 子容器内部再用自己的 offsetScale 缩放它的子项。
                 // 传 Rect.Size（已缩放）会让整棵子树被缩放两次。
-                // ClipRect 是本容器局部空间的矩形，用本容器的变换换算成
-                // 屏幕空间；再与祖级裁剪区求交 —— 多层裁剪因此是交集关系，
-                // 而不是“最近一层覆盖掉更外层”。
-                UIClipRegion childClip = inheritedClip;
-
-                if (view.HasClip)
-                {
-                    var localClip = UIClipQuad.FromRect(view.ClipRect, transform);
-                    childClip = inheritedClip.HasClip
-                        ? inheritedClip.Intersect(localClip)
-                        : UIClipRegion.FromQuad(localClip);
-                }
-
                 container.Compose(
                     arena,
                     view.Matrix,
@@ -690,8 +692,8 @@ public class UIContainer : UIWidget
             }
             else
             {
-                // 叶子的裁剪矩形在本容器空间里，父变换就是 transform。
-                view.WriteVertices(arena, transform);
+                // 叶子现在也继承祖级裁剪：childClip 已经是屏幕空间的多边形。
+                view.WriteVertices(arena, transform, childClip);
             }
         }
     }

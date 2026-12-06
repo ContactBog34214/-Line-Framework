@@ -22,10 +22,10 @@ namespace Line.Framework.Default.UIWidgets;
 /// </para>
 /// <para>
 /// <b>交换链</b>：默认两个槽位。重渲写入下一个槽位并提交，当前帧继续呈现
-/// 上一个槽位；下一次 <c>Compose</c> 才把新槽位提升为呈现目标。因为
-/// <c>SubmitCommands</c> 只保证命令开始执行、不保证已完成，这样主 pass
-/// 采样到的永远是至少早一帧提交的纹理。<c>MaterialBufferCount = 1</c> 或
-/// <c>ImmediateMode</c> 时跳过延迟，本帧渲完本帧用。
+/// 上一个槽位；新槽位要等它那次提交的 <see cref="IGraphicsFence"/> 完成
+/// 之后才被提升为呈现目标（后端不支持 fence 时退回“下一帧”假设）。
+/// <c>MaterialBufferCount = 1</c> 或 <c>ImmediateMode</c> 时本帧同步等待
+/// 材质完成后再呈现。
 /// </para>
 /// <para>
 /// <b>材质尺寸</b>：默认按 UI 空间（窗口）大小分配，内容画在纹理左上角，
@@ -42,16 +42,18 @@ namespace Line.Framework.Default.UIWidgets;
 /// <para>
 /// <b>当前限制</b>：
 /// <list type="bullet">
-/// <item>材质 pass 与主 pass 提交在同一条队列上。交换链只保证“呈现已提交
-///       至少一帧的材质”，不是真正的异步渲染 —— 材质 pass 仍排在主 pass 前面，
-///       延迟呈现减少的是“必须在本帧内完成”的耦合，而不是 GPU 总耗时。</item>
+/// <item>材质 pass 与主 pass 提交在同一条队列上：交换链与 fence 解决的是
+///       “何时呈现已完成的结果”，不是 GPU 层面的并行执行。真正的并发渲染
+///       需要多个队列与跨队列同步，当前抽象层和两个后端都不提供；现阶段
+///       能省掉的是“必须在本帧内完成”的 CPU 侧耦合与未完成帧的等待。</item>
 /// <item>材质参数只有一个 std140 UBO：片元着色器用
 ///       <c>layout(set = 1, binding = 0, std140)</c> 声明，通过
 ///       <see cref="SetUniforms"/> 整块更新，暂时不做按字段增量更新。</item>
-/// <item>祖级裁剪只作用在合成 quad 上（几何裁剪，结果正确）；离屏材质本身
-///       仍按完整容器渲染。不把裁剪区带进材质 pass 是刻意的：裁剪区会随
-///       父容器滚动 / 本容器旋转逐帧变化，拿它参与重渲判定会让这些动画
-///       每帧重建整张材质，代价远大于离屏区域的 overdraw。</item>
+/// <item>裁剪分两层：材质 pass 只用<b>容器自己的裁剪</b>（局部空间，稳定，
+///       随容器一起旋转）；<b>祖级裁剪</b>由合成 quad 在屏幕空间完成。
+///       祖先窗口在旋转容器的局部空间里会反向旋转，若拿它重裁材质，
+///       旋转动画会每帧触发一次整张材质重绘 —— 视觉上也不会更准确，
+///       因为 quad 那一步已经裁到祖先边界了。</item>
 /// <item>着色器固定接收框架的 32 字节顶点布局（位置 / 颜色 / UV），
 ///       顶点位置在 CPU 端已转成 NDC。</item>
 /// </list>
@@ -112,6 +114,9 @@ public sealed class ShaderContainer : UIContainer
         public IResourceSet TextureSet;
         public IDeviceBuffer UniformBuffer;
         public IResourceSet UniformSet;
+
+        /// <summary>该槽位最近一次材质 pass 的完成信号（后端支持时为非空）。</summary>
+        public IGraphicsFence Fence;
     }
 
     private MaterialSlot[] slots = [];
@@ -305,7 +310,16 @@ public sealed class ShaderContainer : UIContainer
             // 先让上一帧的成品上屏，再决定本帧要不要渲新的。
             PromotePresentation();
 
-            if (NeedsMaterialRefresh(size, scale))
+            // 材质 pass 只使用容器自己的裁剪（在局部空间里由 ComposeContent
+            // 的 UIClipItem 完成，稳定、不随自身旋转变化）。祖级裁剪交给
+            // 合成 quad：否则祖先窗口在旋转容器局部空间里会反向旋转，
+            // 每帧都要重裁材质。
+            if (inheritedClip.IsEmpty)
+            {
+                // 完全在祖级裁剪区外：本帧没有可见内容，保持已有材质不动。
+                LastFrameRendered = false;
+            }
+            else if (NeedsMaterialRefresh(size, scale))
             {
                 LastFrameRendered = true;
                 RefreshMaterial(size, pixelSize, frame, inheritedScale);
@@ -396,6 +410,7 @@ public sealed class ShaderContainer : UIContainer
 
         // 子项在“容器左上角为原点”的局部空间里合成；单位变换让顶点
         // 直接落在 0..pixelSize 的范围，正好对应整张材质纹理。
+        // 容器自己的 UIClipItem 会在这个 ComposeContent 里以局部坐标生效。
         scratchVertices.Clear();
         ComposeContent(
             scratchArena,
@@ -680,6 +695,23 @@ public sealed class ShaderContainer : UIContainer
     {
         foreach (var slot in slots)
         {
+            if (slot.Fence != null)
+            {
+                try
+                {
+                    slot.Fence.Wait();
+                    slot.Fence.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(
+                        $"[UI] ShaderContainer '{Name ?? GetType().Name}' fence release failed: {ex.Message}"
+                    );
+                }
+
+                slot.Fence = null;
+            }
+
             Release(slot.UniformSet);
             Release(slot.UniformBuffer);
             Release(slot.TextureSet);
@@ -700,6 +732,17 @@ public sealed class ShaderContainer : UIContainer
         BuildGpuVertices(CollectionsMarshal.AsSpan(scratchVertices), pixelSize);
 
         var slot = slots[writeIndex];
+
+        // 复用槽位前确认上一次使用它的材质 pass 已经完成 —— 环形轮转下通常
+        // 早已 signaled，这里只是防止极慢帧 / 大量积压时覆盖在途目标。
+        if (slot.Fence != null)
+        {
+            if (!slot.Fence.IsSignaled)
+                slot.Fence.Wait();
+
+            slot.Fence.Dispose();
+            slot.Fence = null;
+        }
 
         // 参数在 UI 线程写入、渲染线程消费，这里一次性转成该槽位的 GPU 缓冲。
         // 每个槽位有自己的 UBO，正在呈现的材质不会被本帧的参数覆盖。
@@ -752,17 +795,28 @@ public sealed class ShaderContainer : UIContainer
             }
         }
 
-        device.SubmitCommands(commandList);
+        // 提交并取得完成信号（后端不支持时退回普通提交）。
+        IGraphicsFence fence = null;
+        if (device is IGraphicsDeviceFences fences)
+            fence = fences.SubmitCommandsAndAcquireFence(commandList);
+        else
+            device.SubmitCommands(commandList);
+
+        slot.Fence = fence;
 
         // ---- 交换链推进 ----
-        // 提交只保证“开始执行”，不是“已经渲染完”。所以 N>1 时本帧不采样
-        // 刚提交的结果，而是把它留到下一次 Compose 才呈现（见
-        // PromotePresentation）：那至少是下一帧，主 pass 采样时它早已提交。
+        // N>1 时本帧不采样刚提交的结果：把它留到 fence 完成后的下一次
+        // Compose 才呈现（见 PromotePresentation）。
         pendingIndex = writeIndex;
 
-        // 第一次没有旧材质可呈现，只能直接用新的；否则等下一帧。
-        if (immediateMode || slots.Length == 1 || presentedIndex < 0)
+        bool presentNow = immediateMode || slots.Length == 1 || presentedIndex < 0;
+        if (presentNow)
         {
+            // 立即模式 / 单缓冲的语义是“渲染完毕才呈现”，有 fence 就实等；
+            // 没有 fence 时只能依赖同队列的提交顺序。
+            if (fence != null)
+                fence.Wait();
+
             presentedIndex = writeIndex;
             presentedSlot = slots[presentedIndex];
         }
@@ -783,6 +837,12 @@ public sealed class ShaderContainer : UIContainer
         if (immediateMode || slots.Length <= 1 || pendingIndex < 0)
             return;
         if (pendingIndex == presentedIndex)
+            return;
+
+        // 有 fence 时以「上一次材质 pass 真的完成」为准，而不是假设
+        // “提交过一帧就肯定好了”。没完成就继续呈现旧材质。
+        var fence = slots[pendingIndex].Fence;
+        if (fence != null && !fence.IsSignaled)
             return;
 
         presentedIndex = pendingIndex;

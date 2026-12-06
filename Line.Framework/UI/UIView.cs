@@ -356,7 +356,15 @@ public sealed class UIView
     /// <param name="parentTransform">
     /// 父容器的变换。裁剪矩形在父空间，需要它才能换算到屏幕空间。
     /// </param>
-    public void WriteVertices(IArenaWriter arena, in Matrix3x2 parentTransform)
+    /// <param name="inheritedClip">
+    /// 祖级裁剪区（屏幕空间，已包含本 view 的直接父级裁剪）。非空时优先使用，
+    /// 本方法不再自己换算 <see cref="ClipRect"/>。
+    /// </param>
+    public void WriteVertices(
+        IArenaWriter arena,
+        in Matrix3x2 parentTransform,
+        UIClipRegion inheritedClip = default
+    )
     {
         LastWrittenVertices = 0;
 
@@ -364,7 +372,10 @@ public sealed class UIView
             return;
 
         // 被完全裁掉：一个顶点都不写，比“写完之后回滚”便宜。
-        if (HasClip && ClipRect.IsEmpty)
+        if (inheritedClip.IsEmpty)
+            return;
+
+        if (!inheritedClip.HasClip && HasClip && ClipRect.IsEmpty)
             return;
 
         if (!EnsureContent())
@@ -383,11 +394,23 @@ public sealed class UIView
         var m = Matrix;
         float opacity = FinalOpacity;
 
-        // 部分裁剪：把裁剪矩形换算到屏幕空间后，逐三角形做几何裁剪。
-        // 完全不裁剪时（绝大多数控件）走下面那条零开销的直通路径。
-        var clipPolygon = BuildScreenClipPolygon(parentTransform);
+        // 部分裁剪：优先使用父容器算好的继承裁剪区（已含本级裁剪），
+        // 否则退回自己的 ClipRect。完全不裁剪时走零开销直通路径。
+        Vector2[] clipPolygon = null;
+        ReadOnlySpan<Vector2> clipSpan = default;
 
-        if (clipPolygon != null)
+        if (inheritedClip.HasClip)
+        {
+            clipSpan = inheritedClip.Points;
+        }
+        else
+        {
+            clipPolygon = BuildScreenClipPolygon(parentTransform);
+            if (clipPolygon != null)
+                clipSpan = clipPolygon;
+        }
+
+        if (clipSpan.Length >= 3)
         {
             int written = 0;
 
@@ -396,7 +419,7 @@ public sealed class UIView
                 var a = Transform(src[i], m, opacity);
                 var b = Transform(src[i + 1], m, opacity);
                 var c = Transform(src[i + 2], m, opacity);
-                written += SharedClipper.ClipAndEmit(clipPolygon, a, b, c, arena);
+                written += SharedClipper.ClipAndEmit(clipSpan, a, b, c, arena);
             }
 
             // 裁剪后的顶点数可能变多或变少，记录实际写出的量。

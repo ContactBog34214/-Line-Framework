@@ -32,7 +32,7 @@ namespace Line.Framework.Graphics.Virtual;
 /// <see cref="Disposing"/>，释放顺序自然是「最内层先释放」。
 /// </para>
 /// </summary>
-public sealed class VirtualGPUDevice : IGraphicsDevice, IGraphicsDeviceLifetime
+public sealed class VirtualGPUDevice : IGraphicsDevice, IGraphicsDeviceLifetime, IGraphicsDeviceFences
 {
     private readonly IGraphicsDevice parent;
     private readonly IGraphicsDeviceFences parentFences;
@@ -181,6 +181,26 @@ public sealed class VirtualGPUDevice : IGraphicsDevice, IGraphicsDeviceLifetime
         }
 
         ReapCompletedSubmissions();
+    }
+
+    /// <summary>
+    /// 提交并返回 fence（转发给父设备）。
+    /// <para>
+    /// <b>不登记到本设备的延迟释放批次</b>：fence 的所有权归调用方，
+    /// 由它负责 Dispose。本设备的 <see cref="DisposeWhenIdle"/> 仍走自己的
+    /// 批次逻辑，两者互不影响。
+    /// </para>
+    /// </summary>
+    public IGraphicsFence SubmitCommandsAndAcquireFence(ICommandList commandList)
+    {
+        ThrowIfDisposed();
+
+        if (parentFences == null)
+            throw new NotSupportedException(
+                $"Parent device '{parent.Name}' does not implement {nameof(IGraphicsDeviceFences)}."
+            );
+
+        return parentFences.SubmitCommandsAndAcquireFence(commandList);
     }
 
     /// <summary>
