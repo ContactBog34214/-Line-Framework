@@ -24,32 +24,41 @@ namespace SimpleGame;
 public sealed class VirtualVeldridGPUModule : GPUModule
 {
     /// <summary>真实的 Veldrid 设备（虚拟设备的父设备）。</summary>
-    public IGraphicsDevice RealDevice { get; private set; }
+    public IGraphicsDevice? RealDevice { get; private set; }
 
     /// <summary>对外暴露的虚拟设备；<see cref="GPUModule.Device"/> 就是它。</summary>
-    public VirtualGPUDevice Virtual { get; private set; }
+    public VirtualGPUDevice? Virtual { get; private set; }
 
     protected override IGraphicsDevice CreateDevice(
         SwapchainCreateInfo? info,
         out ISwapchain swapchain
     )
     {
+        IGraphicsDevice real;
+
         if (info is { } i)
-            RealDevice = new VeldridDevice(Backend, i, out swapchain);
+        {
+            real = new VeldridDevice(Backend, i, out swapchain);
+        }
         else
         {
-            RealDevice = new VeldridDevice(Backend);
-            swapchain = null;
+            // 没有窗口信息时按约定不创建交换链；接口没标注可空，
+            // 这里显式告知编译器这是有意的 null（GPUModule 会判空）。
+            swapchain = null!;
+            real = new VeldridDevice(Backend);
         }
 
-        Virtual = new VirtualGPUDevice(RealDevice, "SimpleGame.VirtualGPU");
+        RealDevice = real;
+
+        var virtualDevice = new VirtualGPUDevice(real, "SimpleGame.VirtualGPU");
+        Virtual = virtualDevice;
 
         Log.Debug(
-            $"[VirtualGPU test] device wrapped: real='{RealDevice.Name}', "
-                + $"virtual='{Virtual.Name}', swapchain={(swapchain != null ? "ok" : "none")}"
+            $"[VirtualGPU test] device wrapped: real='{real.Name}', "
+                + $"virtual='{virtualDevice.Name}', swapchain={(swapchain != null ? "ok" : "none")}"
         );
 
-        return Virtual;
+        return virtualDevice;
     }
 
     protected override void OnDispose()
@@ -69,42 +78,46 @@ public sealed class VirtualVeldridGPUModule : GPUModule
         );
 
         // 把虚拟设备 Dispose 时排进父设备队列的资源排空。
-        RealDevice?.WaitForIdle();
+        var real = RealDevice;
+        real?.WaitForIdle();
 
         // ---- 额外验证：父设备释放时，仍活着的虚拟设备会被自动带走 ----
         //
         // 上面的主虚拟设备是我们主动释放的，验证不到「父设备 Dispose 触发
         // 子虚拟设备 Dispose」这条路径。这里再造一个探针虚拟设备 + 一个资源，
         // 然后直接释放父设备，观察探针是否被自动回收。
-        VirtualGPUDevice probe = null;
+        VirtualGPUDevice? probe = null;
         try
         {
-            probe = new VirtualGPUDevice(RealDevice, "SimpleGame.Probe");
-            probe.ResourceFactory.CreateTexture(
-                new TextureCreateInfo
-                {
-                    Width = 1,
-                    Height = 1,
-                    ArrayLayers = 1,
-                    MipLevels = 1,
-                    Format = PixelFormat.R8G8B8A8UNorm,
-                    Usage = TextureUsage.Sampled,
-                }
-            );
+            if (real != null)
+            {
+                probe = new VirtualGPUDevice(real, "SimpleGame.Probe");
+                probe.ResourceFactory.CreateTexture(
+                    new TextureCreateInfo
+                    {
+                        Width = 1,
+                        Height = 1,
+                        ArrayLayers = 1,
+                        MipLevels = 1,
+                        Format = PixelFormat.R8G8B8A8UNorm,
+                        Usage = TextureUsage.Sampled,
+                    }
+                );
 
-            int trackedBefore = probe.TrackedResourceCount;
+                int trackedBefore = probe.TrackedResourceCount;
 
-            RealDevice?.Dispose();
+                real.Dispose();
 
-            Log.Debug(
-                $"[VirtualGPU test] parent-driven cleanup: trackedBefore={trackedBefore}, "
-                    + $"probeDisposed={probe.IsDisposed}, trackedAfter={probe.TrackedResourceCount}"
-            );
+                Log.Debug(
+                    $"[VirtualGPU test] parent-driven cleanup: trackedBefore={trackedBefore}, "
+                        + $"probeDisposed={probe.IsDisposed}, trackedAfter={probe.TrackedResourceCount}"
+                );
+            }
         }
         catch (Exception ex)
         {
             Log.Error($"[VirtualGPU test] parent-driven cleanup probe failed: {ex}");
-            RealDevice?.Dispose();
+            real?.Dispose();
         }
         finally
         {

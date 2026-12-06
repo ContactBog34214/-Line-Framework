@@ -246,7 +246,7 @@ void main()
         shaderImmediate = args.Contains("--shaderImmediate");
         shaderClip = args.Contains("--shaderClip");
 
-        string buffersArg = args.FirstOrDefault(a => a.StartsWith("--shaderBuffers="));
+        string? buffersArg = args.FirstOrDefault(a => a.StartsWith("--shaderBuffers="));
         if (
             buffersArg != null
             && int.TryParse(buffersArg[(buffersArg.IndexOf('=') + 1)..], out int parsedBuffers)

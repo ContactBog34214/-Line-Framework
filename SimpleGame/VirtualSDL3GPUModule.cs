@@ -17,42 +17,51 @@ namespace SimpleGame;
 public sealed class VirtualSDL3GPUModule : GPUModule
 {
     /// <summary>真实的 SDL3 设备（虚拟设备的父设备）。</summary>
-    public IGraphicsDevice RealDevice { get; private set; }
+    public IGraphicsDevice? RealDevice { get; private set; }
 
     /// <summary>对外暴露的虚拟设备。</summary>
-    public VirtualGPUDevice Virtual { get; private set; }
+    public VirtualGPUDevice? Virtual { get; private set; }
 
     protected override IGraphicsDevice CreateDevice(
         SwapchainCreateInfo? info,
         out ISwapchain swapchain
     )
     {
+        IGraphicsDevice real;
+
         if (info is { } i)
         {
-            RealDevice = new SDL3Device(Backend, i, out swapchain);
+            real = new SDL3Device(Backend, i, out swapchain);
         }
         else
         {
-            swapchain = null;
-            RealDevice = new SDL3Device(Backend);
+            // 没有窗口信息时按约定不创建交换链；接口没标注可空。
+            swapchain = null!;
+            real = new SDL3Device(Backend);
         }
 
-        Virtual = new VirtualGPUDevice(RealDevice, "SimpleGame.VirtualSDL3GPU");
+        RealDevice = real;
+
+        var virtualDevice = new VirtualGPUDevice(real, "SimpleGame.VirtualSDL3GPU");
+        Virtual = virtualDevice;
 
         Log.Debug(
-            $"[VirtualGPU test] SDL3 device wrapped: real='{RealDevice.Name}', "
-                + $"virtual='{Virtual.Name}', fences={Virtual.SupportsFences}, "
+            $"[VirtualGPU test] SDL3 device wrapped: real='{real.Name}', "
+                + $"virtual='{virtualDevice.Name}', fences={virtualDevice.SupportsFences}, "
                 + $"swapchain={(swapchain != null ? "ok" : "none")}"
         );
 
-        return Virtual;
+        return virtualDevice;
     }
 
     protected override void OnDispose()
     {
         base.OnDispose();
-        RealDevice?.WaitForIdle();
-        RealDevice?.Dispose();
+
+        var real = RealDevice;
+        real?.WaitForIdle();
+        real?.Dispose();
+
         RealDevice = null;
         Virtual = null;
     }
