@@ -146,6 +146,19 @@ void main()
     private Vector2 lastParentMouseScreen;
     private bool hasParentMouse;
     private bool pointerDownInside;
+
+    /// <summary>
+    /// 已转发给嵌套输入、但还没收到松开的按键。
+    /// <para>
+    /// 窗口在按住期间失去焦点时，父级不会再把 KeyUp 转发进来；不清掉这些键，
+    /// 嵌套侧会一直认为它们处于按下状态。
+    /// </para>
+    /// </summary>
+    private readonly HashSet<KeyCode> nestedHeldKeys = [];
+    private readonly object nestedHeldKeysGate = new();
+
+    /// <summary>已向嵌套输入转发过按下、尚未抬起的触摸点（输入线程独占）。</summary>
+    private readonly HashSet<ulong> touchDownInside = [];
     private float displayScaleX = 1f;
     private float displayScaleY = 1f;
     private Vector2 lastPixelSize = new(float.NaN, float.NaN);
@@ -1143,6 +1156,9 @@ void main()
 
         pointerDownInside = false;
         hasParentMouse = false;
+
+        // 失去焦点后父级不会再转发这些键的 KeyUp，必须在这里补发。
+        ReleaseHeldKeys();
     }
 
     private void HandleParentKeyDown(KeyCode key)
@@ -1150,15 +1166,40 @@ void main()
         if (!isFocus)
             return;
 
+        lock (nestedHeldKeysGate)
+            nestedHeldKeys.Add(key);
+
         EnqueueEvent(new KeyboardEvent(this, Now, key, true, false, KeyModifiers.None));
     }
 
     private void HandleParentKeyUp(KeyCode key)
     {
+        // 无论是否还有焦点都要先从“按住集合”里移除，否则焦点丢失时
+        // 补发的松开事件会漏掉这一颗键。
+        lock (nestedHeldKeysGate)
+            nestedHeldKeys.Remove(key);
+
         if (!isFocus)
             return;
 
         EnqueueEvent(new KeyboardEvent(this, Now, key, false, false, KeyModifiers.None));
+    }
+
+    /// <summary>失去焦点时把手上按住的键全部补发松开，避免嵌套侧卡键。</summary>
+    private void ReleaseHeldKeys()
+    {
+        KeyCode[] released;
+        lock (nestedHeldKeysGate)
+        {
+            if (nestedHeldKeys.Count == 0)
+                return;
+
+            released = [.. nestedHeldKeys];
+            nestedHeldKeys.Clear();
+        }
+
+        foreach (var key in released)
+            EnqueueEvent(new KeyboardEvent(this, Now, key, false, false, KeyModifiers.None));
     }
 
     private void HandleParentMouseDown(IMouse mouse, MouseButton button)
@@ -1253,6 +1294,7 @@ void main()
         if (!TryToWindow(e.Finger.Position, out var local))
             return;
 
+        touchDownInside.Add(e.Id);
         SetPointerLocal(local);
         RequestNestedFocus(local);
         EnqueueEvent(
@@ -1262,9 +1304,18 @@ void main()
 
     private void HandleFingerUp((ulong Id, Sdl3TouchPoint Finger) e)
     {
+        // 是否是我们接管过的那根手指：按下在窗口内、抬起在窗口外时，
+        // 也必须把松开事件送到嵌套输入，否则它会一直认为左键还按着。
+        bool tracked = touchDownInside.Remove(e.Id);
         touchScreenPositions.Remove(e.Id);
-        if (!TryToWindow(e.Finger.Position, out var local))
+        if (!tracked && !isFocus)
             return;
+
+        Vector2 local;
+        if (TryToWindow(e.Finger.Position, out local))
+            SetPointerLocal(local);
+        else
+            local = ToWindow(e.Finger.Position);
 
         EnqueueEvent(
             new MouseButtonEvent(this, Now, MouseButton.Left, false, local, 1, isTouch: true)

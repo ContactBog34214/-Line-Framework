@@ -63,6 +63,15 @@ public class UIContainer : UIWidget
     private float _pendingOffsetScale = 1f;
 
     /// <summary>
+    /// 祖先链累积的输入坐标缩放（<b>不含</b>本层 <see cref="UIWidget.Scale"/>）。
+    /// <para>
+    /// 只在输入根传播时写入。<see cref="OnInputRootChanged"/> 要从这里重新算出
+    /// 每个子项的累计倍数 —— 单靠一个 <c>root</c> 参数无法知道深度。
+    /// </para>
+    /// </summary>
+    private float _inheritedInputScale = 1f;
+
+    /// <summary>
     /// 本容器的<b>布局空间尺寸</b>（未缩放），由 <see cref="Compose"/> 写入。
     /// <para>
     /// 与 <c>_selfView.Rect.Size</c> 的区别：后者是屏幕上实际占的大小（已缩放）。
@@ -250,7 +259,9 @@ public class UIContainer : UIWidget
         _preparedFrame = -1;
 
         // 输入管理器是挂在根上的，新来的子控件要补发一次。
-        child.OnInputRootChanged(Input.Root);
+        // 走整棵子树的传播而不是只回调直接子控件：它可能已经带着自己的
+        // 子控件，内部的输入订阅也必须一起补上。
+        PropagateInputToChild(child, Input.Root);
         child.OnAttached();
     }
 
@@ -273,6 +284,7 @@ public class UIContainer : UIWidget
             _ordered.Remove(view);
         }
 
+        child.Input.Root = null;
         child.OnInputRootChanged(null);
         child.OnDetached();
 
@@ -404,7 +416,25 @@ public class UIContainer : UIWidget
             }
 
             view.Stamp = frame;
+
+            // DynamicValue 的 lambda 每帧求值，但结果变化<b>不会</b>触发 OnChange，
+            // 所以 LayoutDirty 可能仍是 false。这里比较解析后的值，把“动画式”
+            // 的位置 / 尺寸 / 原点 / 可见性变化也当作布局输入。
+            // 少了这一步，用 lambda 驱动的控件会停在第一次布局的矩形上。
+            Coord2 previousPosition = view.SourcePosition;
+            Coord2 previousSize = view.SourceSize;
+            Vector2 previousOrigin = view.Origin;
+            bool previousVisible = view.Visible;
+
             view.SyncFromWidget();
+
+            if (
+                !view.SourcePosition.Equals(previousPosition)
+                || !view.SourceSize.Equals(previousSize)
+                || view.Origin != previousOrigin
+                || view.Visible != previousVisible
+            )
+                LayoutDirty = true;
 
             _ordered.Add(view);
         }
@@ -670,9 +700,19 @@ public class UIContainer : UIWidget
             if (view.HasClip)
             {
                 var localClip = UIClipQuad.FromRect(view.ClipRect, transform);
-                childClip = inheritedClip.HasClip
-                    ? inheritedClip.Intersect(localClip)
-                    : UIClipRegion.FromQuad(localClip);
+
+                if (!localClip.IsValid)
+                {
+                    // 空裁剪矩形（尺寸 0 / 已被求交为空）：这是“全裁”，
+                    // 不能当成无裁剪继续向下传。
+                    childClip = UIClipRegion.Empty;
+                }
+                else
+                {
+                    childClip = inheritedClip.HasClip
+                        ? inheritedClip.Intersect(localClip)
+                        : UIClipRegion.FromQuad(localClip);
+                }
             }
 
             if (view.Widget is UIContainer container)
@@ -717,26 +757,60 @@ public class UIContainer : UIWidget
         //
         // ⚠️ 不要在这里用 EffectiveScale 当默认值：那会让本容器自身和子项都
         // 多算一次自己的 Scale（子项拿到 S×S），表现为「鼠标位置偏得越来越远」。
-        float inherited = coordinateScale > 0f ? coordinateScale : 1f;
+        _inheritedInputScale = coordinateScale > 0f ? coordinateScale : 1f;
 
         // 本容器内的坐标已经被「祖先 × 本层」缩放过了，折算倍率就是它。
-        float cumulative = inherited * EffectiveScale;
-
         Input.Root = root;
-        Input.CoordinateScale = cumulative;
+        Input.CoordinateScale = _inheritedInputScale * EffectiveScale;
+
+        // 只回调自己，子树由 OnInputRootChanged 继续下传。
         OnInputRootChanged(root);
+    }
+
+    /// <summary>
+    /// 输入根变化时向整棵子树传播。
+    /// <para>
+    /// <see cref="InsertChild"/> 只回调被挂载的那个控件；若它已经带着子控件，
+    /// 不继续下传会让内部控件一直用旧的（或已被摘下的）输入根 ——
+    /// 表现为「后挂上的面板点不动、摘下的面板还在响应」。
+    /// </para>
+    /// </summary>
+    protected internal override void OnInputRootChanged(InputManager root)
+    {
+        // 子项共用的累计倍数 = 祖先累积 × 本层 Scale。
+        float childScale = _inheritedInputScale * EffectiveScale;
 
         foreach (var child in _children)
-        {
-            child.Input.Root = root;
-            child.Input.CoordinateScale = cumulative;
-            child.OnInputRootChanged(root);
-
-            // 子容器递归时传 cumulative 作为新的 inherited，它内部再乘自己的 Scale。
-            if (child is UIContainer container)
-                container.PropagateRootInput(root, cumulative);
-        }
+            PropagateInputToChild(child, root, childScale);
     }
+
+    /// <summary>
+    /// 给一个子控件（连同它的子树）注入输入根与坐标倍数。
+    /// </summary>
+    /// <param name="childScale">
+    /// 子控件共用的累计倍数（<b>不含</b>子容器自己的 Scale）。
+    /// </param>
+    private static void PropagateInputToChild(UIWidget child, InputManager root, float childScale)
+    {
+        child.Input.Root = root;
+
+        if (child is UIContainer container)
+        {
+            // 容器自己消费输入时按「祖先 × 本层」折算；它的子项随后由
+            // 它自己的 OnInputRootChanged 以同一个值继续传下去。
+            container._inheritedInputScale = childScale;
+            container.Input.CoordinateScale = childScale * container.EffectiveScale;
+        }
+        else
+        {
+            child.Input.CoordinateScale = childScale;
+        }
+
+        child.OnInputRootChanged(root);
+    }
+
+    private void PropagateInputToChild(UIWidget child, InputManager root) =>
+        PropagateInputToChild(child, root, _inheritedInputScale * EffectiveScale);
 
     #endregion
 

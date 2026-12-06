@@ -23,13 +23,13 @@ namespace Line.Framework.UI;
 /// </summary>
 public sealed class VertexClipper
 {
-    /// <summary>裁剪过程中多边形顶点数的上限（三角形裁到凸多边形最多 3+N 个点）。</summary>
-    private const int MaxPoints = 16;
+    /// <summary>工作缓冲的初始容量；真正的上限是「三角形 3 点 + 裁剪多边形 N 边」。</summary>
+    private const int InitialCapacity = 16;
 
-    private readonly Vertex[] _verts = new Vertex[MaxPoints];
-    private readonly Vector2[] _pos = new Vector2[MaxPoints];
-    private readonly Vertex[] _outVerts = new Vertex[MaxPoints];
-    private readonly Vector2[] _outPos = new Vector2[MaxPoints];
+    private Vertex[] _verts = new Vertex[InitialCapacity];
+    private Vector2[] _pos = new Vector2[InitialCapacity];
+    private Vertex[] _outVerts = new Vertex[InitialCapacity];
+    private Vector2[] _outPos = new Vector2[InitialCapacity];
 
     /// <summary>
     /// 把一个三角形裁到凸多边形内，结果三角化后写出。
@@ -47,6 +47,11 @@ public sealed class VertexClipper
         int polygonCount = clipPolygon.Length;
         if (polygonCount < 3)
             return 0;
+
+        // 三角形被 N 条边依次裁剪，顶点数最多 3+N（每条边最多新增 1 点）。
+        // 多级裁剪的凸多边形可能远超固定容量，必须按实际边数扩容，
+        // 否则超出的三角形会被当成“完全在裁剪区外”静默丢弃。
+        EnsureCapacity(polygonCount + 3);
 
         _verts[0] = v0;
         _pos[0] = v0.Position;
@@ -77,8 +82,6 @@ public sealed class VertexClipper
 
                 if (curIn)
                 {
-                    if (outCount >= MaxPoints)
-                        return 0;
                     _outPos[outCount] = cur;
                     _outVerts[outCount] = _verts[i];
                     outCount++;
@@ -86,9 +89,6 @@ public sealed class VertexClipper
 
                 if (curIn != nxtIn)
                 {
-                    if (outCount >= MaxPoints)
-                        return 0;
-
                     float t = IntersectT(cur, nxt, a, edge);
                     _outPos[outCount] = Vector2.Lerp(cur, nxt, t);
                     _outVerts[outCount] = Lerp(_verts[i], _verts[j], t);
@@ -120,6 +120,22 @@ public sealed class VertexClipper
         }
 
         return written;
+    }
+
+    /// <summary>
+    /// 保证四个工作缓冲都能装下 <paramref name="needed"/> 个点。
+    /// <para>只在裁剪多边形变大时发生（嵌套裁剪），之后整帧复用。</para>
+    /// </summary>
+    private void EnsureCapacity(int needed)
+    {
+        if (needed <= _pos.Length)
+            return;
+
+        int size = Math.Max(needed, _pos.Length * 2);
+        Array.Resize(ref _verts, size);
+        Array.Resize(ref _pos, size);
+        Array.Resize(ref _outVerts, size);
+        Array.Resize(ref _outPos, size);
     }
 
     private static float Cross(Vector2 a, Vector2 b) => a.X * b.Y - a.Y * b.X;

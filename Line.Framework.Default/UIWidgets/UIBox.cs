@@ -35,8 +35,27 @@ public class UIBox : UIWidget
         }
     }
 
-    /// <summary>可选纹理；为 <c>null</c> 时用渲染器的白纹理（纯色）。</summary>
-    public IResourceSet Texture { get; set; }
+    private IResourceSet _texture;
+
+    /// <summary>
+    /// 可选纹理；为 <c>null</c> 时用渲染器的白纹理（纯色）。
+    /// <para>
+    /// 资源集是在 <see cref="BuildContent"/> 里烘进顶点缓存的，换纹理必须
+    /// 让缓存失效 —— 否则画面会一直用旧纹理，直到别的原因触发重建。
+    /// </para>
+    /// </summary>
+    public IResourceSet Texture
+    {
+        get => _texture;
+        set
+        {
+            if (ReferenceEquals(_texture, value))
+                return;
+
+            _texture = value;
+            InvalidateContent();
+        }
+    }
 
     /// <inheritdoc/>
     /// <remarks>矩形是按尺寸现画的，放大时重画就是矢量效果，不会糊。</remarks>

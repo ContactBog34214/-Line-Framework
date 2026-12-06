@@ -28,6 +28,15 @@ public readonly struct UIClipRegion
     /// <summary>是否存在裁剪（包括“完全裁掉”）。</summary>
     public bool HasClip => points != null;
 
+    /// <summary>
+    /// 空集：存在裁剪，但什么都留不下（例如尺寸为 0 的 <see cref="UIClipItem"/>）。
+    /// <para>
+    /// 必须与 <c>default</c>（无裁剪）区分开：一个零尺寸的裁剪项不能退化成
+    /// “不裁剪”，否则容器会把自己与子树画到边界之外。
+    /// </para>
+    /// </summary>
+    public static UIClipRegion Empty { get; } = new([]);
+
     /// <summary>裁剪多边形的顶点数；无裁剪时为 0。</summary>
     public int Count => points?.Length ?? 0;
 

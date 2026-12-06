@@ -144,6 +144,9 @@ namespace Line.Framework.Default.App.Modules.IO
 
         private TimeSpan eventPumpInterval = TimeSpan.FromMilliseconds(1);
 
+        /// <summary>把窗口操作队列排空到应用线程的线程（仅独立事件泵时需要）。</summary>
+        private WindowActionThread windowActionThread;
+
         protected WindowModule(WindowCreateInfo createInfo)
         {
             WindowCreateInfo = createInfo;
@@ -173,6 +176,58 @@ namespace Line.Framework.Default.App.Modules.IO
             // 本模块只负责「怎么泵一次」（PumpAndDispatch）与「该多快泵」（EventPumpInterval）。
             // 这样拆的理由：窗口后端只知道自己有什么限制（Wayland 不能跨线程泵），
             // 而输入层才知道「多久泵一次才够及时」。
+
+            // 事件泵能跑在独立线程上时（X11），PumpEvents 不再经过应用线程，
+            // 窗口操作队列如果跟着它排空，SDL 调用就落在了错误的线程上。
+            // 另起一条必须留在应用线程的线程，专门把队列排空。
+            if (Window is SDL3Window sdl3Window && UseDedicatedEventThread)
+            {
+                windowActionThread = new WindowActionThread(sdl3Window) { Priority = 300 };
+                TargetApplication?.RegisterThreads([windowActionThread]);
+            }
+        }
+
+        protected internal override void OnShutdown()
+        {
+            StopWindowActionThread();
+            base.OnShutdown();
+        }
+
+        private void StopWindowActionThread()
+        {
+            if (windowActionThread == null)
+                return;
+
+            TargetApplication?.UnRegisterThread(windowActionThread);
+            windowActionThread = null;
+        }
+
+        /// <summary>
+        /// 在应用线程上排空 <see cref="SDL3Window"/> 的窗口操作队列。
+        /// <para>
+        /// 只在事件泵拥有独立线程时需要 —— 那时 <c>PumpEvents</c> 不是创建窗口的
+        /// 那条线程，队列不能跟着它在输入线程上执行。
+        /// </para>
+        /// </summary>
+        private sealed class WindowActionThread(SDL3Window window) : AppThread
+        {
+            public override bool RequiresAppThread => true;
+
+            public override bool CompensateExtraTime => false;
+
+            public override required int Priority { get; set; }
+
+            public override TimeSpan Interval { get; set; } = TimeSpan.FromMilliseconds(2);
+
+            protected internal override void OnStart() { }
+
+            protected internal override Task Do(CancellationToken token)
+            {
+                window.DrainWindowThreadActions();
+                return Task.CompletedTask;
+            }
+
+            protected override void OnDispose() { }
         }
 
         /// <summary>
@@ -225,6 +280,9 @@ namespace Line.Framework.Default.App.Modules.IO
 
         protected override void OnDispose()
         {
+            // 幂等：正常路径上 OnShutdown 已经停过了。
+            StopWindowActionThread();
+
             Window?.Dispose();
             Window = null;
         }

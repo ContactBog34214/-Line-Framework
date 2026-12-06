@@ -694,7 +694,16 @@ public sealed class SDL3Window : ISdl3Window
             SDL.StopTextInput(window);
     }
 
-    private void DrainWindowThreadActions()
+    /// <summary>
+    /// 执行所有已排队的窗口操作。
+    /// <para>
+    /// 正常情况下由窗口线程的 <see cref="PumpEvents()"/> 顺带调用；
+    /// 当事件泵跑在独立线程上时，窗口模块会另起一条
+    /// <c>RequiresAppThread</c> 的线程调用本方法，确保 SDL 调用仍落在
+    /// 创建窗口的那条线程上。
+    /// </para>
+    /// </summary>
+    internal void DrainWindowThreadActions()
     {
         while (pendingWindowThreadActions.TryDequeue(out var action))
         {

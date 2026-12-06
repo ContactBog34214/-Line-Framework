@@ -91,7 +91,12 @@ public sealed class ShaderContainer : UIContainer
     // ---- 材质参数（帧间共享，UI 线程写入 / 渲染线程消费） ----
     private readonly object uniformLock = new();
     private byte[] uniformData;
-    private bool uniformDirty;
+
+    /// <summary>材质参数版本号，每次 <see cref="SetUniforms"/> 自增。</summary>
+    private long uniformVersion;
+
+    /// <summary>最近一次材质渲染实际写进槽位 UBO 的版本（在 <see cref="uniformLock"/> 下访问）。</summary>
+    private long lastRenderedUniformVersion;
     private IResourceLayout materialLayout;
 
     /// <summary>仅用于 SDL3 创建着色器时统计资源数量的合并布局。</summary>
@@ -114,6 +119,9 @@ public sealed class ShaderContainer : UIContainer
         public IResourceSet TextureSet;
         public IDeviceBuffer UniformBuffer;
         public IResourceSet UniformSet;
+
+        /// <summary>该槽位 UBO 里实际是哪个参数版本（<c>-1</c> = 还没写过）。</summary>
+        public long UniformVersion = -1;
 
         /// <summary>该槽位最近一次材质 pass 的完成信号（后端支持时为非空）。</summary>
         public IGraphicsFence Fence;
@@ -277,7 +285,7 @@ public sealed class ShaderContainer : UIContainer
         lock (uniformLock)
         {
             data.CopyTo(uniformData);
-            uniformDirty = true;
+            uniformVersion++;
         }
     }
 
@@ -362,14 +370,35 @@ public sealed class ShaderContainer : UIContainer
         {
             lock (uniformLock)
             {
-                if (uniformDirty)
+                if (uniformVersion != lastRenderedUniformVersion)
                     return true;
             }
         }
 
+        // 子控件可能因为资源未就绪（字体没到、纹理还没上传）而拒绝缓存并
+        // 留下 Refresh=true。这个状态不体现在 ContentVersion 上，如果只比较
+        // 版本戳，材质会永远保留那一帧的空白结果。发现未完成就一直重试。
+        if (HasPendingContent(this))
+            return true;
+
         long stamp = ComputeSubtreeStamp(this);
         if (stamp != lastContentStamp)
             return true;
+
+        return false;
+    }
+
+    /// <summary>子树里是否有控件请求重建内容（含资源未就绪的自动重试）。</summary>
+    private static bool HasPendingContent(UIContainer container)
+    {
+        foreach (var child in container.Children)
+        {
+            if (child.Refresh)
+                return true;
+
+            if (child is UIContainer childContainer && HasPendingContent(childContainer))
+                return true;
+        }
 
         return false;
     }
@@ -746,15 +775,24 @@ public sealed class ShaderContainer : UIContainer
 
         // 参数在 UI 线程写入、渲染线程消费，这里一次性转成该槽位的 GPU 缓冲。
         // 每个槽位有自己的 UBO，正在呈现的材质不会被本帧的参数覆盖。
+        //
+        // <b>必须按槽位记录版本</b>：轮转到另一个槽位时，它的 UBO 可能还是
+        // 上一次渲染时的旧数据。只在本帧“有新参数”时才写会让复用槽位
+        // 拿到过期的参数。
         if (slot.UniformBuffer != null)
         {
             lock (uniformLock)
             {
-                if (uniformDirty)
+                if (slot.UniformVersion != uniformVersion)
                 {
                     slot.UniformBuffer.Update(0, uniformData);
-                    uniformDirty = false;
+                    slot.UniformVersion = uniformVersion;
                 }
+
+                // 记录“已渲染到哪个版本”。必须在锁内、取当前值：
+                // 若 SetUniforms 在这之后发生，版本号会再次不同，
+                // 下一帧会重渲（而不是丢更新）。
+                lastRenderedUniformVersion = uniformVersion;
             }
         }
 

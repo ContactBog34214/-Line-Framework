@@ -1001,6 +1001,12 @@ namespace Line.Framework.Default.App
 
                 if (i.Interval != i._IntervalInBag)
                     needUpdateTimeSpanGroup.Add(i);
+                // 首次派发前还没有依赖快照（DependCounterNums 为空）。
+                // 先以“依赖的当前计数”为基线：依赖跑过一轮、计数变化之后，
+                // 本线程才会被放行。不初始化就直接下标会越界，线程永远起不来。
+                if (i.DependCounterNums.Length != i.Depends.Length)
+                    i.DependCounterNums = [.. i.Depends.Select(c => c.DoneCounter)];
+
                 int idx = 0;
                 foreach (var d in i.Depends)
                 {
