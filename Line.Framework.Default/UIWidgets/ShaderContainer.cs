@@ -59,7 +59,7 @@ namespace Line.Framework.Default.UIWidgets;
 /// </list>
 /// </para>
 /// </summary>
-public sealed class ShaderContainer : UIContainer
+public class ShaderContainer : UIContainer
 {
     private const int VertexSizeInBytes = 32;
 
@@ -414,7 +414,12 @@ public sealed class ShaderContainer : UIContainer
     /// </summary>
     private static long ComputeSubtreeStamp(UIContainer container)
     {
+        // 容器**自身**的内容（_selfView）同样参与材质，必须纳入戳：
+        // 派生容器（例如 PerformanceChart）就是靠覆盖 BuildContent 画图的，
+        // 只比较子树会让「自身内容变了、材质却不重渲」。
         long hash = 17;
+        hash = unchecked(hash * 31 + container.ContentVersion);
+        hash = unchecked(hash * 31 + (container.Refresh ? 1 : 0));
 
         foreach (var child in container.Children)
         {
