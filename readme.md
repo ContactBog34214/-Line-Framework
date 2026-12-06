@@ -10,11 +10,21 @@ The goal is to provide a modular foundation for rhythm games and interactive app
 
 ## Features
 
-- Cross-platform window system
+- Cross-platform window system (SDL3)
 - Graphics abstraction layer
-- Veldrid backend
-- Custom UI system
-- Input handling
+- Veldrid and SDL3 GPU backends
+- Virtual GPU devices (shared context, per-owner resource lifecycle, per-submission fences)
+- Container-based UI system (`UIContainer`)
+  - layout pipelines, content caching, geometry clipping
+  - multi-level clipping with convex-polygon intersection
+  - `ShaderContainer`: subtree rendered through custom vertex/fragment shaders
+    into an offscreen material (material UBOs, configurable buffer count)
+  - `UIWindow`: nested windows with their own swapchain, event forwarding,
+    focus routing and independent `EntryHandle` lifetime
+  - gesture-aware `UIInput`: click-to-focus, drag-to-pan, mouse drag-select,
+    touch long-press drag-select, inertial scrolling
+  - `InertialValue`: stopwatch-driven scalar inertia, independent of update rate
+- Input handling (keyboard, mouse, touch, text input / IME)
 - Audio system (in development)
 
 ## Architecture
@@ -23,10 +33,16 @@ Application
 |
 Line.Framework
 |
-+ Graphics
-+ UI
-+ Window
++ Graphics        (abstraction, virtual devices)
++ UI              (containers, layout, clipping)
++ IO              (window, input, events)
 + Audio
+
+Line.Framework.Default
+|
++ Graphics        (Veldrid / SDL3 backends)
++ UIWidgets       (Shapes, text, input, shader containers, nested windows)
++ App             (application/module infrastructure)
 
 ## Status
 
@@ -36,10 +52,11 @@ Current roadmap:
 
 - [x] Window system
 - [x] Graphics abstraction
-- [ ] UI rewrite
+- [x] UI rewrite (container-based UI system)
 - [ ] Audio rewrite
 
 ## Build
 
 ```bash
 dotnet build
+```
