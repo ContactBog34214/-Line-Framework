@@ -633,8 +633,9 @@ void main()
             await Task.Delay(700);
 
             Log.Info(
-                $"[SyntheticInput] pan: canScroll={mainInput.CanScroll(true)}, "
-                    + $"offset={mainInput.Offset}, selection={mainInput.InputPosition}"
+                $"[SyntheticInput] pan: scrollX={mainInput.CanScroll(true)}, "
+                    + $"scrollY={mainInput.CanScroll(false)}, offset={mainInput.Offset}, "
+                    + $"selection={mainInput.InputPosition}"
             );
         }
 
@@ -669,6 +670,54 @@ void main()
 
             Log.Info(
                 $"[SyntheticInput] nested select: focus={nestedWindow.IsFocus}, "
+                    + $"pos={nestedInput.InputPosition}"
+            );
+
+            // F. 嵌套窗口的触摸路径：轻点聚焦后触摸拖动选区。
+            Vector2 touchFocus = NestedToUi(nestedWindow, new Vector2(30, 178));
+            Vector2 touchEnd = NestedToUi(nestedWindow, new Vector2(200, 178));
+
+            Touch(SDL.EventType.FingerDown, touchFocus);
+            await Task.Delay(60);
+            Touch(SDL.EventType.FingerUp, touchFocus);
+            await Task.Delay(500);
+
+            // 快速触摸拖动：不应产生拖选（嵌套窗口同样保留触摸语义）。
+            Touch(SDL.EventType.FingerDown, touchFocus);
+            await Task.Delay(60);
+
+            last = touchFocus;
+            for (int i = 1; i <= 6; i++)
+            {
+                Vector2 point = Vector2.Lerp(touchFocus, touchEnd, i / 6f);
+                Touch(SDL.EventType.FingerMotion, point, point - last);
+                last = point;
+                await Task.Delay(30);
+            }
+
+            Touch(SDL.EventType.FingerUp, touchEnd);
+            await Task.Delay(400);
+
+            Log.Info($"[SyntheticInput] nested touch quick: {nestedInput.InputPosition}");
+
+            // 触摸拖选需要先长按。
+            Touch(SDL.EventType.FingerDown, touchFocus);
+            await Task.Delay(650);
+
+            last = touchFocus;
+            for (int i = 1; i <= 6; i++)
+            {
+                Vector2 point = Vector2.Lerp(touchFocus, touchEnd, i / 6f);
+                Touch(SDL.EventType.FingerMotion, point, point - last);
+                last = point;
+                await Task.Delay(30);
+            }
+
+            Touch(SDL.EventType.FingerUp, touchEnd);
+            await Task.Delay(400);
+
+            Log.Info(
+                $"[SyntheticInput] nested touch: focus={nestedWindow.IsFocus}, "
                     + $"pos={nestedInput.InputPosition}"
             );
         }

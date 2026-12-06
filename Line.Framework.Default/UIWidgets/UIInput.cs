@@ -601,7 +601,9 @@ public class UIInput : UIContainer
         _lastDragPoint = point;
         _gestureMove = 0f;
         _gestureWasFocused = Focused;
-        _gestureIsTouch = cursor is not IMouse;
+
+        // 嵌套窗口内部只收到鼠标事件，但事件本身带有“由触摸转换而来”的标记。
+        _gestureIsTouch = cursor is not IMouse || RootInput?.IsPointerTouch == true;
         _longPressPossible = _gestureWasFocused && _gestureIsTouch;
 
         _downTimestamp = NowTicks;

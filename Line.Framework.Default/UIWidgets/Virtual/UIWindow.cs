@@ -1255,7 +1255,9 @@ void main()
 
         SetPointerLocal(local);
         RequestNestedFocus(local);
-        EnqueueEvent(new MouseButtonEvent(this, Now, MouseButton.Left, true, local, 1));
+        EnqueueEvent(
+            new MouseButtonEvent(this, Now, MouseButton.Left, true, local, 1, isTouch: true)
+        );
     }
 
     private void HandleFingerUp((ulong Id, Sdl3TouchPoint Finger) e)
@@ -1264,7 +1266,9 @@ void main()
         if (!TryToWindow(e.Finger.Position, out var local))
             return;
 
-        EnqueueEvent(new MouseButtonEvent(this, Now, MouseButton.Left, false, local, 1));
+        EnqueueEvent(
+            new MouseButtonEvent(this, Now, MouseButton.Left, false, local, 1, isTouch: true)
+        );
     }
 
     private void HandleFingerMove((ulong Id, Sdl3TouchPoint Finger) e)
@@ -1288,7 +1292,8 @@ void main()
                     delta.X / MathF.Max(displayScaleX, 1e-4f),
                     delta.Y / MathF.Max(displayScaleY, 1e-4f)
                 ),
-                MouseButtons.Left
+                MouseButtons.Left,
+                isTouch: true
             )
         );
     }
