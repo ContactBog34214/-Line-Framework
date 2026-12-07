@@ -127,7 +127,7 @@ public class UIImage : UIWidget
         {
             _reportedDrawn = true;
             var tex = arg.Texture;
-            Log.Info(
+            Log.Debug(
                 $"[UIImage] '{Name}' drew '{_textureId}': tex={tex?.Width}x{tex?.Height} "
                     + $"mips={tex?.MipLevels} fmt={tex?.Format} usage={tex?.Usage} "
                     + $"rs={resourceSet.GetType().Name} into {size.X}x{size.Y} "
