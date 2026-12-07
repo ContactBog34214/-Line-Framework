@@ -10,6 +10,16 @@ public class ResourceManager : IDisposable
 {
     public virtual void Dispose()
     {
+        if (IsDisposed)
+            return;
+
+        // 先停掉自动回收定时器并标记销毁：否则定时器可能在释放过程中
+        // 又投递一批回收任务进来。Timer 本身也必须 Dispose ——
+        // 它持有 ResourceManager 的引用，漏掉会让每创建一个管理器
+        //（例如每个 ruleset 的独立 ResourceManager）就永久泄漏一条定时器。
+        IsDisposed = true;
+        StopReleaseTimer();
+
         List<IResource> resources = [];
         resources.AddRange(Resources.Values);
         foreach (var i in resources)
@@ -24,13 +34,39 @@ public class ResourceManager : IDisposable
                 Log.Error($"{ex}");
             }
         }
+        Resources.Clear();
+        Rs.Clear();
         Types.Clear();
-        IsDisposed = true;
     }
 
     public bool IsDisposed { get; protected set; } = false;
     readonly ConcurrentDictionary<string, IResource> Resources = [];
-    public bool AutoReleaseResources { get; set; } = true;
+
+    private bool autoReleaseResources = true;
+
+    /// <summary>
+    /// 是否在后台按 <see cref="IdleThreshold"/> 自动回收闲置资源。
+    /// <para>
+    /// 关闭时<b>不再保留定时器</b>（原来无论开关，每个管理器都会一直挂着
+    /// 一条 1.5s 的 Timer 回调）：<c>ResourceModule</c> 默认就是关闭，
+    /// 现在这些管理器不再产生周期性唤醒。
+    /// </para>
+    /// </summary>
+    public bool AutoReleaseResources
+    {
+        get => autoReleaseResources;
+        set
+        {
+            if (autoReleaseResources == value)
+                return;
+
+            autoReleaseResources = value;
+            if (value)
+                EnsureReleaseTimer();
+            else
+                StopReleaseTimer();
+        }
+    }
 
     /// <summary>
     /// 资源空闲多久之后才允许被自动释放。
@@ -45,9 +81,20 @@ public class ResourceManager : IDisposable
     /// </summary>
     public TimeSpan IdleThreshold { get; set; } = TimeSpan.FromSeconds(60);
 
-    readonly Dictionary<string, (ulong LastGetTime, ulong NumGet)> Rs = [];
+    /// <summary>
+    /// 每个资产的使用统计。自动回收跑在资源线程上，而
+    /// <see cref="GetResource{T}"/> 可能在加载线程/渲染线程上同时更新，
+    /// 因此必须是并发字典 —— 原来的普通 <see cref="Dictionary{TKey,TValue}"/>
+    /// 在两边同时写时可能损坏内部结构。
+    /// </summary>
+    readonly ConcurrentDictionary<string, (ulong LastGetTime, ulong NumGet)> Rs = [];
+
     readonly ConcurrentDictionary<string, ResourceType> Types = [];
     readonly Stopwatch sw = new();
+
+    private readonly object timerGate = new();
+    private Timer releaseTimer;
+    private bool warnedNoDispatcher;
 
     /// <summary>
     /// 把「释放闲置资源」这批工作封送到资源所属线程的回调。
@@ -66,7 +113,30 @@ public class ResourceManager : IDisposable
     public ResourceManager()
     {
         sw.Start();
-        _ = new Timer(OnReleaseTimer, null, 1500, 1500);
+        EnsureReleaseTimer();
+    }
+
+    private void EnsureReleaseTimer()
+    {
+        lock (timerGate)
+        {
+            if (IsDisposed || !autoReleaseResources || releaseTimer != null)
+                return;
+
+            releaseTimer = new Timer(OnReleaseTimer, null, 1500, 1500);
+        }
+    }
+
+    private void StopReleaseTimer()
+    {
+        Timer timer;
+        lock (timerGate)
+        {
+            timer = releaseTimer;
+            releaseTimer = null;
+        }
+
+        timer?.Dispose();
     }
 
     /// <summary>
@@ -78,16 +148,31 @@ public class ResourceManager : IDisposable
         if (!AutoReleaseResources || IsDisposed)
             return;
 
+        // 没有 Dispatcher 就不能在定时器线程上做自动回收：
+        // 纹理/字体释放是 GPU 调用，SDL3 要求与渲染线程一致，
+        // 放错线程会静默写坏堆（139 / 画面花块）。
+        // 纯 CPU 的调用方可以设置 Dispatcher = work => work() 显式允许就地执行。
+        if (Dispatcher is not { } dispatch)
+        {
+            if (!warnedNoDispatcher)
+            {
+                warnedNoDispatcher = true;
+                Log.Debug(
+                    "[ResourceManager] auto-release is disabled: no Dispatcher is set "
+                        + "(GPU resource release must run on the resource thread)."
+                );
+            }
+
+            return;
+        }
+
         try
         {
-            if (Dispatcher is { } dispatch)
-                dispatch(() => ReleaseIdleResourcesCore());
-            else
-                ReleaseIdleResourcesCore();
+            dispatch(() => ReleaseIdleResources());
         }
         catch (Exception ex)
         {
-            Log.Error($"[ResourceManager] failed to release idle resources: {ex}");
+            Log.Error($"[ResourceManager] failed to enqueue idle release: {ex}");
         }
     }
 
@@ -109,7 +194,10 @@ public class ResourceManager : IDisposable
             Resources.TryRemove(id, out _);
         }
         Resources.TryAdd(id, res);
-        Rs.TryAdd(id, new((uint)sw.ElapsedMilliseconds, 0));
+
+        // 直接覆盖而不是 TryAdd：同名资源替换后旧的使用统计必须重置，
+        // 否则新资源会继承旧资源的“最后取用时间”。
+        Rs[id] = ((ulong)sw.ElapsedMilliseconds, 0);
     }
 
     /// <summary>
@@ -141,17 +229,10 @@ public class ResourceManager : IDisposable
             await LoadResource(id);
         if (target == default)
             return default;
-        try
-        {
-            var t = Rs[id];
-            t.LastGetTime = (ulong)sw.ElapsedMilliseconds;
-            t.NumGet++;
-            Rs[id] = t;
-        }
-        catch (Exception ex)
-        {
-            Log.Error($"Get Resource error: {ex}");
-        }
+        // 并发更新使用统计：渲染线程取纹理、加载线程取字体、定时器线程读，
+        // 三边都可能同时进来。ConcurrentDictionary 的 AddOrUpdate 保证原子性。
+        ulong now = (ulong)sw.ElapsedMilliseconds;
+        Rs.AddOrUpdate(id, _ => (now, 1), (_, t) => (now, t.NumGet + 1));
         if (target.IsLoaded)
             return (T)target.GetHandle();
         return default;
@@ -255,6 +336,9 @@ public class ResourceManager : IDisposable
     /// </summary>
     public virtual Task ReleaseIdleResources()
     {
+        if (IsDisposed)
+            return Task.CompletedTask;
+
         if (Dispatcher is { } dispatch)
         {
             var tcs = new TaskCompletionSource(
@@ -265,8 +349,7 @@ public class ResourceManager : IDisposable
             {
                 try
                 {
-                    // 内部零 await，阻塞等待即可，且能在目标线程上完整跑完。
-                    ReleaseIdleResourcesCore().GetAwaiter().GetResult();
+                    ReleaseIdleResourcesCore();
                     tcs.SetResult();
                 }
                 catch (Exception ex)
@@ -278,13 +361,20 @@ public class ResourceManager : IDisposable
             return tcs.Task;
         }
 
-        return ReleaseIdleResourcesCore();
+        ReleaseIdleResourcesCore();
+        return Task.CompletedTask;
     }
 
     /// <summary>
     /// 释放闲置资源的实际逻辑。<b>必须在资源所属线程上执行</b>。
+    /// <para>
+    /// <b>刻意保持同步</b>：这里逐个调用 <see cref="IResource.Release"/>，
+    /// 一旦出现 <c>await</c>，续体可能被调度到线程池，之后的释放就落在
+    /// 错误的线程上（SDL3 上直接 139）。所以统一用同步等待，
+    /// 和 <c>RResourceSet.Load/Release</c> 的约定一致。
+    /// </para>
     /// </summary>
-    private async Task ReleaseIdleResourcesCore()
+    private void ReleaseIdleResourcesCore()
     {
         foreach (var i in Resources.Keys)
         {
@@ -300,7 +390,13 @@ public class ResourceManager : IDisposable
                 if (!res.CanBeFree)
                     continue;
 
-                ulong Time = (ulong)sw.ElapsedMilliseconds - rsi.LastGetTime;
+                ulong now = (ulong)sw.ElapsedMilliseconds;
+
+                // ⚠️ 不能直接 `now - LastGetTime`：资源释放后仍处于加载态时，
+                // 下面会把 LastGetTime 推到未来 30 秒作为退避；下一次定时器
+                // 相减会无符号下溢成天文数字，于是每 1.5 秒又释放一次，
+                // 退避完全失效（表现为反复重载 / 闪烁）。
+                ulong Time = now > rsi.LastGetTime ? now - rsi.LastGetTime : 0;
 
                 // ⚠️ <b>这里曾经只写 `Time > rsi.NumGet * 300`，是「加载奇慢」的元凶</b>：
                 // NumGet 的初值是 0，于是条件退化成 `Time > 0` —— 恒真。
@@ -323,16 +419,18 @@ public class ResourceManager : IDisposable
                             + $" (idle {Time / 1000.0:0.#}s, used {rsi.NumGet} times)"
                     );
 
-                    rsi.LastGetTime = (ulong)sw.ElapsedMilliseconds;
-                    await res.Release();
-                    if (res.IsLoaded)
-                        rsi.LastGetTime += 1000 * 30;
+                    res.Release().GetAwaiter().GetResult();
+
+                    // 释放后仍加载态（资源拒绝卸载 / 重新加载失败）：
+                    // 推到 30 秒后再试，避免定时器每跳都重试。
+                    ulong stamp = res.IsLoaded ? now + 1000 * 30 : now;
+                    Rs[i] = (stamp, rsi.NumGet);
                 }
                 else
                 {
-                    rsi.NumGet = (ulong)(rsi.NumGet / 1.1);
+                    // 使用次数只用于日志统计；缓慢衰减，避免长时间运行后溢出。
+                    Rs[i] = (rsi.LastGetTime, (ulong)(rsi.NumGet / 1.1));
                 }
-                Rs[i] = rsi;
             }
             catch (Exception ex)
             {
@@ -354,6 +452,7 @@ public class ResourceManager : IDisposable
         obj.Release();
         obj.Dispose();
         Resources.TryRemove(id, out _);
+        Rs.TryRemove(id, out _);
     }
 
     /// <summary>
@@ -373,6 +472,7 @@ public class ResourceManager : IDisposable
             i.Value.Release();
             i.Value.Dispose();
             Resources.TryRemove(i.Key, out _);
+            Rs.TryRemove(i.Key, out _);
             return;
         }
     }
