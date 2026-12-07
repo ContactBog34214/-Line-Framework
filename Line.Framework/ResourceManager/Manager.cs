@@ -36,6 +36,7 @@ public class ResourceManager : IDisposable
         }
         Resources.Clear();
         Rs.Clear();
+        Pins.Clear();
         Types.Clear();
     }
 
@@ -88,6 +89,21 @@ public class ResourceManager : IDisposable
     /// 在两边同时写时可能损坏内部结构。
     /// </summary>
     readonly ConcurrentDictionary<string, (ulong LastGetTime, ulong NumGet)> Rs = [];
+
+    /// <summary>
+    /// 外部引用计数：&gt; 0 的资源不会被自动回收。
+    /// <para>
+    /// 用途：UI 内容缓存会把 <c>IResourceSet</c> 烘进顶点，之后很长时间
+    /// 不再调用 <see cref="GetResource{T}"/>，仅凭“最后取用时间”会被误判为
+    /// 闲置。控件应在内容构建时 <see cref="Pin"/>（或用
+    /// <see cref="AcquireLease"/>）并在内容失效/控件释放时解除。
+    /// </para>
+    /// <para>
+    /// <b>只约束自动回收</b>：显式 <see cref="ReleaseResource"/> /
+    /// <see cref="DisposeResource"/> 仍然立即生效。
+    /// </para>
+    /// </summary>
+    readonly ConcurrentDictionary<string, int> Pins = [];
 
     readonly ConcurrentDictionary<string, ResourceType> Types = [];
     readonly Stopwatch sw = new();
@@ -192,6 +208,9 @@ public class ResourceManager : IDisposable
             obj.Release();
             obj.Dispose();
             Resources.TryRemove(id, out _);
+
+            // 旧资源上的引用不转移到同名新资源。
+            Pins.TryRemove(id, out _);
         }
         Resources.TryAdd(id, res);
 
@@ -236,6 +255,95 @@ public class ResourceManager : IDisposable
         if (target.IsLoaded)
             return (T)target.GetHandle();
         return default;
+    }
+
+    /// <summary>
+    /// 增加一个外部引用，阻止该资源被自动回收。
+    /// <para>
+    /// 每次 <see cref="Pin"/> 必须配对一次 <see cref="Unpin"/>；
+    /// 推荐直接用 <see cref="AcquireLease"/> 拿一个可释放的租约。
+    /// </para>
+    /// </summary>
+    /// <param name="id">资产ID。</param>
+    /// <returns>资源存在并成功计数时为 true；不存在时返回 false。</returns>
+    public bool Pin(string id)
+    {
+        if (id == null || !Resources.ContainsKey(id))
+            return false;
+
+        Pins.AddOrUpdate(id, 1, (_, n) => n + 1);
+
+        // 引用期间视为“正在使用”，避免解除引用后立刻被判定为空闲。
+        Touch(id);
+        return true;
+    }
+
+    /// <summary>减少一个外部引用。<b>只在确实 Pin 过时调用。</b></summary>
+    public void Unpin(string id)
+    {
+        if (id == null || IsDisposed)
+            return;
+
+        while (true)
+        {
+            if (!Pins.TryGetValue(id, out var current))
+                return;
+
+            if (current <= 1)
+            {
+                if (Pins.TryRemove(id, out _))
+                    break;
+
+                continue;
+            }
+
+            if (Pins.TryUpdate(id, current - 1, current))
+                break;
+        }
+
+        // 解除引用的时刻重新计时：租约持有期间可能远超 IdleThreshold。
+        Touch(id);
+    }
+
+    /// <summary>获取可释放的引用租约；资源不存在时返回 <c>null</c>。</summary>
+    public ResourceLease AcquireLease(string id) => Pin(id) ? new ResourceLease(this, id) : null;
+
+    /// <summary>当前外部引用数（诊断用）。</summary>
+    public int GetPinCount(string id) =>
+        id != null && Pins.TryGetValue(id, out var n) ? n : 0;
+
+    /// <summary>刷新“最后取用时间”，不改变使用次数。</summary>
+    private void Touch(string id)
+    {
+        ulong now = (ulong)sw.ElapsedMilliseconds;
+        Rs.AddOrUpdate(id, _ => (now, 1), (_, t) => (now, t.NumGet));
+    }
+
+    /// <summary>
+    /// 资源引用租约：<see cref="Dispose"/> 时自动 <see cref="Unpin"/>。
+    /// <para>UI 控件在内容构建时拿一个并保存到字段，控件释放或换资源时释放它。</para>
+    /// </summary>
+    public sealed class ResourceLease : IDisposable
+    {
+        private readonly ResourceManager manager;
+        private readonly string id;
+        private int disposed;
+
+        internal ResourceLease(ResourceManager manager, string id)
+        {
+            this.manager = manager;
+            this.id = id;
+        }
+
+        public string Id => id;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0)
+                return;
+
+            manager.Unpin(id);
+        }
     }
 
     /// <summary>
@@ -390,6 +498,11 @@ public class ResourceManager : IDisposable
                 if (!res.CanBeFree)
                     continue;
 
+                // 仍有外部引用（通常是 UI 内容缓存）时绝不能回收：
+                // 缓存里的顶点还在引用这个 ResourceSet，释放后就是空白 / 花屏。
+                if (Pins.TryGetValue(i, out var pinCount) && pinCount > 0)
+                    continue;
+
                 ulong now = (ulong)sw.ElapsedMilliseconds;
 
                 // ⚠️ 不能直接 `now - LastGetTime`：资源释放后仍处于加载态时，
@@ -453,6 +566,7 @@ public class ResourceManager : IDisposable
         obj.Dispose();
         Resources.TryRemove(id, out _);
         Rs.TryRemove(id, out _);
+        Pins.TryRemove(id, out _);
     }
 
     /// <summary>
@@ -473,6 +587,7 @@ public class ResourceManager : IDisposable
             i.Value.Dispose();
             Resources.TryRemove(i.Key, out _);
             Rs.TryRemove(i.Key, out _);
+            Pins.TryRemove(i.Key, out _);
             return;
         }
     }

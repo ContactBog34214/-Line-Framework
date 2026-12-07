@@ -24,6 +24,16 @@ public class UIImage : UIWidget
 
     private string _textureId = "";
 
+    /// <summary>
+    /// 当前纹理的引用租约。
+    /// <para>
+    /// 顶点缓存里保存的是 <c>IResourceSet</c> 本身，内容不重建时不会再调用
+    /// <c>GetResource</c>。若没有这个租约，自动回收会在长期显示后把纹理释放掉，
+    /// 而缓存顶点还在采样它 —— 表现为图片突然消失 / 闪烁。
+    /// </para>
+    /// </summary>
+    private ResourceManager.ResourceLease _lease;
+
     /// <summary>诊断日志去重（每实例只报一次）。</summary>
     private bool _reportedNoHandle;
     private bool _reportedError;
@@ -66,6 +76,10 @@ public class UIImage : UIWidget
     /// <inheritdoc/>
     protected override void BuildContent(IVertexWriter writer, Vector2 size)
     {
+        // 内容缓存存活期间持有纹理租约，防止自动回收把仍在引用的
+        // ResourceSet 释放掉。TextureId 变化时在下一轮构建里换租约。
+        SyncLease();
+
         writer.Quad(Vector2.Zero, size, BackgroundColor.Value);
 
         if (string.IsNullOrEmpty(_textureId))
@@ -123,5 +137,28 @@ public class UIImage : UIWidget
         }
 
         writer.Quad(Vector2.Zero, size, Color.Value, resourceSet);
+    }
+
+    /// <summary>让租约与当前 <see cref="TextureId"/> 保持一致。</summary>
+    private void SyncLease()
+    {
+        if (_lease != null && string.Equals(_lease.Id, _textureId, StringComparison.Ordinal))
+            return;
+
+        _lease?.Dispose();
+        _lease = null;
+
+        if (!string.IsNullOrEmpty(_textureId))
+            _lease = _rm.AcquireLease(_textureId);
+    }
+
+    /// <inheritdoc/>
+    public override void Dispose()
+    {
+        _lease?.Dispose();
+        _lease = null;
+
+        base.Dispose();
+        GC.SuppressFinalize(this);
     }
 }
