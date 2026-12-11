@@ -737,8 +737,11 @@ public class UIInput : UIContainer
             return;
         }
 
-        _offsetX.Velocity = _panVelocity.X;
-        _offsetY.Velocity = _panVelocity.Y;
+        // 拖动视图时 offset 与指针位移是<b>反向</b>的（上面 -= delta）；
+        // 惯性是同一段运动的延续，速度必须用同一个符号，否则松手后
+        // 内容会朝拖动的反方向弹回去。
+        _offsetX.Velocity = -_panVelocity.X;
+        _offsetY.Velocity = -_panVelocity.Y;
     }
 
     private void StopInertia()
