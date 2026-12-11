@@ -87,6 +87,12 @@ namespace Line.Framework.Default.App.Modules.IO
             }
         }
 
+        // 剪贴板是宿主平台的事 —— Core 的 InputManager 只做转发。
+        // 默认后端用 SDL3 的系统剪贴板。
+        public string GetClipboardText() => SDL3.SDL.GetClipboardText() ?? string.Empty;
+
+        public bool SetClipboardText(string text) => SDL3.SDL.SetClipboardText(text ?? "");
+
         /// <summary>
         /// 输入事件流：直接转发给 <see cref="WindowModule.OnEvent"/>。
         /// <para>

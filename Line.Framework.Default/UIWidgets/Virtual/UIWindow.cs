@@ -1288,7 +1288,7 @@ void main()
     }
 
     // 触摸统一转换成鼠标事件，让只认识鼠标的嵌套 UI 也能工作。
-    private void HandleFingerDown((ulong Id, Sdl3TouchPoint Finger) e)
+    private void HandleFingerDown((ulong Id, TouchPoint Finger) e)
     {
         touchScreenPositions[e.Id] = e.Finger.Position;
         if (!TryToWindow(e.Finger.Position, out var local))
@@ -1302,7 +1302,7 @@ void main()
         );
     }
 
-    private void HandleFingerUp((ulong Id, Sdl3TouchPoint Finger) e)
+    private void HandleFingerUp((ulong Id, TouchPoint Finger) e)
     {
         // 是否是我们接管过的那根手指：按下在窗口内、抬起在窗口外时，
         // 也必须把松开事件送到嵌套输入，否则它会一直认为左键还按着。
@@ -1322,7 +1322,7 @@ void main()
         );
     }
 
-    private void HandleFingerMove((ulong Id, Sdl3TouchPoint Finger) e)
+    private void HandleFingerMove((ulong Id, TouchPoint Finger) e)
     {
         Vector2 previous = touchScreenPositions.TryGetValue(e.Id, out var last)
             ? last
@@ -1430,6 +1430,13 @@ void main()
         add => onEvent += value;
         remove => onEvent -= value;
     }
+
+    // 嵌套窗口与父窗口共用系统剪贴板：转发给父输入管理器。
+    // parentInput 为 null 时说明窗口还没挂到父树，按“不支持”处理。
+    string IHost.GetClipboardText() => parentInput?.GetClipBoardText();
+
+    bool IHost.SetClipboardText(string text) =>
+        parentInput?.SetClipBoardText(text) ?? false;
 
     #endregion
 

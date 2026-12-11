@@ -53,6 +53,18 @@ public interface IHost
     /// </summary>
     event Func<IWindowEvent, Task> OnEvent;
 
+    /// <summary>
+    /// 读取系统剪贴板文本；不支持/为空时返回 <c>null</c> 或空串。
+    /// <para>
+    /// 由宿主实现具体的平台调用（当前默认后端是 SDL3）。
+    /// Core 的输入层不再直接引用任何窗口库。
+    /// </para>
+    /// </summary>
+    string GetClipboardText();
+
+    /// <summary>写入系统剪贴板；不支持时返回 <c>false</c>。</summary>
+    bool SetClipboardText(string text);
+
     // 刻意<b>没有</b> OnUpdate / OnRender：
     //
     // 输入与 UI 的逐帧节拍不该是同一条线。渲染节拍归渲染模块（谁画谁驱动），

@@ -1,17 +1,5 @@
 using System.Numerics;
-using System.Runtime.InteropServices;
-using static SDL3.SDL;
-// SDL3 也在 SDL 类里定义了同名的事件结构（KeyboardEvent / MouseButtonEvent…）。
-// `using static SDL3.SDL` 会把它们一并导入，与本项目的同名类型冲突（CS0104）。
-// 逐个用别名指向本项目的事件类型，SDL 那边的则只用全名 SDL.Xxx。
-using KeyboardEvent = Line.Framework.IO.Events.KeyboardEvent;
-using MouseButtonEvent = Line.Framework.IO.Events.MouseButtonEvent;
-using MouseMotionEvent = Line.Framework.IO.Events.MouseMotionEvent;
-using MouseWheelEvent = Line.Framework.IO.Events.MouseWheelEvent;
-using TextInputEvent = Line.Framework.IO.Events.TextInputEvent;
-using TouchEvent = Line.Framework.IO.Events.TouchEvent;
-using WindowCloseEvent = Line.Framework.IO.Events.WindowCloseEvent;
-using TouchPhase = Line.Framework.IO.Events.TouchPhase;
+using Line.Framework.IO.Events;
 
 namespace Line.Framework.IO;
 
@@ -34,17 +22,17 @@ public class InputManager
     /// <summary>
     /// 鼠标对象
     /// </summary>
-    public virtual Sdl3Mouse Mouse { get; } = new();
+    public virtual MouseState Mouse { get; } = new();
 
     /// <summary>
     /// 键盘对象
     /// </summary>
-    public virtual Sdl3Keyboard Keyboard { get; } = new();
+    public virtual KeyboardState Keyboard { get; } = new();
 
     /// <summary>
     /// 触摸对象
     /// </summary>
-    public virtual Sdl3TouchDevice Touch { get; } = new();
+    public virtual TouchState Touch { get; } = new();
     protected virtual Vector2 LastMousePosition { get; set; } = new();
 
     // 事件
@@ -82,7 +70,7 @@ public class InputManager
     /// 获取剪切板文本
     /// </summary>
     /// <returns>系统剪切板文本</returns>
-    public virtual string GetClipBoardText() => GetClipboardText();
+    public virtual string GetClipBoardText() => _window?.GetClipboardText();
 
     /// <summary>
     /// 写入剪切板文本。
@@ -93,7 +81,8 @@ public class InputManager
     /// </para>
     /// </summary>
     /// <returns>是否写入成功</returns>
-    public virtual bool SetClipBoardText(string text) => SetClipboardText(text ?? "");
+    public virtual bool SetClipBoardText(string text) =>
+        _window?.SetClipboardText(text ?? "") ?? false;
     /// <summary>
     /// 最新一个光标位置
     /// </summary>
@@ -276,27 +265,15 @@ public class InputManager
     /// 轮询式鼠标位置更新。
     /// <para>
     /// <b>基类已不再调用它</b>：位置改由 <see cref="OnMotion"/> 从事件里取。
-    /// 保留为虚方法是因为 <c>VirtualIM</c>（UI 沙箱）重写了它做坐标变换。
+    /// 保留为虚方法只是兼容旧派生类。
     /// </para>
     /// <para>
-    /// ⚠️ 这里的 <c>GetMouseState</c> 是 <b>SDL3 专用</b> API ——
-    /// 窗口换成 SDL2 后会返回恒 0。这正是本次 SDL2 切换踩到的坑，
-    /// 新代码不要依赖这个方法的输出。
+    /// Core 不持有任何窗口库，因此这里无法再像旧实现那样调用
+    /// <c>SDL_GetMouseState</c>；需要轮询的宿主应在自己的后端里维护并
+    /// 通过 <see cref="OnMotion"/> 等价的事件路径更新位置。
     /// </para>
     /// </summary>
-    protected virtual void OnMouseMove()
-    {
-        GetMouseState(out float x, out float y);
-        float dx = x - LastMousePosition.X;
-        float dy = y - LastMousePosition.Y;
-        LastMousePosition = new(x, y);
-        Mouse.Position = LastMousePosition * _window.Scale;
-        if (dx != 0 || dy != 0)
-        {
-            MouseMove?.Invoke(Mouse);
-            CursorMove?.Invoke(Mouse);
-        }
-    }
+    protected virtual void OnMouseMove() { }
 
     // 状态查询
     /// <summary>
@@ -345,7 +322,7 @@ public class InputManager
         {
             case TouchPhase.Began:
             {
-                var finger = new Sdl3TouchPoint() { Position = position };
+                var finger = new TouchPoint() { Position = position };
                 Touch.Touches.TryAdd(id, finger);
                 FingerDown?.Invoke((id, finger));
                 CursorDown?.Invoke(finger);
@@ -354,7 +331,7 @@ public class InputManager
 
             case TouchPhase.Moved:
             {
-                if (Touch.Touches.TryGetValue(id, out var touch) && touch is Sdl3TouchPoint t)
+                if (Touch.Touches.TryGetValue(id, out var touch) && touch is TouchPoint t)
                 {
                     t.Position = position;
                     FingerMove?.Invoke((id, t));
@@ -366,7 +343,7 @@ public class InputManager
             case TouchPhase.Ended:
             case TouchPhase.Canceled:
             {
-                if (Touch.Touches.TryGetValue(id, out var touch) && touch is Sdl3TouchPoint t)
+                if (Touch.Touches.TryGetValue(id, out var touch) && touch is TouchPoint t)
                 {
                     Touch.Touches.Remove(id);
                     t.Position = position;
@@ -383,17 +360,17 @@ public class InputManager
     /// <summary>
     /// 当手指按下时
     /// </summary>
-    public virtual event Action<(ulong Id, Sdl3TouchPoint Finger)> FingerDown;
+    public virtual event Action<(ulong Id, TouchPoint Finger)> FingerDown;
 
     /// <summary>
     /// 当手指抬起时
     /// </summary>
-    public virtual event Action<(ulong Id, Sdl3TouchPoint Finger)> FingerUp;
+    public virtual event Action<(ulong Id, TouchPoint Finger)> FingerUp;
 
     /// <summary>
     /// 当手指移动时
     /// </summary>
-    public virtual event Action<(ulong Id, Sdl3TouchPoint Finger)> FingerMove;
+    public virtual event Action<(ulong Id, TouchPoint Finger)> FingerMove;
 
     /// <summary>
     /// 当指针设备按下时
@@ -411,7 +388,7 @@ public class InputManager
     public virtual event Action<ICursor> CursorUp;
 }
 
-public class Sdl3Mouse : IMouse
+public class MouseState : IMouse
 {
     /// <summary>
     /// 光标绝对位置
@@ -435,7 +412,7 @@ public class Sdl3Mouse : IMouse
     }
 }
 
-public class Sdl3Keyboard : IKey
+public class KeyboardState : IKey
 {
     /// <summary>
     /// 被按下的按键
@@ -453,7 +430,7 @@ public class Sdl3Keyboard : IKey
     }
 }
 
-public class Sdl3TouchDevice : ITouchDevice
+public class TouchState : ITouchDevice
 {
     /// <summary>
     /// 所有触摸点
@@ -473,7 +450,7 @@ public class Sdl3TouchDevice : ITouchDevice
     }
 }
 
-public class Sdl3TouchPoint : ICursor
+public class TouchPoint : ICursor
 {
     /// <summary>
     /// 触摸点绝对位置
