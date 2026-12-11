@@ -88,7 +88,33 @@ void main()
         /// <summary>每批的起始顶点下标；最后一批的结束下标 = 顶点总数。</summary>
         private readonly List<int> batchStarts = [];
 
-        private IDeviceBuffer vertexBuffer;
+        /// <summary>
+        /// 顶点缓冲环的槽位数。
+        /// <para>
+        /// <b>为什么不能只有一个缓冲</b>：动态缓冲可能是 host-visible 内存，
+        /// CPU 写入不一定与 GPU 正在执行的上一帧同步。低端设备（集显 / 慢速
+        /// 独显）上 GPU 落后 CPU 一帧以上时，覆盖正在被读取的顶点会表现为
+        /// <b>整屏 UI 频闪</b>；而 <see cref="UIWidgets.ShaderContainer"/> 的
+        /// 内容大部分帧不变，同样的问题肉眼看不出来，于是只有它的材质 quad 稳定。
+        /// </para>
+        /// <para>
+        /// 3 个槽位配合每次提交的 fence：复用某个槽位前只等它自己的 fence，
+        /// 正常设备上 fence 早已 signaled，不引入额外停顿。
+        /// </para>
+        /// </summary>
+        private const int VertexBufferSlotCount = 3;
+
+        private sealed class VertexBufferSlot
+        {
+            public IDeviceBuffer Buffer;
+            public IGraphicsFence Fence;
+        }
+
+        private readonly VertexBufferSlot[] vertexSlots =
+            new VertexBufferSlot[VertexBufferSlotCount];
+
+        private int vertexSlotIndex = VertexBufferSlotCount - 1;
+
         private ICommandList commandList;
 
         public SpriteRendererModule() { }
@@ -184,14 +210,17 @@ void main()
 
             bool hasGeometry = gpuVertices.Count > 0;
 
+            VertexBufferSlot slot = null;
+
             if (hasGeometry)
             {
-                EnsureVertexBuffer();
+                slot = AcquireVertexSlot();
+                EnsureVertexBuffer(slot);
 
                 // 上传必须在 Record() 之外：SDL3 的 Update 会自己
                 // acquire/submit 一个命令缓冲，处于渲染通道内时非法。
                 var data = CollectionsMarshal.AsSpan(gpuVertices);
-                vertexBuffer.Update(0, MemoryMarshal.AsBytes(data));
+                slot.Buffer.Update(0, MemoryMarshal.AsBytes(data));
             }
 
             commandList ??= gpu.ResourceFactory.CreateCommandList();
@@ -204,12 +233,22 @@ void main()
                 if (hasGeometry)
                 {
                     commandList.SetPipeline(Pipeline);
-                    commandList.SetVertexBuffer(0, vertexBuffer);
+                    commandList.SetVertexBuffer(0, slot.Buffer);
                     DrawBatches();
                 }
             }
 
-            gpu.SubmitCommands(commandList);
+            // 有 fence 能力的后端把「本次提交完成」记到槽位上，下次复用前等它；
+            // 没有 fence 的后端只能退回整设备同步（现有两个后端都支持 fence）。
+            if (slot != null && gpu is IGraphicsDeviceFences fences)
+            {
+                slot.Fence?.Dispose();
+                slot.Fence = fences.SubmitCommandsAndAcquireFence(commandList);
+            }
+            else
+            {
+                gpu.SubmitCommands(commandList);
+            }
         }
 
         /// <summary>
@@ -297,15 +336,42 @@ void main()
             }
         }
 
-        private void EnsureVertexBuffer()
+        /// <summary>轮转到下一个顶点缓冲槽；复用它之前确保 GPU 已经读完上一次的数据。</summary>
+        private VertexBufferSlot AcquireVertexSlot()
+        {
+            vertexSlotIndex = (vertexSlotIndex + 1) % VertexBufferSlotCount;
+            var slot = vertexSlots[vertexSlotIndex] ??= new VertexBufferSlot();
+
+            if (slot.Fence != null)
+            {
+                // fence 属于「上一次使用这个槽位的提交」。等它即可，
+                // 不需要等最近一帧 —— 环里其他槽位的在途数据不受影响。
+                if (!slot.Fence.IsSignaled)
+                    slot.Fence.Wait();
+
+                slot.Fence.Dispose();
+                slot.Fence = null;
+            }
+            else if (slot.Buffer != null && gpu is not IGraphicsDeviceFences)
+            {
+                // 没有 fence 能力的后端无法判断是否仍在读取，
+                // 只能整设备同步后才能安全覆盖。
+                gpu.WaitForIdle();
+            }
+
+            return slot;
+        }
+
+        private void EnsureVertexBuffer(VertexBufferSlot slot)
         {
             uint required = (uint)(gpuVertices.Count * GpuVertex.SizeInBytes);
 
-            if (vertexBuffer != null && vertexBuffer.SizeInBytes >= required)
+            if (slot.Buffer != null && slot.Buffer.SizeInBytes >= required)
                 return;
 
-            vertexBuffer?.Dispose();
-            vertexBuffer = gpu.ResourceFactory.CreateBuffer(
+            // 该槽位的 fence 已在 Acquire 里等过，旧缓冲此刻可以安全释放。
+            slot.Buffer?.Dispose();
+            slot.Buffer = gpu.ResourceFactory.CreateBuffer(
                 new()
                 {
                     SizeInBytes = required,
@@ -323,13 +389,23 @@ void main()
                 () =>
                 {
                     commandList?.Dispose();
-                    vertexBuffer?.Dispose();
+                    commandList = null;
+
+                    foreach (var slot in vertexSlots)
+                    {
+                        if (slot == null)
+                            continue;
+
+                        slot.Fence?.Dispose();
+                        slot.Fence = null;
+                        slot.Buffer?.Dispose();
+                        slot.Buffer = null;
+                    }
                 },
                 $"{GetType().Name} dispose buffers"
             );
 
             commandList = null;
-            vertexBuffer = null;
 
             gpuVertices.Clear();
             batches.Clear();
