@@ -297,6 +297,11 @@ internal sealed class WindowHost : IHost
 
     public event Func<IWindowEvent, Task> OnEvent;
 
+    // 测试宿主没有系统剪贴板。
+    public string GetClipboardText() => string.Empty;
+
+    public bool SetClipboardText(string text) => false;
+
     // 逐帧节拍由渲染模块自己驱动，这里不给任何人挂东西。
     public event Action<double> OnRender
     {

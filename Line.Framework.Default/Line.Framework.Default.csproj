@@ -26,6 +26,18 @@
     <PackageReference Include="SDL3-CS.Windows" Version="3.4.16" />
     <PackageReference Include="Veldrid" Version="4.9.0" />
     <PackageReference Include="Veldrid.SPIRV" Version="1.0.15" />
+
+    <!-- 音频从 Core 移出：ManagedBass + 原生库只在默认桌面后端需要。 -->
+    <PackageReference Include="ManagedBass" Version="4.0.2" />
+    <PackageReference Include="ManagedBass.Fx" Version="4.0.2" />
+    <PackageReference Include="ppy.osu.Framework.NativeLibs" Version="2026.1029.0" />
+
+    <!--
+      Veldrid → NativeLibraryLoader → Microsoft.Extensions.DependencyModel 2.0.3
+      会传递引入 Newtonsoft.Json 9.0.1（NU1903 高危）。把 DependencyModel
+      提升到 8.0：它改用 System.Text.Json，不再引入 Newtonsoft。
+    -->
+    <PackageReference Include="Microsoft.Extensions.DependencyModel" Version="8.0.2" />
   </ItemGroup>
 
   <ItemGroup>
