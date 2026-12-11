@@ -184,7 +184,12 @@ namespace Line.Framework.Default.App.Modules.UI
             // UI 自己的输入树：根节点接到 InputModule 的根管理器，
             // 之后事件沿父/子 UIInputManager 逐级下沉。
             rootInput = Root.Input.UIManager;
-            rootInput.ConnectTo(inputModule.Input, inputModule.Scale);
+            // 相对鼠标模式下事件自带的绝对坐标不可用，用根处理器累积的位置。
+            rootInput.ConnectTo(
+                inputModule.Input,
+                inputModule.Scale,
+                () => inputModule.Legacy.CursorPosition
+            );
 
             propagatedCoordinateScale = RootCoordinateScale;
 

@@ -13,17 +13,30 @@ namespace Line.Framework.UI;
 /// </summary>
 public static class UIEventTransform
 {
-    public static IWindowEvent Scale(IWindowEvent evt, float scale)
+    /// <param name="pointerPosition">
+    /// 可选：指针的权威 UI 坐标。相对鼠标模式下事件自带的绝对坐标没有意义，
+    /// 必须用处理器累积出来的位置；为 <c>null</c> 时退回事件坐标 × scale。
+    /// </param>
+    public static IWindowEvent Scale(
+        IWindowEvent evt,
+        float scale,
+        Func<Vector2?> pointerPosition = null
+    )
     {
-        if (evt == null || MathF.Abs(scale - 1f) < 1e-6f)
+        if (evt == null)
             return evt;
+
+        if (pointerPosition == null && MathF.Abs(scale - 1f) < 1e-6f)
+            return evt;
+
+        Vector2 Pointer(Vector2 fallback) => pointerPosition?.Invoke() ?? fallback * scale;
 
         return evt switch
         {
             MouseMotionEvent m => new MouseMotionEvent(
                 m.Window,
                 m.Time,
-                m.Position * scale,
+                Pointer(m.Position),
                 m.Delta * scale,
                 m.Buttons,
                 m.IsTouch
@@ -33,7 +46,7 @@ public static class UIEventTransform
                 b.Time,
                 b.Button,
                 b.IsDown,
-                b.Position * scale,
+                Pointer(b.Position),
                 b.ClickCount,
                 b.IsTouch
             ),
@@ -43,7 +56,7 @@ public static class UIEventTransform
                 w.Time,
                 w.Delta,
                 w.IsFlipped,
-                w.MousePosition * scale
+                Pointer(w.MousePosition)
             ),
             TouchEvent t => new TouchEvent(
                 t.Window,

@@ -21,6 +21,7 @@ public sealed class UIInputManager
     private readonly object childGate = new();
 
     private InputManager source;
+    private Func<System.Numerics.Vector2?> pointerPosition;
 
     public UIInputManager(UIWidget owner)
     {
@@ -69,11 +70,19 @@ public sealed class UIInputManager
     /// 把根级管理器接进来：订阅它的 <see cref="InputManager.RawEvent"/>，
     /// 按 <see cref="IngressScale"/> 换算坐标后送入本级。
     /// </summary>
-    public void ConnectTo(InputManager root, float ingressScale = 1f)
+    /// <param name="pointerPosition">
+    /// 可选：指针的权威 UI 坐标（相对鼠标模式下事件坐标不可用）。
+    /// </param>
+    public void ConnectTo(
+        InputManager root,
+        float ingressScale = 1f,
+        Func<System.Numerics.Vector2?> pointerPosition = null
+    )
     {
         if (ReferenceEquals(source, root))
         {
             IngressScale = ingressScale;
+            this.pointerPosition = pointerPosition;
             return;
         }
 
@@ -81,6 +90,7 @@ public sealed class UIInputManager
 
         source = root;
         IngressScale = ingressScale;
+        this.pointerPosition = pointerPosition;
 
         if (source != null)
             source.RawEvent += HandleSourceEvent;
@@ -153,7 +163,7 @@ public sealed class UIInputManager
 
     private void HandleSourceEvent(IWindowEvent evt)
     {
-        Dispatch(UIEventTransform.Scale(evt, IngressScale));
+        Dispatch(UIEventTransform.Scale(evt, IngressScale, pointerPosition));
     }
 
     private void AddChild(UIInputManager child)
