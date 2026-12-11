@@ -281,10 +281,7 @@ public class UIInput : UIContainer
             // 密集笔画（例如“第”）会表现为抖动 / 闪烁。
             // 把文本原点的显示空间坐标吸到整像素：行内相对位置不变，
             // 所以不会出现逐字跳动，只是整层以 1px 步进移动。
-            return new Vector2(
-                MathF.Round(-offset.X),
-                MathF.Round(_textShiftY - offset.Y)
-            );
+            return new Vector2(MathF.Round(-offset.X), MathF.Round(_textShiftY - offset.Y));
         }
     }
 
@@ -436,7 +433,9 @@ public class UIInput : UIContainer
         var viewSize = view.Rect.Size;
         var content = ContentSize();
 
-        return horizontal ? content.X - viewSize.X + CaretDisplayWidth > 0f : content.Y - viewSize.Y > 0f;
+        return horizontal
+            ? content.X - viewSize.X + CaretDisplayWidth > 0f
+            : content.Y - viewSize.Y > 0f;
     }
 
     #endregion
@@ -470,7 +469,7 @@ public class UIInput : UIContainer
 
     #region 输入订阅
 
-    private InputManager _root;
+    private IInputRoot _root;
     private bool _pressing;
 
     /// <summary>当前手势的意图。</summary>
@@ -530,7 +529,7 @@ public class UIInput : UIContainer
         (NowTicks - since) * 1000f / System.Diagnostics.Stopwatch.Frequency;
 
     /// <inheritdoc/>
-    protected override void OnInputRootChanged(InputManager root)
+    protected override void OnInputRootChanged(IInputRoot root)
     {
         if (_root != null)
         {
@@ -562,7 +561,7 @@ public class UIInput : UIContainer
     /// （挂载顺序问题），退回 <see cref="UIWidget.Input"/> 上注入的值，避免整个控件哑掉。
     /// </para>
     /// </summary>
-    private InputManager RootInput => _root ?? Input.Root;
+    private IInputRoot RootInput => _root ?? Input.Root;
 
     /// <summary>当前光标位置（屏幕空间；拿不到输入源时为 <c>null</c>）。</summary>
     private Vector2? CursorPoint => RootInput?.CursorPosition;
@@ -651,11 +650,7 @@ public class UIInput : UIContainer
         // 只靠 Down/Up 配对时，一次丢失就会让控件永久停在“按下”态。
         // 触摸是独立事件流，不会写入鼠标按键状态 —— 有手指按着同样算拖拽继续，
         // 否则触摸拖选会在第一次移动时被误判为“已经松手”。
-        if (
-            RootInput is { } im
-            && !im.IsMouseButtonDown(MouseButton.Left)
-            && !im.IsTouchActive
-        )
+        if (RootInput is { } im && !im.IsMouseButtonDown(MouseButton.Left) && !im.IsTouchActive)
         {
             _pressing = false;
             _dragMode = DragMode.None;

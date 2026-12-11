@@ -274,7 +274,7 @@ public abstract class UIWidget : IDisposable
     /// 而不是在构造期硬取 —— 构造时通常还不知道自己被挂在哪个根下面。
     /// </para>
     /// </summary>
-    protected internal virtual void OnInputRootChanged(InputManager root) { }
+    protected internal virtual void OnInputRootChanged(IInputRoot root) { }
 
     #endregion
 

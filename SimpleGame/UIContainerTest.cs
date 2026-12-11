@@ -3,6 +3,8 @@ using Line.Framework;
 using Line.Framework.Default.App;
 using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Default.App.Modules.IO;
+using Line.Framework.Default.IO;
+using Line.Framework.Default.IO.Input;
 using Line.Framework.Default.UIWidgets;
 using Line.Framework.Graphics;
 using Line.Framework.IO;
@@ -65,9 +67,13 @@ public class UIContainerTest
         // 坐标再由各自 view 的逆变换换算到局部空间。
         var host = new WindowHost(window);
         var input = new InputManager(host);
-        host.Input = input;
-        ui.Input = input;
-        ui.Root.PropagateRootInput(input);
+        input.RegisterHandler(new MouseHandler());
+        input.RegisterHandler(new KeyboardHandler());
+        input.RegisterHandler(new TouchHandler());
+        var legacy = new LegacyInputManager(input);
+        host.Input = legacy;
+        ui.Input = legacy;
+        ui.Root.PropagateRootInput(legacy);
 
         Log.Info(
             $"[NewUI] mounted: root children={ui.Root.Children.Count}, "
@@ -121,7 +127,7 @@ public sealed class UIContainerTestRendererModule : AutoRendererModule
     /// 但这是本测试的实现细节，<b>正式版应由 UIModule 在 UI 更新线程上读并发布快照</b>。
     /// </para>
     /// </summary>
-    public InputManager? Input { get; set; }
+    public IInputRoot? Input { get; set; }
 
     /// <summary>上一帧写入的顶点数（诊断用）。</summary>
     public int LastVertexCount { get; private set; }
@@ -200,11 +206,7 @@ public sealed class UIContainerTestRendererModule : AutoRendererModule
         // 根容器：三个子项的顺序就是绘制顺序（背景最先画、spinner 最后画）。
         spinnerOut = spinner;
 
-        return new UIContainer
-        {
-            Name = "root",
-            Children = [background, panel, spinner],
-        };
+        return new UIContainer { Name = "root", Children = [background, panel, spinner] };
     }
 
     protected override void BuildFrame(List<Vertex> into)
@@ -284,7 +286,7 @@ internal sealed class WindowHost : IHost
     }
 
     /// <summary>由外部回填（构造 InputManager 需要 IHost，而 IHost 又暴露 Input）。</summary>
-    public InputManager Input { get; set; } = null!;
+    public IInputRoot Input { get; set; } = null!;
 
     public float Scale => 1f;
 

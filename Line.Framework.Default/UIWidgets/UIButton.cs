@@ -16,7 +16,7 @@ public class UIButton : UIBox
 {
     private readonly System.Diagnostics.Stopwatch _clickWatch = new();
     private readonly List<ICursor> _pressing = [];
-    private InputManager _root;
+    private IInputRoot _root;
 
     /// <summary>按下时触发。</summary>
     public event EventHandler<UIButton, ICursor> WhenPress;
@@ -37,7 +37,7 @@ public class UIButton : UIBox
     public bool Enabled { get; set; } = true;
 
     /// <inheritdoc/>
-    protected override void OnInputRootChanged(InputManager root)
+    protected override void OnInputRootChanged(IInputRoot root)
     {
         if (_root != null)
         {

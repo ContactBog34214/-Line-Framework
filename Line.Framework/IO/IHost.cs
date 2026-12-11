@@ -20,9 +20,13 @@ namespace Line.Framework.IO;
 public interface IHost
 {
     /// <summary>
-    /// 输入管理器。由宿主创建并持有，UI 只读。
+    /// 旧输入门面。由宿主创建并持有，UI 只读。
+    /// <para>
+    /// 模块化的 <see cref="InputManager"/> 只做事件分发；UI 需要的状态与
+    /// 事件走这层门面，由宿主决定挂哪些处理器。
+    /// </para>
     /// </summary>
-    InputManager Input { get; }
+    IInputRoot Input { get; }
 
     /// <summary>
     /// 内容缩放。UI 坐标 = 窗口逻辑坐标 × 本值。

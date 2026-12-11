@@ -1,20 +1,40 @@
 using System.Numerics;
+using Line.Framework.IO;
 using Line.Framework.IO.Events;
 
-namespace Line.Framework.IO;
+namespace Line.Framework.Default.IO.Input;
 
-/// <summary>
-/// 触摸处理器：维护多点触摸表，发出手指事件并把触摸点汇入指针事件流。
-/// </summary>
+/// <summary>触摸点。</summary>
+public class TouchPoint : ICursor
+{
+    /// <summary>触摸点绝对位置。</summary>
+    public Vector2 Position { get; set; } = new();
+}
+
+/// <summary>触摸状态与处理器（默认后端实现）。</summary>
+public class TouchState : InputHandler, ITouchDevice
+{
+    /// <summary>所有触摸点。</summary>
+    public Dictionary<ulong, ICursor> Touches { get; set; } = new();
+
+    /// <summary>获取触摸点。</summary>
+    public ICursor GetTouch(ulong Id) => Touches.TryGetValue(Id, out var result) ? result : null;
+}
+
+/// <summary>触摸处理器：维护多点触摸表，发出手指与指针事件。</summary>
 public sealed class TouchHandler : TouchState
 {
     private static readonly Type[] HandledEvents = [typeof(TouchEvent)];
 
     public override IReadOnlyList<Type> EventTypes => HandledEvents;
 
-    public event Action<(ulong Id, TouchPoint Finger)> FingerDown;
-    public event Action<(ulong Id, TouchPoint Finger)> FingerUp;
-    public event Action<(ulong Id, TouchPoint Finger)> FingerMove;
+    public event Action<(ulong Id, ICursor Finger)> FingerDown;
+    public event Action<(ulong Id, ICursor Finger)> FingerUp;
+    public event Action<(ulong Id, ICursor Finger)> FingerMove;
+
+    public event Action<ICursor> CursorDown;
+    public event Action<ICursor> CursorMove;
+    public event Action<ICursor> CursorUp;
 
     public override bool Handle(IWindowEvent evt)
     {
@@ -24,10 +44,7 @@ public sealed class TouchHandler : TouchState
         if (Host is not { } host)
             return true;
 
-        // 事件里的坐标是逻辑坐标（0~Size），这里换算到 UI 空间。
         Vector2 position = e.Position * host.Scale;
-
-        // 后端的手指 ID 是 long，触摸表用 ulong 做键。
         ulong id = (ulong)e.FingerId;
 
         switch (e.Phase)
@@ -37,7 +54,7 @@ public sealed class TouchHandler : TouchState
                 var finger = new TouchPoint { Position = position };
                 Touches.TryAdd(id, finger);
                 FingerDown?.Invoke((id, finger));
-                Manager.RaiseCursorDown(finger);
+                CursorDown?.Invoke(finger);
                 break;
             }
 
@@ -47,7 +64,7 @@ public sealed class TouchHandler : TouchState
                 {
                     t.Position = position;
                     FingerMove?.Invoke((id, t));
-                    Manager.RaiseCursorMove(t);
+                    CursorMove?.Invoke(t);
                 }
                 break;
             }
@@ -60,7 +77,7 @@ public sealed class TouchHandler : TouchState
                     Touches.Remove(id);
                     t.Position = position;
                     FingerUp?.Invoke((id, t));
-                    Manager.RaiseCursorUp(t);
+                    CursorUp?.Invoke(t);
                 }
                 break;
             }

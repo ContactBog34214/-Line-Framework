@@ -29,10 +29,11 @@ namespace Line.Framework.Default.App.Modules.UI
         private InputModule inputModule;
 
         /// <summary>
-        /// 输入管理器 —— <b>由 <see cref="InputModule"/> 创建并持有</b>，这里只是转发，
+        /// 输入门面 —— <b>由 <see cref="InputModule"/> 创建并持有</b>，这里只是转发，
         /// 让原有的 <c>ui.Input.…</c> 写法继续有效。
+        /// <para>需要挂载处理器时使用 <see cref="InputModule.Input"/>。</para>
         /// </summary>
-        public InputManager Input => inputModule?.Input;
+        public IInputRoot Input => inputModule?.Legacy;
 
         /// <summary>UI 控件树根节点。</summary>
         public UIContainer Root { get; private set; }
@@ -368,9 +369,7 @@ namespace Line.Framework.Default.App.Modules.UI
             // 之前用 Math.Max(perSecond, 0.001) 兜底也不对 —— 那会得到 1000 秒，
             // 表现成「不限速的线程十几分钟才跑一轮」。
             Interval =
-                perSecond > 0
-                    ? TimeSpan.FromMilliseconds(1000.0 / perSecond)
-                    : TimeSpan.Zero;
+                perSecond > 0 ? TimeSpan.FromMilliseconds(1000.0 / perSecond) : TimeSpan.Zero;
 
             Name = "GameUpdate";
         }

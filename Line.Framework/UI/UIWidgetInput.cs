@@ -20,12 +20,12 @@ public sealed class UIWidgetInput
     internal UIWidgetInput(UIWidget owner) => _owner = owner;
 
     /// <summary>
-    /// 宿主全局输入管理器（由根容器或宿主注入）。
+    /// 宿主输入门面（由根容器或宿主注入）。
     /// <para>
     /// 不自动从窗口反查：子控件不该知道窗口在哪，权限与来源由注入方决定。
     /// </para>
     /// </summary>
-    public InputManager Root { get; set; }
+    public IInputRoot Root { get; set; }
 
     /// <summary>
     /// 屏幕坐标 → 逻辑坐标的折算倍数，由根容器下发。

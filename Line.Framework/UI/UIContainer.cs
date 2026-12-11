@@ -667,8 +667,7 @@ public class UIContainer : UIWidget
 
         _selfView.Matrix = transform;
         _selfView.FinalOpacity =
-            forcedOpacity
-            ?? Math.Clamp(opacity * Math.Clamp(Opacity.Value, 0f, 1f), 0f, 1f);
+            forcedOpacity ?? Math.Clamp(opacity * Math.Clamp(Opacity.Value, 0f, 1f), 0f, 1f);
         _selfView.Visible = true;
 
         // 容器自身的内容也要受祖级裁剪约束（否则背景色/边框会盖出裁剪边界）。
@@ -752,7 +751,7 @@ public class UIContainer : UIWidget
     /// <b>祖先</b>累积的缩放倍数（不含本层）。首层调用传 <c>0</c> 或负值，
     /// 表示“没有祖先”。递归时由上一次调用传入累积值。
     /// </param>
-    public void PropagateRootInput(InputManager root, float coordinateScale = 0f)
+    public void PropagateRootInput(IInputRoot root, float coordinateScale = 0f)
     {
         // coordinateScale 表示「祖先累积的缩放」，首层调用时没有祖先，所以是 1。
         //
@@ -776,7 +775,7 @@ public class UIContainer : UIWidget
     /// 表现为「后挂上的面板点不动、摘下的面板还在响应」。
     /// </para>
     /// </summary>
-    protected internal override void OnInputRootChanged(InputManager root)
+    protected internal override void OnInputRootChanged(IInputRoot root)
     {
         // 子项共用的累计倍数 = 祖先累积 × 本层 Scale。
         float childScale = _inheritedInputScale * EffectiveScale;
@@ -791,7 +790,7 @@ public class UIContainer : UIWidget
     /// <param name="childScale">
     /// 子控件共用的累计倍数（<b>不含</b>子容器自己的 Scale）。
     /// </param>
-    private static void PropagateInputToChild(UIWidget child, InputManager root, float childScale)
+    private static void PropagateInputToChild(UIWidget child, IInputRoot root, float childScale)
     {
         child.Input.Root = root;
 
@@ -810,7 +809,7 @@ public class UIContainer : UIWidget
         child.OnInputRootChanged(root);
     }
 
-    private void PropagateInputToChild(UIWidget child, InputManager root) =>
+    private void PropagateInputToChild(UIWidget child, IInputRoot root) =>
         PropagateInputToChild(child, root, _inheritedInputScale * EffectiveScale);
 
     #endregion

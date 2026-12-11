@@ -1,11 +1,31 @@
 using System.Numerics;
+using Line.Framework.IO;
 using Line.Framework.IO.Events;
 
-namespace Line.Framework.IO;
+namespace Line.Framework.Default.IO.Input;
 
 /// <summary>
-/// 鼠标事件处理器：维护光标位置、按键表与滚轮增量，并发出鼠标/指针事件。
+/// 鼠标状态与处理器（默认后端实现）。
+/// <para>
+/// 需要使用时由调用方显式挂到 <see cref="InputManager"/> 上 ——
+/// 新输入层刻意不内置任何默认处理器。
+/// </para>
 /// </summary>
+public class MouseState : InputHandler, IMouse
+{
+    /// <summary>光标绝对位置。</summary>
+    public Vector2 Position { get; set; } = new();
+
+    /// <summary>滚轮增量。</summary>
+    public Vector2 WheelDelta { get; set; } = new();
+
+    internal List<MouseButton> down = [];
+
+    /// <summary>鼠标按键是否被按下。</summary>
+    public bool IsMouseButtonDown(MouseButton Button) => down.Contains(Button);
+}
+
+/// <summary>鼠标事件处理器：维护光标位置、按键表、滚轮与指针事件。</summary>
 public sealed class MouseHandler : MouseState
 {
     private static readonly Type[] HandledEvents =
@@ -17,20 +37,17 @@ public sealed class MouseHandler : MouseState
 
     public override IReadOnlyList<Type> EventTypes => HandledEvents;
 
-    /// <summary>当前指针事件是否由触摸转换而来（嵌套窗口仍需要区分触摸语义）。</summary>
+    /// <summary>当前指针事件是否由触摸转换而来。</summary>
     public bool IsPointerTouch { get; internal set; }
 
-    /// <summary>鼠标按下。</summary>
     public event Action<IMouse, MouseButton> MouseDown;
-
-    /// <summary>鼠标松开。</summary>
     public event Action<IMouse, MouseButton> MouseUp;
-
-    /// <summary>鼠标滚轮滚动（<see cref="MouseState.WheelDelta"/> 为增量）。</summary>
     public event Action<IMouse> MouseWheel;
-
-    /// <summary>鼠标移动。</summary>
     public event Action<IMouse> MouseMove;
+
+    public event Action<ICursor> CursorDown;
+    public event Action<ICursor> CursorMove;
+    public event Action<ICursor> CursorUp;
 
     public override bool Handle(IWindowEvent evt)
     {
@@ -58,18 +75,15 @@ public sealed class MouseHandler : MouseState
     {
         IsPointerTouch = e.IsTouch;
 
-        if (Host is { } host)
+        if (Host is { } host && !host.EnableMouseRelative)
         {
             // 按键事件自带坐标：首次进入一个还没收到 Motion 的宿主时，
             // Position 可能仍是 (0,0)。相对模式由增量累加维护，不能用绝对坐标覆盖。
-            if (!host.EnableMouseRelative)
+            Vector2 position = e.Position * host.Scale;
+            if (position != Position)
             {
-                Vector2 position = e.Position * host.Scale;
-                if (position != Position)
-                {
-                    Position = position;
-                    Manager.RaiseCursorMove(this);
-                }
+                Position = position;
+                CursorMove?.Invoke(this);
             }
         }
 
@@ -79,13 +93,13 @@ public sealed class MouseHandler : MouseState
                 down.Add(e.Button);
 
             MouseDown?.Invoke(this, e.Button);
-            Manager.RaiseCursorDown(this);
+            CursorDown?.Invoke(this);
         }
         else
         {
             down.Remove(e.Button);
             MouseUp?.Invoke(this, e.Button);
-            Manager.RaiseCursorUp(this);
+            CursorUp?.Invoke(this);
         }
     }
 
@@ -100,8 +114,6 @@ public sealed class MouseHandler : MouseState
 
         if (host.EnableMouseRelative)
         {
-            // Delta 是逻辑坐标增量，同样乘 Scale 换算到 UI 空间；
-            // 相对模式没有天然边界，必须钳制在窗口内。
             next = Position + e.Delta * host.Scale;
             next = Vector2.Clamp(next, Vector2.Zero, host.Size * host.Scale);
         }
@@ -115,6 +127,6 @@ public sealed class MouseHandler : MouseState
 
         Position = next;
         MouseMove?.Invoke(this);
-        Manager.RaiseCursorMove(this);
+        CursorMove?.Invoke(this);
     }
 }
