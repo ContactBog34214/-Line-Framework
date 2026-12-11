@@ -1,0 +1,73 @@
+using System.Collections.Generic;
+using System.Numerics;
+using Line.Framework.Resource.Graphic;
+
+namespace Line.Framework.UI.Text;
+
+/// <summary>一个已定位的字形（构建空间坐标与尺寸）。</summary>
+public readonly struct TextGlyphPlacement
+{
+    public readonly Font Font;
+    public readonly char Char;
+    public readonly FontTexture Glyph;
+    public readonly Vector2 Position;
+    public readonly Vector2 Size;
+
+    public TextGlyphPlacement(
+        Font font,
+        char c,
+        FontTexture glyph,
+        Vector2 position,
+        Vector2 size
+    )
+    {
+        Font = font;
+        Char = c;
+        Glyph = glyph;
+        Position = position;
+        Size = size;
+    }
+}
+
+/// <summary>
+/// 一次排版的输出。控件只需要遍历 <see cref="Glyphs"/> 写四边形，
+/// 不再关心断行、对齐、行距与视口剔除。
+/// </summary>
+public sealed class TextLayoutResult
+{
+    /// <summary>断行后的文本（保留 <c>\n</c>）。</summary>
+    public string WrappedText = string.Empty;
+
+    /// <summary>需要绘制的字形（已按可视区域剔除）。</summary>
+    public readonly List<TextGlyphPlacement> Glyphs = [];
+
+    /// <summary>整块文本尺寸（构建空间）。</summary>
+    public Vector2 BlockSize;
+
+    /// <summary>行数（断行后）。</summary>
+    public int LineCount;
+
+    /// <summary>是否有可用字体。</summary>
+    public bool HasFont;
+
+    /// <summary>是否有至少一个字形被写出。</summary>
+    public bool AnyGlyphDrawn;
+
+    /// <summary>
+    /// 本次排版是否完整。字体/字形未就绪时为 <c>false</c>，
+    /// 调用方不得缓存这一帧的内容。
+    /// </summary>
+    public bool Complete;
+
+    /// <summary>复用前清空。</summary>
+    public void Reset()
+    {
+        WrappedText = string.Empty;
+        Glyphs.Clear();
+        BlockSize = Vector2.Zero;
+        LineCount = 0;
+        HasFont = false;
+        AnyGlyphDrawn = false;
+        Complete = true;
+    }
+}

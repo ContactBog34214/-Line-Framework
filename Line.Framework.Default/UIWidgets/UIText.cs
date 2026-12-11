@@ -4,6 +4,7 @@ using Line.Framework.Resource;
 using Line.Framework.Resource.Graphic;
 using Line.Framework.Types;
 using Line.Framework.UI;
+using Line.Framework.UI.Text;
 
 namespace Line.Framework.Default.UIWidgets;
 
@@ -28,10 +29,15 @@ public enum Alignment
 /// 直接取值不会死锁。字体资源本身没加载好时置 <c>ContentIncomplete</c>，下一帧再来。
 /// </para>
 /// </summary>
-public sealed class UIText : UIWidget
+public sealed class UIText : UIWidget, ITextFontProvider
 {
     private readonly ResourceManager _rm;
     private readonly ConcurrentDictionary<char, Font> _charCache = new();
+
+    /// <summary>断行/对齐/度量都在 Core 的排版器里，控件只负责提供字体与写顶点。</summary>
+    private readonly ITextLayout _layout;
+
+    private readonly TextLayoutResult _layoutResult = new();
 
     /// <summary>诊断日志去重（每实例只报一次，避免 1kHz 刷屏）。</summary>
     private bool _reportedNoFont;
@@ -134,11 +140,50 @@ public sealed class UIText : UIWidget
     /// <inheritdoc/>
     public override bool CanScale => true;
 
-    public UIText(ResourceManager manager)
+    /// <param name="manager">字体资源。</param>
+    /// <param name="layout">
+    /// 排版器；null 使用 Core 的 <see cref="DefaultTextLayout"/>。
+    /// 新后端/无头校验可注入自己的实现。
+    /// </param>
+    public UIText(ResourceManager manager, ITextLayout layout = null)
     {
         _rm = manager ?? throw new ArgumentNullException(nameof(manager));
+        _layout = layout ?? new DefaultTextLayout();
         _text.OnChange += HandleTextChanged;
     }
+
+    /// <summary>当前使用的排版器（诊断/替换用）。</summary>
+    public ITextLayout Layout => _layout;
+
+    Font ITextFontProvider.FirstFont => FirstLoadedFont();
+
+    Font ITextFontProvider.SelectFont(char c) => SelectFont(c);
+
+    private static TextAlignment ToCore(Alignment alignment) =>
+        alignment switch
+        {
+            Alignment.Center => TextAlignment.Center,
+            Alignment.Right => TextAlignment.Right,
+            _ => TextAlignment.Left,
+        };
+
+    /// <summary>
+    /// 用当前配置构造排版输入。所有尺寸都应是<b>构建空间</b>。
+    /// </summary>
+    private TextLayoutOptions BuildOptions(Vector2 size, Vector2 offset) =>
+        new()
+        {
+            Fonts = this,
+            Text = _text.Value ?? "",
+            Size = size,
+            Offset = offset,
+            FontSize = BuildFontSize,
+            LineSpacing = LineSpacing,
+            LetterSpacing = LetterSpacing,
+            AutoBreakLine = AutoBreakLine,
+            XAlignment = ToCore(XAlignment),
+            YAlignment = ToCore(YAlignment),
+        };
 
     #region 属性
 
@@ -361,9 +406,6 @@ public sealed class UIText : UIWidget
         return null;
     }
 
-    private float AdvanceOf(Font font, char c, float fontSize) =>
-        (c == ' ' ? font.SpaceWidth * fontSize : font.GetGlyphAdvance(c, fontSize)) * LetterSpacing;
-
     #endregion
 
     #region 度量
@@ -373,15 +415,8 @@ public sealed class UIText : UIWidget
     // 也就是调用方真正看到、能用来做布局与命中判定的尺寸。
 
     /// <summary>构建空间的单行框高度（ascender - descender）。</summary>
-    private float BuildLineBoxHeight()
-    {
-        var font = FirstLoadedFont();
-        if (font == null)
-            return 0;
-
-        float fs = BuildFontSize;
-        return font.GetAscender(fs) - font.GetDescender(fs);
-    }
+    private float BuildLineBoxHeight() =>
+        _layout.LineBoxHeight(BuildOptions(Vector2.Zero, Vector2.Zero));
 
     /// <summary>单行文本框高度（显示空间）。</summary>
     public float GetLineBoxHeight() => BuildLineBoxHeight() * DisplayScale;
@@ -404,97 +439,19 @@ public sealed class UIText : UIWidget
     /// </para>
     /// <para>需要建字形纹理（同步、有缓存），调用方可按需缓存结果。</para>
     /// </summary>
-    public float GetAscentOvershoot(string line)
-    {
-        if (string.IsNullOrEmpty(line))
-            return 0f;
-
-        var first = FirstLoadedFont();
-        if (first == null)
-            return 0f;
-
-        float fs = BuildFontSize;
-        float minBearingY = 0f;
-
-        foreach (char c in line)
-        {
-            if (c == ' ' || c == '\n')
-                continue;
-
-            var font = SelectFont(c);
-            if (font == null)
-                continue;
-
-            var glyph = font.GetFontTexture(c, fs).GetAwaiter().GetResult();
-            if (glyph == null || glyph.Width == 0)
-                continue;
-
-            float scale = fs / MathF.Max(glyph.FontSize, 1f);
-            float bearing = glyph.BearingY * scale;
-
-            if (bearing < minBearingY)
-                minBearingY = bearing;
-        }
-
-        // 字形顶端 = 基线 + BearingY；取负得到“高出基线多少”，再换算到显示空间。
-        return -minBearingY * DisplayScale;
-    }
+    public float GetAscentOvershoot(string line) =>
+        _layout.AscentOvershoot(line, BuildOptions(Vector2.Zero, Vector2.Zero)) * DisplayScale;
 
     /// <summary>构建空间的行距。</summary>
-    private float BuildLineStep()
-    {
-        var font = FirstLoadedFont();
-        if (font == null)
-            return 0;
-
-        return font.GetLineHeight(BuildFontSize) * LineSpacing;
-    }
+    private float BuildLineStep() =>
+        _layout.LineStep(BuildOptions(Vector2.Zero, Vector2.Zero));
 
     /// <summary>行与行之间的 baseline 前进量（显示空间）。</summary>
     public float GetLineStep() => BuildLineStep() * DisplayScale;
 
     /// <summary>构建空间的文本尺寸。</summary>
-    private Vector2 BuildTextSize(string s)
-    {
-        var first = FirstLoadedFont();
-        if (first == null)
-            return Vector2.Zero;
-
-        float fs = BuildFontSize;
-
-        if (string.IsNullOrEmpty(s))
-            return new Vector2(0, first.GetAscender(fs) - first.GetDescender(fs));
-
-        float maxWidth = 0;
-        float current = 0;
-        int lineCount = 1;
-
-        foreach (char c in s)
-        {
-            if (c == '\n')
-            {
-                maxWidth = MathF.Max(maxWidth, current);
-                current = 0;
-                lineCount++;
-                continue;
-            }
-
-            var font = SelectFont(c);
-            if (font == null)
-                continue;
-
-            current += AdvanceOf(font, c, fs);
-        }
-
-        maxWidth = MathF.Max(maxWidth, current);
-
-        float height =
-            first.GetAscender(fs)
-            - first.GetDescender(fs)
-            + (lineCount - 1) * first.GetLineHeight(fs) * LineSpacing;
-
-        return new Vector2(maxWidth, height);
-    }
+    private Vector2 BuildTextSize(string s) =>
+        _layout.Measure(s ?? "", BuildOptions(Vector2.Zero, Vector2.Zero));
 
     /// <summary>
     /// 测量一段文本（显示空间；不读自身 Size，因此不会与布局形成循环依赖）。
@@ -502,23 +459,12 @@ public sealed class UIText : UIWidget
     public Vector2 GetTextSize(string s) => BuildTextSize(s) * DisplayScale;
 
     /// <summary>第 <paramref name="index"/> 个字符之前的插入点位置（显示空间）。</summary>
-    public Vector2 GetWhereIndexCharIs(string text, int index)
-    {
-        if (string.IsNullOrEmpty(text))
-            return Vector2.Zero;
-
-        index = Math.Clamp(index, 0, text.Length);
-
-        string before = text[..index];
-        string[] lines = before.Split('\n');
-
-        string currentLine = lines.Length > 0 ? lines[^1] : "";
-
-        float x = BuildTextSize(currentLine).X * DisplayScale;
-        float y = Math.Max(lines.Length - 1, 0) * BuildLineStep() * DisplayScale;
-
-        return new Vector2(x, y);
-    }
+    public Vector2 GetWhereIndexCharIs(string text, int index) =>
+        _layout.IndexPosition(
+            text,
+            index,
+            BuildOptions(Vector2.Zero, Vector2.Zero)
+        ) * DisplayScale;
 
     /// <summary>
     /// 按控件宽度自动换行（只用字体度量，不建字形纹理）。
@@ -527,51 +473,10 @@ public sealed class UIText : UIWidget
     /// <param name="availableWidth">可用宽度（<b>显示空间</b>）</param>
     public string BreakLines(string source, float availableWidth)
     {
-        if (!AutoBreakLine || string.IsNullOrEmpty(source) || availableWidth <= 0)
-            return source;
-
-        var first = FirstLoadedFont();
-        if (first == null)
-            return source;
-
         // 断行在构建空间判定：把显示空间的可用宽度换算回去。
         // 缩放是等比的，所以换行位置不随 DisplaySize 变化 —— 动画时不会跳行。
         float buildWidth = availableWidth / MathF.Max(DisplayScale, 1e-4f);
-
-        float fs = BuildFontSize;
-        var sb = new System.Text.StringBuilder(source.Length + 16);
-        float current = 0;
-
-        foreach (char c in source)
-        {
-            if (c == '\n')
-            {
-                sb.Append('\n');
-                current = 0;
-                continue;
-            }
-
-            var font = SelectFont(c);
-            if (font == null)
-            {
-                // 字体还没就绪时不要猜，原样保留。
-                sb.Append(c);
-                continue;
-            }
-
-            float advance = AdvanceOf(font, c, fs);
-
-            if (current > 0 && current + advance > buildWidth)
-            {
-                sb.Append('\n');
-                current = 0;
-            }
-
-            sb.Append(c);
-            current += advance;
-        }
-
-        return sb.ToString();
+        return _layout.Wrap(source ?? "", buildWidth, BuildOptions(Vector2.Zero, Vector2.Zero));
     }
 
     #endregion
@@ -621,138 +526,26 @@ public sealed class UIText : UIWidget
 
         // ---- 构建空间排版，最后统一缩放到显示空间 ----
         //
-        // 全部计算都在「构建空间」里进行（字号 = BuildFontSize，尺寸 = buildSize），
-        // 只在写出顶点时乘 displayScale。这样改 DisplaySize 不会重新光栅化，
-        // 也不会让行距 / 断行结果跟着抖。
-        float fs = BuildFontSize;
+        // 断行、对齐、行距、视口剔除都在 Core 的 ITextLayout 里；
+        // 这里只负责把显示空间尺寸换算成构建空间、调用排版器、写顶点。
         float displayScale = DisplayScale;
+        float safeScale = MathF.Max(displayScale, 1e-4f);
 
-        // 传入的 size / offset 是显示空间 → 换算回构建空间
-        var buildSize = size / MathF.Max(displayScale, 1e-4f);
-        var buildOffset = offset / MathF.Max(displayScale, 1e-4f);
+        var buildSize = size / safeScale;
+        var buildOffset = offset / safeScale;
 
-        string text = BreakLines(_text.Value ?? "", size.X);
-        string[] lines = text.Split('\n');
-        if (lines.Length == 0)
-            lines = [""];
+        _layout.Layout(BuildOptions(buildSize, buildOffset), _layoutResult);
 
-        float ascender = first.GetAscender(fs);
-        float descender = first.GetDescender(fs);
-        float lineStep = first.GetLineHeight(fs) * LineSpacing;
-        float blockHeight = ascender - descender + (lines.Length - 1) * lineStep;
-
-        float baselineY =
-            YAlignment == Alignment.Center ? (buildSize.Y - blockHeight) / 2f + ascender
-            : YAlignment == Alignment.Right
-                ? buildSize.Y + descender - (lines.Length - 1) * lineStep
-            : ascender;
-
-        var baseline = new Vector2(0, baselineY);
-        ResetLineX(lines[0], ref baseline, buildSize);
-
-        int lineIndex = 0;
-        bool skipLine = false;
-        bool anyGlyphDrawn = false;
-        var col = color.Value;
-
-        foreach (char c in text)
+        if (!_layoutResult.Complete)
         {
-            if (c == '\n')
-            {
-                lineIndex++;
-                if (lineIndex >= lines.Length)
-                    break;
-
-                baseline.Y += lineStep;
-                ResetLineX(lines[lineIndex], ref baseline, buildSize);
-                skipLine = false;
-                continue;
-            }
-
-            if (skipLine)
-                continue;
-
-            // 整行已在控件上方之外（构建空间判定）。
-            //
-            // 用 lineStep 而不是字体 descender 做下界：descender 只描述
-            // 字体声明的下降部，实际字形（CJK、标点）的底边往往更靠下。
-            // 用 descender 会把“刚滚出一点点、底部仍然可见”的一行提前剔除，
-            // 表现为滚动时最上面一行突然整行消失。
-            // lineStep 是下一行的基线，作为“本行最低可能触达”的保守下界。
-            if (baseline.Y + buildOffset.Y + lineStep < 0)
-                continue;
-
-            if (c == ' ')
-            {
-                var spaceFont = SelectFont(c);
-                baseline.X +=
-                    spaceFont != null
-                        ? spaceFont.SpaceWidth * fs * LetterSpacing
-                        : fs * 0.25f * LetterSpacing;
-                continue;
-            }
-
-            var font = SelectFont(c);
-            if (font == null)
-                continue;
-
-            var glyph = font.GetFontTexture(c, fs).GetAwaiter().GetResult();
-            if (glyph == null)
-            {
-                // 字形建不出来（资源正在释放等）：推进光标，别把后面的字挤在一起。
-                baseline.X += font.GetGlyphAdvance(c, fs) * LetterSpacing;
-                continue;
-            }
-
-            // glyph 的 bitmap 按 ceil(buildFontSize) 光栅化，这里换算到构建字号。
-            float glyphScale = fs / MathF.Max(glyph.FontSize, 1f);
-
-            var buildPos =
-                new Vector2(
-                    baseline.X + glyph.BearingX * glyphScale,
-                    baseline.Y + glyph.BearingY * glyphScale
-                ) + buildOffset;
-
-            var buildGlyphSize = new Vector2(glyph.Width * glyphScale, glyph.Height * glyphScale);
-
-            bool draw = true;
-            if (buildPos.X > buildSize.X)
-            {
-                draw = false;
-                skipLine = true;
-            }
-            if (buildPos.X + buildGlyphSize.X < 0)
-                draw = false;
-            if (buildPos.Y + buildGlyphSize.Y < 0)
-                draw = false;
-            if (buildPos.Y > buildSize.Y)
-                draw = false;
-
-            if (draw && glyph.ResourceSet != null)
-            {
-                // 唯一一处换算到显示空间：位置与尺寸一起乘。
-                writer.Quad(
-                    buildPos * displayScale,
-                    buildGlyphSize * displayScale,
-                    col,
-                    glyph.ResourceSet
-                );
-                anyGlyphDrawn = true;
-            }
-
-            baseline.X += glyph.Advance * glyphScale * LetterSpacing;
-        }
-
-        // 有文字却一个字形都没画出来（字体句柄为空 / 纹理未就绪）：
-        // 必须让缓存失效重试，否则这一帧的空结果会被永久记住。
-        if (!anyGlyphDrawn && !string.IsNullOrWhiteSpace(text))
-        {
+            // 有文字却一个字形都没排出来（字体句柄为空 / 纹理未就绪）：
+            // 必须让缓存失效重试，否则这一帧的空结果会被永久记住。
             ContentIncomplete = true;
             if (!_reportedNoGlyph)
             {
                 _reportedNoGlyph = true;
                 Log.Debug(
-                    $"[UIText] '{Name}' produced no glyphs for text (len={text.Length}); will retry every frame.",
+                    $"[UIText] '{Name}' produced no glyphs for text (len={_layoutResult.WrappedText.Length}); will retry every frame.",
                     foldKey: "UIText.NoGlyph"
                 );
             }
@@ -760,22 +553,20 @@ public sealed class UIText : UIWidget
             return false;
         }
 
-        _reportedNoGlyph = false;
-        return true;
-    }
-
-    /// <summary>按对齐方式设定一行的起始 X（<paramref name="size"/> 与结果是构建空间）。</summary>
-    private void ResetLineX(string line, ref Vector2 baseline, Vector2 buildSize)
-    {
-        if (XAlignment == Alignment.Left)
+        var col = color.Value;
+        foreach (var glyph in _layoutResult.Glyphs)
         {
-            baseline.X = 0;
-            return;
+            // 唯一一处换算到显示空间：位置与尺寸一起乘。
+            writer.Quad(
+                glyph.Position * displayScale,
+                glyph.Size * displayScale,
+                col,
+                glyph.Glyph.ResourceSet
+            );
         }
 
-        float width = BuildTextSize(line).X;
-        baseline.X =
-            XAlignment == Alignment.Center ? (buildSize.X - width) / 2f : buildSize.X - width;
+        _reportedNoGlyph = false;
+        return true;
     }
 
     #endregion
