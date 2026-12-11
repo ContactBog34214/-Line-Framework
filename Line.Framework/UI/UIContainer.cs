@@ -30,7 +30,9 @@ public class UIContainer : UIWidget
 
     private int _layoutVersion;
     private int _preparedFrame = -1;
-    private Vector2 _preparedSize;
+
+    /// <summary>命中查询触发的布局重建是否正在进行（防 OnComposing 重入）。</summary>
+    private bool _layoutQueryInProgress;
 
     /// <summary>
     /// 上一次跑布局时使用的容器尺寸。
@@ -397,13 +399,12 @@ public class UIContainer : UIWidget
     /// 表现为“只有第一帧是排好的”。重置只在真正要跑管线时发生。
     /// </para>
     /// </remarks>
-    private void PrepareViews(int frame, Vector2 containerSize)
+    private void PrepareViews(int frame, Vector2 containerSize, bool force = false)
     {
-        if (_preparedFrame == frame)
+        if (!force && _preparedFrame == frame)
             return;
 
         _preparedFrame = frame;
-        _preparedSize = containerSize;
         _ordered.Clear();
 
         foreach (var child in _children)
@@ -826,9 +827,19 @@ public class UIContainer : UIWidget
     /// 子项全部未命中时<b>继续向前找兄弟</b>（逆绘制顺序，最上层优先），
     /// 而不是就地返回 null —— 否则上层一个透明面板就会让下层完全点不到。
     /// </para>
+    /// <para>
+    /// 在根上调用时，若布局已标脏会先按需重建整棵布局树，因此命中结果
+    /// 对应当前控件参数，而不是上一帧的旧矩形。<b>必须在渲染线程调用</b>：
+    /// 重建会执行 <see cref="OnComposing"/>、可能同步加载字体/字形。
+    /// </para>
     /// </summary>
     public virtual UIWidget HitTest(Vector2 point, out UIView hitView, bool includeSelf = true)
     {
+        // 根上的命中查询先按需重建布局：否则读到的会是上一帧的 view 矩形。
+        // 子树递归调用时 FocusRoot != this，不会重复构建。
+        if (ReferenceEquals(FocusRoot, this))
+            EnsureLayoutForQuery();
+
         for (int i = _ordered.Count - 1; i >= 0; i--)
         {
             var view = _ordered[i];
@@ -1021,10 +1032,7 @@ public class UIContainer : UIWidget
         }
 
         if (forceLayout)
-        {
-            EnsurePrepared();
-            RunLayoutIfDirty();
-        }
+            EnsureLayoutForQuery();
 
         _positionFocus.Clear();
 
@@ -1061,39 +1069,94 @@ public class UIContainer : UIWidget
         ApplyFocusDiff();
     }
 
-    private void EnsurePrepared()
+    /// <summary>
+    /// 按需把整棵子树的布局构建到<b>当前控件参数</b>的状态。
+    /// <para>
+    /// 渲染路径本来就会在 <see cref="Compose"/> 里重建脏布局；命中测试等
+    /// 只读查询以前会读到上一帧的布局，现在在根上调用本方法即可得到
+    /// 与“立刻渲染一帧”一致的布局结果。
+    /// </para>
+    /// <para>
+    /// <b>必须在渲染线程调用</b>：会执行 <see cref="OnComposing"/>（输入框会
+    /// 同步取字体/字形），并写 view 的布局状态。
+    /// </para>
+    /// </summary>
+    public void EnsureLayout()
     {
-        int frame = _preparedFrame < 0 ? 0 : _preparedFrame;
-        PrepareViews(frame, _preparedSize);
+        if (ParentContainer != null)
+        {
+            ParentContainer.FocusRoot.EnsureLayout();
+            return;
+        }
 
-        // 焦点可能在任何一帧 Compose 之前被问到。此时 _pendingOffsetScale
+        EnsureLayoutForQuery();
+    }
+
+    private void EnsureLayoutForQuery()
+    {
+        // OnComposing 理论上可能再次触发命中查询（自定义容器）。此时布局
+        // 正在重建，重入只会读到半成品，直接复用当前状态。
+        if (_layoutQueryInProgress)
+            return;
+
+        // 从未 Compose 过：没有可用的容器尺寸，构不出有意义的布局。
+        if (_selfViewLayoutSize.X <= 0f || _selfViewLayoutSize.Y <= 0f)
+            return;
+
+        // 焦点/命中可能在任何一帧 Compose 之前被问到。此时 _pendingOffsetScale
         // 还是初始值 1 —— 但祖先可能已经缩放过（例如外层容器 Scale=0.5），
         // 用 1 会让命中矩形比实际绘制的小一圈。
         //
-        // <b>优先用上一次真实布局用过的倍数</b>（_layoutScale）：
-        // 它就是「屏幕上现在这个矩形是怎么摆出来的」那个值，和绘制完全一致。
-        //
-        // 退回到 Input.CoordinateScale 只在「还没跑过任何一次布局」时才有意义，
-        // 而且那个值是 PropagateRootInput 推下来的 —— 它依赖调用方及时重跑。
-        // 若调用方用 `Root.Scale = 0.8f`（整体换一个 DynamicValue）赋值，
-        // 旧的接缝就断了、CoordinateScale 会一直停在 1，
-        // 于是这里会算出 offsetScale = 1 的布局：命中矩形比实际大 1/0.8 倍，
-        // 表现为「点击输入框，光标落到别处」「文字框比看到的框大一整圈」。
+        // 优先用上一次真实布局用过的倍数（_layoutScale），它就是“屏幕上
+        // 现在这个矩形是怎么摆出来的”那个值；退回到 Input.CoordinateScale
+        // 只在还没跑过任何一次布局时才有意义。
+        float inheritedScale;
         if (!float.IsNaN(_layoutScale))
-            _pendingOffsetScale = _layoutScale / MathF.Max(EffectiveScale, 1e-6f);
+            inheritedScale = _layoutScale / MathF.Max(EffectiveScale, 1e-6f);
         else if (Input.CoordinateScale > 0f)
-            _pendingOffsetScale = Input.CoordinateScale / MathF.Max(EffectiveScale, 1e-6f);
+            inheritedScale = Input.CoordinateScale / MathF.Max(EffectiveScale, 1e-6f);
+        else
+            inheritedScale = 1f;
 
-        // 焦点可能在 Compose 之前被问到，用 PrepareViews 记录的尺寸当布局尺寸。
-        _selfViewLayoutSize = _preparedSize;
+        _layoutQueryInProgress = true;
+        try
+        {
+            EnsureTreeForQuery(_selfViewLayoutSize, inheritedScale);
+        }
+        finally
+        {
+            _layoutQueryInProgress = false;
+        }
+    }
 
-        // 自身内容与 Compose 保持同一套几何（尺寸 × 累积缩放）。
-        float selfScale = (_pendingOffsetScale * EffectiveScale);
-        _selfView.Rect = new UIRect(Vector2.Zero, _preparedSize * selfScale);
+    /// <summary>
+    /// 递归把本子树与所有子容器的布局刷新到当前状态（不写任何一个顶点）。
+    /// </summary>
+    private void EnsureTreeForQuery(Vector2 size, float inheritedScale)
+    {
+        // 与 ComposeContent 的顺序保持一致：OnComposing → PrepareViews →
+        // 自身矩形 → RunLayoutIfDirty → 子容器递归。
+        _pendingOffsetScale = inheritedScale;
+        _selfViewLayoutSize = size;
 
-        // 布局没跑过的话 Rect 还是空的，命中测试会全部落空 —— 这里补跑一次
-        // （RunLayoutIfDirty 内部会把 offsetScale 乘进去，与绘制完全一致）。
+        OnComposing(size, LayoutScale);
+
+        // 强制重新同步一次 widget 参数：DynamicValue 的 lambda 可能在两次
+        // Compose 之间变化而不会触发 OnChange。查询用固定帧号，
+        // 与渲染帧（>=0）不冲突。
+        PrepareViews(int.MinValue, size, force: true);
+
+        float selfScale = LayoutScale;
+        _selfView.ContentScale = selfScale;
+        _selfView.Rect = new UIRect(Vector2.Zero, size * selfScale);
+
         RunLayoutIfDirty();
+
+        foreach (var view in _ordered)
+        {
+            if (view.Widget is UIContainer child && view.Visible)
+                child.EnsureTreeForQuery(view.LayoutSize, LayoutScale);
+        }
     }
 
     /// <summary>
