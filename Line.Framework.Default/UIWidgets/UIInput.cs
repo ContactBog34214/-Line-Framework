@@ -1,4 +1,5 @@
 using System.Numerics;
+using Line.Framework.Default.IO.Input;
 using Line.Framework.Default.Types;
 using Line.Framework.IO;
 using Line.Framework.Resource;
@@ -470,6 +471,7 @@ public class UIInput : UIContainer
     #region 输入订阅
 
     private IInputRoot _root;
+    private bool _uiInputReady;
     private bool _pressing;
 
     /// <summary>当前手势的意图。</summary>
@@ -531,27 +533,45 @@ public class UIInput : UIContainer
     /// <inheritdoc/>
     protected override void OnInputRootChanged(IInputRoot root)
     {
-        if (_root != null)
-        {
-            _root.KeyDown -= OnKeyDown;
-            _root.TextInput -= OnTextInput;
-            _root.CursorDown -= OnCursorDown;
-            _root.CursorUp -= OnCursorUp;
-            _root.CursorMove -= OnCursorMove;
-            _root.MouseWheel -= OnWheel;
-        }
-
+        // 旧门面只保留“读状态 / 剪贴板”的用途；事件改由本级 UI 输入管理器提供。
         _root = root;
+        EnsureUIManager();
+    }
 
-        if (_root != null)
-        {
-            _root.KeyDown += OnKeyDown;
-            _root.TextInput += OnTextInput;
-            _root.CursorDown += OnCursorDown;
-            _root.CursorUp += OnCursorUp;
-            _root.CursorMove += OnCursorMove;
-            _root.MouseWheel += OnWheel;
-        }
+    /// <summary>
+    /// 控件自己的输入管理器 + 处理器。
+    /// <para>
+    /// 输入框的几何计算以<b>UI 空间坐标</b>为前提（见 <see cref="ToLocal"/>），
+    /// 所以这里挂的是普通设备处理器，不做局部坐标映射；
+    /// 需要局部坐标的控件可以改挂 <c>UIMouseHandler</c>。
+    /// </para>
+    /// </summary>
+    private void EnsureUIManager()
+    {
+        if (_uiInputReady)
+            return;
+
+        _uiInputReady = true;
+
+        var ui = Input.GetOrCreateUIManager();
+
+        var mouse = new MouseHandler();
+        ui.Manager.RegisterHandler(mouse);
+        mouse.CursorDown += OnCursorDown;
+        mouse.CursorUp += OnCursorUp;
+        mouse.CursorMove += OnCursorMove;
+        mouse.MouseWheel += OnWheel;
+
+        var keyboard = new KeyboardHandler();
+        ui.Manager.RegisterHandler(keyboard);
+        keyboard.KeyDown += OnKeyDown;
+        keyboard.TextInput += OnTextInput;
+
+        var touch = new TouchHandler();
+        ui.Manager.RegisterHandler(touch);
+        touch.CursorDown += OnCursorDown;
+        touch.CursorUp += OnCursorUp;
+        touch.CursorMove += OnCursorMove;
     }
 
     /// <summary>

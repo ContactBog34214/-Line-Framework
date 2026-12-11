@@ -139,6 +139,7 @@ void main()
     private readonly InputManager nestedInput;
     private readonly LegacyInputManager nestedLegacy;
     private readonly WindowInputBridge inputBridge;
+    private readonly UIInputManager rootUiInput;
     private Func<IWindowEvent, Task> onEvent;
 
     // 嵌套应用的句柄：由 RunNested 创建，窗口释放时取消。
@@ -247,6 +248,13 @@ void main()
 
         nestedLegacy = new LegacyInputManager(nestedInput);
         Root.PropagateRootInput(nestedLegacy);
+
+        // 嵌套树的 UI 输入管理器接到本窗口的输入管理器；事件由 WindowInputBridge
+        // 换算成本窗口逻辑坐标后送入 nestedInput，再从这里下沉到各级控件。
+        // 嵌套处理器最终用的是“本窗口 UI 空间”（logical × materialScale），
+        // 所以入口要按 materialScale 换算；该值在 EnsureSwapchain 里更新。
+        rootUiInput = Root.Input.UIManager;
+        rootUiInput.ConnectTo(nestedInput, materialScale);
 
         // 窗口背景也是一个可以点中的区域（点它才可能获得焦点）。
         TouchMode = TouchMode.All;
@@ -744,6 +752,7 @@ void main()
 
         Vector2 renderSize = logicalSize * scale;
         materialScale = scale;
+        rootUiInput.IngressScale = scale;
         materialRenderSize = new Vector2(MathF.Max(1f, renderSize.X), MathF.Max(1f, renderSize.Y));
 
         uint needWidth = (uint)MathF.Ceiling(materialRenderSize.X);

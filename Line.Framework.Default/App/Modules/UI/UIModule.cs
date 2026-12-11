@@ -27,6 +27,7 @@ namespace Line.Framework.Default.App.Modules.UI
 
         private WindowModule windowModule;
         private InputModule inputModule;
+        private UIInputManager rootInput;
 
         /// <summary>
         /// 输入门面 —— <b>由 <see cref="InputModule"/> 创建并持有</b>，这里只是转发，
@@ -72,6 +73,9 @@ namespace Line.Framework.Default.App.Modules.UI
                 // 两处各算一遍是「鼠标偏一点」这类 bug 的温床，所以只留一个字段。
                 if (inputModule != null)
                     inputModule.Scale = value;
+
+                if (rootInput != null)
+                    rootInput.IngressScale = value;
             }
         }
 
@@ -176,6 +180,12 @@ namespace Line.Framework.Default.App.Modules.UI
             // 会命中根节点并让焦点永远不为空。
             Root = new UIContainer { Name = "root", TouchMode = TouchMode.Children };
             Root.PropagateRootInput(Input);
+
+            // UI 自己的输入树：根节点接到 InputModule 的根管理器，
+            // 之后事件沿父/子 UIInputManager 逐级下沉。
+            rootInput = Root.Input.UIManager;
+            rootInput.ConnectTo(inputModule.Input, inputModule.Scale);
+
             propagatedCoordinateScale = RootCoordinateScale;
 
             // Root.Scale 变化要重新下发坐标换算倍数，否则「看得见但点不着」。
@@ -325,6 +335,8 @@ namespace Line.Framework.Default.App.Modules.UI
 
         protected override void OnDispose()
         {
+            rootInput?.Disconnect();
+            rootInput = null;
             Root?.Dispose();
             Root = null;
             inputModule = null;

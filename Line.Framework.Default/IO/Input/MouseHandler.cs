@@ -21,12 +21,15 @@ public class MouseState : InputHandler, IMouse
 
     internal List<MouseButton> down = [];
 
+    /// <summary>是否有任意鼠标键被按下（UI 处理器判断是否继续接收拖拽）。</summary>
+    public bool AnyButtonDown => down.Count > 0;
+
     /// <summary>鼠标按键是否被按下。</summary>
     public bool IsMouseButtonDown(MouseButton Button) => down.Contains(Button);
 }
 
 /// <summary>鼠标事件处理器：维护光标位置、按键表、滚轮与指针事件。</summary>
-public sealed class MouseHandler : MouseState
+public class MouseHandler : MouseState
 {
     private static readonly Type[] HandledEvents =
     [
@@ -51,6 +54,9 @@ public sealed class MouseHandler : MouseState
 
     public override bool Handle(IWindowEvent evt)
     {
+        if (!AcceptEvent(evt))
+            return false;
+
         switch (evt)
         {
             case MouseButtonEvent b:
@@ -71,15 +77,32 @@ public sealed class MouseHandler : MouseState
         }
     }
 
+    /// <summary>
+    /// 是否接收该事件。UI 派生类在这里做焦点/命中过滤；
+    /// 返回 <c>false</c> 时本处理器完全跳过它。
+    /// </summary>
+    protected virtual bool AcceptEvent(IWindowEvent evt) => true;
+
+    /// <summary>
+    /// 绝对位置映射。UI 派生类在这里把全局坐标反解成控件局部坐标。
+    /// </summary>
+    protected virtual Vector2 MapPosition(Vector2 position) => position;
+
+    /// <summary>增量映射（旋转/缩放）；默认不变。</summary>
+    protected virtual Vector2 MapDelta(Vector2 delta) => delta;
+
     private void OnButton(MouseButtonEvent e)
     {
         IsPointerTouch = e.IsTouch;
 
-        if (Host is { } host && !host.EnableMouseRelative)
+        bool relative = Host?.EnableMouseRelative ?? false;
+        float scale = Host?.Scale ?? 1f;
+
+        if (!relative)
         {
             // 按键事件自带坐标：首次进入一个还没收到 Motion 的宿主时，
             // Position 可能仍是 (0,0)。相对模式由增量累加维护，不能用绝对坐标覆盖。
-            Vector2 position = e.Position * host.Scale;
+            Vector2 position = MapPosition(e.Position) * scale;
             if (position != Position)
             {
                 Position = position;
@@ -107,19 +130,19 @@ public sealed class MouseHandler : MouseState
     {
         IsPointerTouch = e.IsTouch;
 
-        if (Host is not { } host)
-            return;
-
+        float scale = Host?.Scale ?? 1f;
         Vector2 next;
 
-        if (host.EnableMouseRelative)
+        if (Host?.EnableMouseRelative ?? false)
         {
-            next = Position + e.Delta * host.Scale;
-            next = Vector2.Clamp(next, Vector2.Zero, host.Size * host.Scale);
+            next = Position + MapDelta(e.Delta) * scale;
+
+            if (Host is { } host)
+                next = Vector2.Clamp(next, Vector2.Zero, host.Size * scale);
         }
         else
         {
-            next = e.Position * host.Scale;
+            next = MapPosition(e.Position) * scale;
         }
 
         if (next == Position)

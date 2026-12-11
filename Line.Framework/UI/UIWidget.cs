@@ -207,6 +207,16 @@ public abstract class UIWidget : IDisposable
     protected internal virtual bool HitTest(Vector2 local, Vector2 size) =>
         local.X >= 0f && local.Y >= 0f && local.X < size.X && local.Y < size.Y;
 
+    /// <summary>
+    /// 用<b>本控件局部坐标</b>做命中判定。
+    /// <para>输入处理器已经把坐标反解到局部空间时用这个，不要再绕回屏幕坐标。</para>
+    /// </summary>
+    public bool HitTestLocal(Vector2 local)
+    {
+        var view = ParentContainer?.FindView(this);
+        return view != null && HitTest(local, view.HitRect.Size);
+    }
+
     #endregion
 
     #region 内容与脏标记

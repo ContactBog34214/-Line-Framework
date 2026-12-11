@@ -22,8 +22,14 @@ public class TouchState : InputHandler, ITouchDevice
 }
 
 /// <summary>触摸处理器：维护多点触摸表，发出手指与指针事件。</summary>
-public sealed class TouchHandler : TouchState
+public class TouchHandler : TouchState
 {
+    /// <summary>是否接收该事件。UI 派生类在这里做焦点/命中过滤。</summary>
+    protected virtual bool AcceptEvent(IWindowEvent evt) => true;
+
+    /// <summary>绝对位置映射。UI 派生类反解成控件局部坐标。</summary>
+    protected virtual Vector2 MapPosition(Vector2 position) => position;
+
     private static readonly Type[] HandledEvents = [typeof(TouchEvent)];
 
     public override IReadOnlyList<Type> EventTypes => HandledEvents;
@@ -41,10 +47,11 @@ public sealed class TouchHandler : TouchState
         if (evt is not TouchEvent e)
             return false;
 
-        if (Host is not { } host)
-            return true;
+        if (!AcceptEvent(e))
+            return false;
 
-        Vector2 position = e.Position * host.Scale;
+        float scale = Host?.Scale ?? 1f;
+        Vector2 position = MapPosition(e.Position) * scale;
         ulong id = (ulong)e.FingerId;
 
         switch (e.Phase)

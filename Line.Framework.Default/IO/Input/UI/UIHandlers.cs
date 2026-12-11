@@ -1,0 +1,65 @@
+using System.Numerics;
+using Line.Framework.IO;
+using Line.Framework.UI;
+
+namespace Line.Framework.Default.IO.Input;
+
+/// <summary>UI 键盘处理器：只有所属控件在焦点链上才接收键/文本。</summary>
+public class UIKeyboardHandler : KeyboardHandler
+{
+    private readonly UIInputContext ui;
+
+    public UIKeyboardHandler(UIInputManager manager) => ui = new UIInputContext(manager);
+
+    public UIInputContext UI => ui;
+
+    protected override bool AcceptEvent(IWindowEvent evt) => ui.IsOwnerFocused;
+}
+
+/// <summary>
+/// UI 鼠标处理器：坐标反解到控件局部空间；未聚焦且指针不在控件内时
+/// 不接收（已经按住的不算，拖拽可以继续到外面）。
+/// </summary>
+public class UIMouseHandler : MouseHandler
+{
+    private readonly UIInputContext ui;
+
+    public UIMouseHandler(UIInputManager manager) => ui = new UIInputContext(manager);
+
+    public UIInputContext UI => ui;
+
+    protected override bool AcceptEvent(IWindowEvent evt)
+    {
+        if (ui.IsOwnerFocused || AnyButtonDown)
+            return true;
+
+        return ui.IsPointerInside(UIInputContext.EventPoint(evt));
+    }
+
+    protected override Vector2 MapPosition(Vector2 position) => ui.ToLocal(position);
+
+    protected override Vector2 MapDelta(Vector2 delta) => ui.ToLocalDirection(delta);
+}
+
+/// <summary>
+/// UI 触摸处理器：坐标反解到控件局部空间；未聚焦、没有本控件认识的
+/// 触摸点、且触点不在控件内时不接收。
+/// </summary>
+public class UITouchHandler : TouchHandler
+{
+    private readonly UIInputContext ui;
+
+    public UITouchHandler(UIInputManager manager) => ui = new UIInputContext(manager);
+
+    public UIInputContext UI => ui;
+
+    protected override bool AcceptEvent(IWindowEvent evt)
+    {
+        if (ui.IsOwnerFocused || Touches.Count > 0)
+            return true;
+
+        return ui.IsPointerInside(UIInputContext.EventPoint(evt));
+    }
+
+    protected override Vector2 MapPosition(Vector2 position) => ui.ToLocal(position);
+}

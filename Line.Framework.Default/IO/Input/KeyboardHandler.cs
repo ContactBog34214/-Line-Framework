@@ -14,7 +14,7 @@ public class KeyboardState : InputHandler, IKey
 }
 
 /// <summary>键盘处理器：维护按键表，分发音符/按键事件。</summary>
-public sealed class KeyboardHandler : KeyboardState
+public class KeyboardHandler : KeyboardState
 {
     private static readonly Type[] HandledEvents = [typeof(KeyboardEvent), typeof(TextInputEvent)];
 
@@ -26,6 +26,9 @@ public sealed class KeyboardHandler : KeyboardState
 
     public override bool Handle(IWindowEvent evt)
     {
+        if (!AcceptEvent(evt))
+            return false;
+
         switch (evt)
         {
             case KeyboardEvent k:
@@ -41,6 +44,9 @@ public sealed class KeyboardHandler : KeyboardState
                 return false;
         }
     }
+
+    /// <summary>是否接收该事件。UI 派生类用它判断焦点。</summary>
+    protected virtual bool AcceptEvent(IWindowEvent evt) => true;
 
     private void OnKey(KeyboardEvent e)
     {

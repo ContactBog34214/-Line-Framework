@@ -49,6 +49,12 @@ public class InputManager
         SubscribeEvents();
     }
 
+    /// <summary>
+    /// 无宿主的独立管理器：事件由调用方通过 <see cref="Dispatch"/> 送入。
+    /// <para>UI 层每个节点自己的管理器走这个入口。</para>
+    /// </summary>
+    public InputManager() { }
+
     #region 处理器注册
 
     /// <summary>
@@ -134,8 +140,21 @@ public class InputManager
     /// </summary>
     public virtual Task Dispatch(IWindowEvent evt)
     {
+        TryDispatch(evt);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 同步分发并返回是否有处理器消费。
+    /// <para>
+    /// UI 树的路由需要“本级是否消费”的结果；处理器返回 <c>true</c>
+    /// 只截断本级后续处理器，<b>不影响</b>调用方是否继续向下传播。
+    /// </para>
+    /// </summary>
+    public bool TryDispatch(IWindowEvent evt)
+    {
         if (evt == null)
-            return Task.CompletedTask;
+            return false;
 
         bool handled = false;
 
@@ -158,7 +177,16 @@ public class InputManager
         if (!handled)
             OnUnknown?.Invoke(evt is UnknownEvent unknown ? unknown.Native ?? evt : evt);
 
-        return Task.CompletedTask;
+        return handled;
+    }
+
+    /// <summary>本管理器是否有处理器声明处理该事件（含原生事件类型）。</summary>
+    public bool HandlesEvent(IWindowEvent evt)
+    {
+        if (evt == null)
+            return false;
+
+        return handlers.Any(h => Declares(h, evt));
     }
 
     private static bool Declares(InputHandler handler, IWindowEvent evt)

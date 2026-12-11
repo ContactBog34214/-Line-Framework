@@ -1,0 +1,173 @@
+using Line.Framework.IO;
+
+namespace Line.Framework.UI;
+
+/// <summary>
+/// UI 节点的输入管理器：和根 <see cref="InputManager"/> 用法一致，
+/// 但事件来源是父级 UIInputManager（根级则是根 InputManager）。
+/// <para>
+/// <b>传播规则</b>：本级处理器先处理；无论是否处理成功，都把事件继续交给
+/// 所有接受的子级 UIInputManager。父级消费<b>不阻止</b>子级再消费，
+/// 处理器返回 <c>true</c> 只截断本级后续处理器。
+/// </para>
+/// <para>
+/// <b>子节点</b>：只有已经创建过 UIInputManager（挂过处理器）的子控件才参与；
+/// 不会为了传播去实例化整棵树。
+/// </para>
+/// </summary>
+public sealed class UIInputManager
+{
+    private readonly List<UIInputManager> children = [];
+    private readonly object childGate = new();
+
+    private InputManager source;
+
+    public UIInputManager(UIWidget owner)
+    {
+        Owner = owner ?? throw new ArgumentNullException(nameof(owner));
+        Manager = new InputManager();
+    }
+
+    /// <summary>所属 UI 控件。</summary>
+    public UIWidget Owner { get; }
+
+    /// <summary>本级处理器表：注册、分发、RawEvent/OnUnknown 都在这里。</summary>
+    public InputManager Manager { get; }
+
+    /// <summary>父级 UI 输入管理器；根节点为 <c>null</c>。</summary>
+    public UIInputManager Parent { get; private set; }
+
+    /// <summary>已创建的子级管理器（不含未挂过处理器的控件）。</summary>
+    public IReadOnlyList<UIInputManager> Children
+    {
+        get
+        {
+            lock (childGate)
+                return children.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// 只接收本级处理器声明能处理的事件。
+    /// <para>
+    /// <c>false</c>（默认）时所有事件都会进入本级管理器；
+    /// <c>true</c> 时本级只处理自己声明过的类型，但仍会为有需求的子级转发。
+    /// </para>
+    /// </summary>
+    public bool OnlyHandledEvents { get; set; }
+
+    /// <summary>
+    /// 是否接收某个事件。返回 <c>false</c> 时该节点及其子树都收不到这个事件。
+    /// <para>默认全部接收；控件可以在这里按焦点/命中做过滤。</para>
+    /// </summary>
+    public Func<UIInputManager, IWindowEvent, bool> AcceptEvent { get; set; }
+
+    /// <summary>根级接入的坐标缩放（原始窗口坐标 → UI 坐标）。</summary>
+    public float IngressScale { get; set; } = 1f;
+
+    /// <summary>
+    /// 把根级管理器接进来：订阅它的 <see cref="InputManager.RawEvent"/>，
+    /// 按 <see cref="IngressScale"/> 换算坐标后送入本级。
+    /// </summary>
+    public void ConnectTo(InputManager root, float ingressScale = 1f)
+    {
+        if (ReferenceEquals(source, root))
+        {
+            IngressScale = ingressScale;
+            return;
+        }
+
+        Disconnect();
+
+        source = root;
+        IngressScale = ingressScale;
+
+        if (source != null)
+            source.RawEvent += HandleSourceEvent;
+    }
+
+    /// <summary>断开根级事件源。</summary>
+    public void Disconnect()
+    {
+        if (source == null)
+            return;
+
+        source.RawEvent -= HandleSourceEvent;
+        source = null;
+    }
+
+    /// <summary>挂到父级管理器下；传 <c>null</c> 表示成为根。</summary>
+    public void SetParent(UIInputManager parent)
+    {
+        if (ReferenceEquals(Parent, parent))
+            return;
+
+        Parent?.RemoveChild(this);
+        Parent = parent;
+        parent?.AddChild(this);
+    }
+
+    /// <summary>本级或任一子级是否需要这个事件。</summary>
+    public bool InterestedIn(IWindowEvent evt)
+    {
+        if (evt == null)
+            return false;
+
+        if (!OnlyHandledEvents || Manager.HandlesEvent(evt))
+            return true;
+
+        foreach (var child in Children)
+        {
+            if (child.InterestedIn(evt))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 分发一个事件：本级处理器 → 所有接受的子级。
+    /// <para>返回本级是否有处理器消费；该结果不参与子级传播判断。</para>
+    /// </summary>
+    public bool Dispatch(IWindowEvent evt)
+    {
+        if (evt == null)
+            return false;
+
+        if (AcceptEvent is { } accept && !accept(this, evt))
+            return false;
+
+        bool localWanted = !OnlyHandledEvents || Manager.HandlesEvent(evt);
+        bool handled = localWanted && Manager.TryDispatch(evt);
+
+        foreach (var child in Children)
+        {
+            if (!child.InterestedIn(evt))
+                continue;
+
+            child.Dispatch(evt);
+        }
+
+        return handled;
+    }
+
+    private void HandleSourceEvent(IWindowEvent evt)
+    {
+        Dispatch(UIEventTransform.Scale(evt, IngressScale));
+    }
+
+    private void AddChild(UIInputManager child)
+    {
+        lock (childGate)
+        {
+            if (!children.Contains(child))
+                children.Add(child);
+        }
+    }
+
+    private void RemoveChild(UIInputManager child)
+    {
+        lock (childGate)
+            children.Remove(child);
+    }
+}

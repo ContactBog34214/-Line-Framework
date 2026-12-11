@@ -16,8 +16,45 @@ namespace Line.Framework.UI;
 public sealed class UIWidgetInput
 {
     private readonly UIWidget _owner;
+    private UIInputManager uiManager;
 
     internal UIWidgetInput(UIWidget owner) => _owner = owner;
+
+    /// <summary>是否已经创建过本级 UI 输入管理器（挂过处理器）。</summary>
+    public bool HasUIManager => uiManager != null;
+
+    /// <summary>
+    /// 本级 UI 输入管理器（懒创建）。
+    /// <para>
+    /// 创建时会自动接上父容器的管理器；根容器没有父级，需要宿主调用
+    /// <see cref="UIInputManager.ConnectTo"/> 接入根输入管理器。
+    /// </para>
+    /// </summary>
+    public UIInputManager UIManager => GetOrCreateUIManager();
+
+    /// <summary>取本级 UI 输入管理器；不存在时创建并接到父级。</summary>
+    public UIInputManager GetOrCreateUIManager()
+    {
+        if (uiManager != null)
+            return uiManager;
+
+        var manager = new UIInputManager(_owner);
+        manager.SetParent(_owner.ParentContainer?.Input.GetOrCreateUIManager());
+        uiManager = manager;
+        return manager;
+    }
+
+    /// <summary>从 UI 树摘下时断开父级，避免父管理器继续持有已移除的节点。</summary>
+    internal void DetachUIManager() => uiManager?.SetParent(null);
+
+    /// <summary>控件换容器时把管理器挂到新的父级。</summary>
+    internal void ReparentUIManager()
+    {
+        if (uiManager == null)
+            return;
+
+        uiManager.SetParent(_owner.ParentContainer?.Input.GetOrCreateUIManager());
+    }
 
     /// <summary>
     /// 宿主输入门面（由根容器或宿主注入）。

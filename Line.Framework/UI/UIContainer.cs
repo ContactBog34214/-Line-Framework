@@ -287,6 +287,7 @@ public class UIContainer : UIWidget
         }
 
         child.Input.Root = null;
+        child.Input.DetachUIManager();
         child.OnInputRootChanged(null);
         child.OnDetached();
 
@@ -793,6 +794,7 @@ public class UIContainer : UIWidget
     private static void PropagateInputToChild(UIWidget child, IInputRoot root, float childScale)
     {
         child.Input.Root = root;
+        child.Input.ReparentUIManager();
 
         if (child is UIContainer container)
         {

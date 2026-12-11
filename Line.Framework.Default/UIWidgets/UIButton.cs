@@ -1,4 +1,5 @@
 using System.Numerics;
+using Line.Framework.Default.IO.Input;
 using Line.Framework.IO;
 using Line.Framework.Types;
 using Line.Framework.UI;
@@ -16,7 +17,7 @@ public class UIButton : UIBox
 {
     private readonly System.Diagnostics.Stopwatch _clickWatch = new();
     private readonly List<ICursor> _pressing = [];
-    private IInputRoot _root;
+    private UIMouseHandler _mouseHandler;
 
     /// <summary>按下时触发。</summary>
     public event EventHandler<UIButton, ICursor> WhenPress;
@@ -39,31 +40,20 @@ public class UIButton : UIBox
     /// <inheritdoc/>
     protected override void OnInputRootChanged(IInputRoot root)
     {
-        if (_root != null)
-        {
-            _root.CursorDown -= HandleCursorDown;
-            _root.CursorUp -= HandleCursorUp;
-        }
+        // 控件自己挂自己的处理器；挂到树上（获得输入根）时创建一次。
+        if (_mouseHandler != null)
+            return;
 
-        _root = root;
-
-        if (_root != null)
-        {
-            _root.CursorDown += HandleCursorDown;
-            _root.CursorUp += HandleCursorUp;
-        }
-    }
-
-    /// <summary>某点是否落在本控件身上（屏幕坐标）。</summary>
-    private bool HitScreen(Vector2 point)
-    {
-        var view = ParentContainer?.FindView(this);
-        return view != null && view.HitTestScreen(point);
+        var ui = Input.GetOrCreateUIManager();
+        _mouseHandler = new UIMouseHandler(ui);
+        ui.Manager.RegisterHandler(_mouseHandler);
+        _mouseHandler.CursorDown += HandleCursorDown;
+        _mouseHandler.CursorUp += HandleCursorUp;
     }
 
     private void HandleCursorDown(ICursor cursor)
     {
-        if (!Enabled || !HitScreen(Input.CursorPosition))
+        if (!Enabled || !HitTestLocal(cursor.Position))
             return;
 
         _pressing.Add(cursor);
