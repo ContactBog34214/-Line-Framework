@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using System.Text;
 using Line.Framework.Resource.Graphic;
@@ -6,17 +7,76 @@ using Line.Framework.Resource.Graphic;
 namespace Line.Framework.UI.Text;
 
 /// <summary>
-/// 默认排版实现：行为与原先写在 <c>UIText</c> 里的逻辑一致，
-/// 只是把“取字形 / 写顶点”的边界拆开 —— 这里只产出字形位置，
-/// 具体后端负责把 <see cref="TextGlyphPlacement.Glyph"/> 写成四边形。
+/// 默认排版实现：按字素簇整形（HarfBuzz）后定位字形。
+/// <para>
+/// Core 只依赖 <see cref="ITextFont"/>；具体字体解析/整形/光栅化在默认后端。
+/// emoji 代理对、组合附加符、ZWJ 序列都在这里作为一个 cluster 处理。
+/// </para>
 /// </summary>
 public sealed class DefaultTextLayout : ITextLayout
 {
-    private static float AdvanceOf(Font font, char c, float fontSize, float letterSpacing) =>
-        (c == ' ' ? font.SpaceWidth * fontSize : font.GetGlyphAdvance(c, fontSize))
-        * letterSpacing;
+    private static ITextFont First(in TextLayoutOptions options) => options.Fonts?.FirstFont;
 
-    private static Font First(in TextLayoutOptions options) => options.Fonts?.FirstFont;
+    private static int SnapIndex(string text, int index) => TextGrapheme.Snap(text, index);
+
+    /// <summary>
+    /// 对一行中的连续同字体文本做整形，返回行宽（构建空间）。
+    /// </summary>
+    private static float ShapeLine(
+        string line,
+        in TextLayoutOptions options,
+        Action<ITextFont, ShapedGlyph, float> onGlyph = null
+    )
+    {
+        if (string.IsNullOrEmpty(line))
+            return 0f;
+
+        float fs = options.FontSize;
+        float letterSpacing = options.LetterSpacing;
+        float width = 0f;
+        var clusters = TextGrapheme.Split(line);
+        var scratch = new List<ShapedGlyph>(Math.Max(8, line.Length));
+        int runStart = 0;
+        ITextFont runFont = null;
+
+        void Flush(int end)
+        {
+            int length = end - runStart;
+            if (runFont == null || length <= 0)
+                return;
+
+            runFont.Shape(line, runStart, length, fs, scratch);
+
+            // HarfBuzz 的输出已经是视觉顺序：RTL 文本的 cluster 会反向，
+            // 这里按左→右累加正好得到正确的视觉排列，不要再按 cluster 反转。
+            float runX = 0f;
+            foreach (var glyph in scratch)
+            {
+                float advance = glyph.Advance * letterSpacing;
+                onGlyph?.Invoke(runFont, glyph, width + runX + glyph.OffsetX);
+                runX += advance;
+            }
+
+            width += runX;
+        }
+
+        foreach (var cluster in clusters)
+        {
+            var font = options.Fonts.SelectFont(line, cluster.Start, cluster.Length);
+            if (!ReferenceEquals(font, runFont))
+            {
+                Flush(cluster.Start);
+                runFont = font;
+                runStart = cluster.Start;
+            }
+        }
+
+        Flush(line.Length);
+        return width;
+    }
+
+    private static float MeasureLine(string line, in TextLayoutOptions options) =>
+        ShapeLine(line, options);
 
     public float LineBoxHeight(in TextLayoutOptions options)
     {
@@ -49,27 +109,20 @@ public sealed class DefaultTextLayout : ITextLayout
             return new Vector2(0, first.GetAscender(fs) - first.GetDescender(fs));
 
         float maxWidth = 0f;
-        float current = 0f;
         int lineCount = 1;
 
-        foreach (char c in text)
+        int lineStart = 0;
+        for (int i = 0; i <= text.Length; i++)
         {
-            if (c == '\n')
-            {
-                maxWidth = MathF.Max(maxWidth, current);
-                current = 0f;
+            if (i != text.Length && text[i] != '\n')
+                continue;
+
+            maxWidth = MathF.Max(maxWidth, MeasureLine(text[lineStart..i], options));
+            if (i != text.Length)
                 lineCount++;
-                continue;
-            }
 
-            var font = options.Fonts.SelectFont(c);
-            if (font == null)
-                continue;
-
-            current += AdvanceOf(font, c, fs, options.LetterSpacing);
+            lineStart = i + 1;
         }
-
-        maxWidth = MathF.Max(maxWidth, current);
 
         float height =
             first.GetAscender(fs)
@@ -81,16 +134,16 @@ public sealed class DefaultTextLayout : ITextLayout
 
     public Vector2 IndexPosition(string text, int index, in TextLayoutOptions options)
     {
-        if (string.IsNullOrEmpty(text))
+        if (string.IsNullOrEmpty(text) || First(options) == null)
             return Vector2.Zero;
 
-        index = Math.Clamp(index, 0, text.Length);
+        index = SnapIndex(text, index);
 
         string before = text[..index];
         string[] lines = before.Split('\n');
         string currentLine = lines.Length > 0 ? lines[^1] : "";
 
-        float x = Measure(currentLine, options).X;
+        float x = MeasureLine(currentLine, options);
         float y = Math.Max(lines.Length - 1, 0) * LineStep(options);
 
         return new Vector2(x, y);
@@ -109,24 +162,28 @@ public sealed class DefaultTextLayout : ITextLayout
         var sb = new StringBuilder(source.Length + 16);
         float current = 0f;
 
-        foreach (char c in source)
+        foreach (var cluster in TextGrapheme.Split(source))
         {
-            if (c == '\n')
+            string element = source.Substring(cluster.Start, cluster.Length);
+
+            if (element is "\n" or "\r\n")
             {
-                sb.Append('\n');
+                sb.Append(element);
                 current = 0f;
                 continue;
             }
 
-            var font = options.Fonts.SelectFont(c);
-            if (font == null)
-            {
-                // 字体还没就绪时不要猜，原样保留。
-                sb.Append(c);
-                continue;
-            }
+            var font = options.Fonts.SelectFont(source, cluster.Start, cluster.Length);
+            float advance = 0f;
 
-            float advance = AdvanceOf(font, c, fs, options.LetterSpacing);
+            if (font != null)
+            {
+                var glyphs = new List<ShapedGlyph>(4);
+                font.Shape(element, 0, element.Length, fs, glyphs);
+
+                foreach (var glyph in glyphs)
+                    advance += glyph.Advance * options.LetterSpacing;
+            }
 
             if (current > 0f && current + advance > availableWidth)
             {
@@ -134,7 +191,7 @@ public sealed class DefaultTextLayout : ITextLayout
                 current = 0f;
             }
 
-            sb.Append(c);
+            sb.Append(element);
             current += advance;
         }
 
@@ -153,25 +210,19 @@ public sealed class DefaultTextLayout : ITextLayout
         float fs = options.FontSize;
         float minBearingY = 0f;
 
-        foreach (char c in line)
-        {
-            if (c == ' ' || c == '\n')
-                continue;
+        ShapeLine(
+            line,
+            options,
+            onGlyph: (font, glyph, x) =>
+            {
+                var bounds = font.GetGlyphBounds(glyph.GlyphId, fs);
+                if (bounds.IsEmpty)
+                    return;
 
-            var font = options.Fonts.SelectFont(c);
-            if (font == null)
-                continue;
-
-            var glyph = font.GetFontTexture(c, fs).GetAwaiter().GetResult();
-            if (glyph == null || glyph.Width == 0)
-                continue;
-
-            float scale = fs / MathF.Max(glyph.FontSize, 1f);
-            float bearing = glyph.BearingY * scale;
-
-            if (bearing < minBearingY)
-                minBearingY = bearing;
-        }
+                if (bounds.BearingY < minBearingY)
+                    minBearingY = bounds.BearingY;
+            }
+        );
 
         return -minBearingY;
     }
@@ -184,7 +235,6 @@ public sealed class DefaultTextLayout : ITextLayout
         var first = First(options);
         if (first == null)
         {
-            // 字体没就绪：空结果且不完整，调用方必须重试。
             result.HasFont = false;
             result.Complete = false;
             return;
@@ -216,110 +266,97 @@ public sealed class DefaultTextLayout : ITextLayout
             : ascender;
 
         var baseline = new Vector2(0, baselineY);
-        ResetLineX(lines[0], ref baseline, options);
 
-        int lineIndex = 0;
-        bool skipLine = false;
+        // 供字形回调使用（不能从 in 参数在 lambda 里直接捕获）。
+        Vector2 layoutSize = options.Size;
+        Vector2 layoutOffset = options.Offset;
         bool anyGlyphDrawn = false;
 
-        foreach (char c in text)
+        for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
         {
-            if (c == '\n')
+            string line = lines[lineIndex];
+
+            float lineWidth = MeasureLine(line, options);
+            baseline.X =
+                options.XAlignment == TextAlignment.Left ? 0f
+                : options.XAlignment == TextAlignment.Center ? (options.Size.X - lineWidth) / 2f
+                : options.Size.X - lineWidth;
+
+            // 整行已在控件上方之外：用 lineStep 而不是 descender 做下界。
+            bool skipLine = baseline.Y + options.Offset.Y + lineStep < 0f;
+
+            if (!skipLine && line.Length > 0)
             {
-                lineIndex++;
-                if (lineIndex >= lines.Length)
-                    break;
+                float lineOriginX = baseline.X;
 
-                baseline.Y += lineStep;
-                ResetLineX(lines[lineIndex], ref baseline, options);
-                skipLine = false;
-                continue;
-            }
+                float lineY = baseline.Y;
 
-            if (skipLine)
-                continue;
+                ShapeLine(
+                    line,
+                    options,
+                    onGlyph: (font, glyph, x) =>
+                    {
+                        // 先用不建纹理的字形度量做剔除：长行里屏幕外的字形
+                        // 不应该被光栅化并永久留在字体缓存里。
+                        var bounds = font.GetGlyphBounds(glyph.GlyphId, fs);
+                        if (bounds.IsEmpty)
+                            return;
 
-            // 整行已在控件上方之外：用 lineStep 而不是 descender 做下界，
-            // 否则刚滚出一点点、底部仍可见的行会被提前整行剔除。
-            if (baseline.Y + options.Offset.Y + lineStep < 0f)
-                continue;
+                        var approxPos =
+                            new Vector2(
+                                lineOriginX + x + bounds.BearingX,
+                                lineY + glyph.OffsetY + bounds.BearingY
+                            ) + layoutOffset;
 
-            if (c == ' ')
-            {
-                var spaceFont = options.Fonts.SelectFont(c);
-                baseline.X +=
-                    spaceFont != null
-                        ? spaceFont.SpaceWidth * fs * options.LetterSpacing
-                        : fs * 0.25f * options.LetterSpacing;
-                continue;
-            }
+                        if (approxPos.X > layoutSize.X)
+                            return;
+                        if (approxPos.X + bounds.Width < 0f)
+                            return;
+                        if (approxPos.Y + bounds.Height < 0f)
+                            return;
+                        if (approxPos.Y > layoutSize.Y)
+                            return;
 
-            var font = options.Fonts.SelectFont(c);
-            if (font == null)
-                continue;
+                        var texture = font.GetGlyphTexture(glyph.GlyphId, fs);
+                        if (texture == null)
+                            return;
 
-            var glyph = font.GetFontTexture(c, fs).GetAwaiter().GetResult();
-            if (glyph == null)
-            {
-                // 字形建不出来（资源正在释放等）：推进光标，别把后面的字挤在一起。
-                baseline.X += font.GetGlyphAdvance(c, fs) * options.LetterSpacing;
-                continue;
-            }
+                        float glyphScale = fs / MathF.Max(texture.FontSize, 1f);
 
-            // glyph 的 bitmap 按 ceil(buildFontSize) 光栅化，这里换算到构建字号。
-            float glyphScale = fs / MathF.Max(glyph.FontSize, 1f);
+                        var buildPos =
+                            new Vector2(
+                                lineOriginX + x + texture.BearingX * glyphScale,
+                                lineY + glyph.OffsetY + texture.BearingY * glyphScale
+                            ) + layoutOffset;
 
-            var buildPos =
-                new Vector2(
-                    baseline.X + glyph.BearingX * glyphScale,
-                    baseline.Y + glyph.BearingY * glyphScale
-                ) + options.Offset;
+                        var buildGlyphSize = new Vector2(
+                            texture.Width * glyphScale,
+                            texture.Height * glyphScale
+                        );
 
-            var buildGlyphSize = new Vector2(glyph.Width * glyphScale, glyph.Height * glyphScale);
+                        if (texture.ResourceSet == null)
+                            return;
 
-            bool draw = true;
-            if (buildPos.X > options.Size.X)
-            {
-                draw = false;
-                skipLine = true;
-            }
-            if (buildPos.X + buildGlyphSize.X < 0f)
-                draw = false;
-            if (buildPos.Y + buildGlyphSize.Y < 0f)
-                draw = false;
-            if (buildPos.Y > options.Size.Y)
-                draw = false;
-
-            if (draw && glyph.ResourceSet != null)
-            {
-                result.Glyphs.Add(
-                    new TextGlyphPlacement(font, c, glyph, buildPos, buildGlyphSize)
+                        result.Glyphs.Add(
+                            new TextGlyphPlacement(
+                                font,
+                                glyph.GlyphId,
+                                texture,
+                                buildPos,
+                                buildGlyphSize
+                            )
+                        );
+                        anyGlyphDrawn = true;
+                    }
                 );
-                anyGlyphDrawn = true;
             }
 
-            baseline.X += glyph.Advance * glyphScale * options.LetterSpacing;
+            baseline.Y += lineStep;
         }
 
         result.AnyGlyphDrawn = anyGlyphDrawn;
 
-        // 有文字却一个字形都没画出来（字体句柄为空 / 纹理未就绪）：
-        // 调用方不能缓存这次空结果。
+        // 有文字却一个字形都没画出来：调用方不能缓存这次空结果。
         result.Complete = anyGlyphDrawn || string.IsNullOrWhiteSpace(text);
-    }
-
-    private void ResetLineX(string line, ref Vector2 baseline, in TextLayoutOptions options)
-    {
-        if (options.XAlignment == TextAlignment.Left)
-        {
-            baseline.X = 0f;
-            return;
-        }
-
-        float width = Measure(line, options).X;
-        baseline.X =
-            options.XAlignment == TextAlignment.Center
-                ? (options.Size.X - width) / 2f
-                : options.Size.X - width;
     }
 }

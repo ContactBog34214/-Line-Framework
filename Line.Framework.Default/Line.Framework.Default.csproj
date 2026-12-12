@@ -27,6 +27,16 @@
     <PackageReference Include="Veldrid" Version="4.9.0" />
     <PackageReference Include="Veldrid.SPIRV" Version="1.0.15" />
 
+    <!-- 文本：HarfBuzz 整形 + Skia 字形光栅化（Core 不依赖任何原生库）。 -->
+    <PackageReference Include="HarfBuzzSharp" Version="15.0.0.100" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.Linux" Version="15.0.0.100" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.Win32" Version="15.0.0.100" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.macOS" Version="15.0.0.100" />
+    <PackageReference Include="SkiaSharp" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.NativeAssets.macOS" Version="4.159.0" />
+
     <!-- 音频从 Core 移出：ManagedBass + 原生库只在默认桌面后端需要。 -->
     <PackageReference Include="ManagedBass" Version="4.0.2" />
     <PackageReference Include="ManagedBass.Fx" Version="4.0.2" />
@@ -38,6 +48,16 @@
       提升到 8.0：它改用 System.Text.Json，不再引入 Newtonsoft。
     -->
     <PackageReference Include="Microsoft.Extensions.DependencyModel" Version="8.0.2" />
+  </ItemGroup>
+
+  <ItemGroup Condition="$(TargetFramework.Contains('-android'))">
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.Android" Version="15.0.0.100" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="4.159.0" />
+  </ItemGroup>
+
+  <ItemGroup Condition="$(TargetFramework.Contains('-ios'))">
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.iOS" Version="15.0.0.100" />
+    <PackageReference Include="SkiaSharp.NativeAssets.iOS" Version="4.159.0" />
   </ItemGroup>
 
   <ItemGroup>

@@ -7,22 +7,22 @@ namespace Line.Framework.UI.Text;
 /// <summary>一个已定位的字形（构建空间坐标与尺寸）。</summary>
 public readonly struct TextGlyphPlacement
 {
-    public readonly Font Font;
-    public readonly char Char;
+    public readonly ITextFont Font;
+    public readonly int GlyphId;
     public readonly FontTexture Glyph;
     public readonly Vector2 Position;
     public readonly Vector2 Size;
 
     public TextGlyphPlacement(
-        Font font,
-        char c,
+        ITextFont font,
+        int glyphId,
         FontTexture glyph,
         Vector2 position,
         Vector2 size
     )
     {
         Font = font;
-        Char = c;
+        GlyphId = glyphId;
         Glyph = glyph;
         Position = position;
         Size = size;
