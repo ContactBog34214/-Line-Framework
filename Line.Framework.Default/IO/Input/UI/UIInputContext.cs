@@ -29,7 +29,9 @@ public sealed class UIInputContext
     {
         get
         {
-            var focusRoot = Owner as UIContainer ?? Owner.ParentContainer?.FocusRoot;
+            // 焦点只存在根容器的 Focus 列表里；非根容器自己的 Focus
+            // 永远是空的，必须走 ParentContainer.FocusRoot。
+            var focusRoot = Owner.ParentContainer?.FocusRoot ?? Owner as UIContainer;
             if (focusRoot == null)
                 return false;
 
