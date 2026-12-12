@@ -1,4 +1,6 @@
 using System.Numerics;
+using Line.Framework.Default.IO;
+using Line.Framework.Default.IO.Input;
 using Line.Framework.IO;
 using Line.Framework.IO.Events;
 
@@ -35,8 +37,48 @@ namespace Line.Framework.Default.App.Modules.IO
         private WindowModule windowModule;
         private InputEventThread eventThread;
 
-        /// <summary>输入管理器。构造时由本模块创建，UI 只读。</summary>
+        /// <summary>
+        /// 模块化输入管理器：只做事件分发，默认<b>不挂任何处理器</b>。
+        /// 需要哪些能力由使用方自己 <see cref="InputManager.RegisterHandler"/>。
+        /// </summary>
         public InputManager Input { get; private set; }
+
+        /// <summary>旧输入 API 的门面；未挂载的处理器被调用时抛
+        /// <see cref="NotSupportedException"/>。</summary>
+        public LegacyInputManager Legacy { get; private set; }
+
+        /// <summary>UI 等旧接口读取输入时走的门面（显式实现，避免与
+        /// <see cref="Input"/> 同名冲突）。</summary>
+        IInputRoot IHost.Input => Legacy;
+
+        /// <summary>
+        /// 初始化时自动挂载默认的鼠标 / 键盘 / 触摸处理器。
+        /// <para>
+        /// 默认 <c>false</c>：输入层刻意不替使用方决定能力集合。
+        /// <b>必须在把模块加入应用之前设置</b>（<c>AddModule</c> 会立即 Init）。
+        /// 需要更大的自由度时保持 <c>false</c>，在 Init 之后自行注册。
+        /// </para>
+        /// </summary>
+        public bool AutoMountDefaultHandlers { get; set; }
+
+        /// <summary>
+        /// 一次性挂载默认的鼠标 / 键盘 / 触摸处理器。
+        /// <para>
+        /// 默认不挂 —— 这是显式选择；也可以只挂其中一两个，
+        /// 或换成自定义实现。
+        /// </para>
+        /// </summary>
+        public void MountDefaultHandlers()
+        {
+            if (!Input.TryGetHandler<MouseHandler>(out _))
+                Input.RegisterHandler(new MouseHandler());
+
+            if (!Input.TryGetHandler<KeyboardHandler>(out _))
+                Input.RegisterHandler(new KeyboardHandler());
+
+            if (!Input.TryGetHandler<TouchHandler>(out _))
+                Input.RegisterHandler(new TouchHandler());
+        }
 
         /// <summary>事件泵线程（诊断/绑核用；正常情况下不需要碰它）。</summary>
         public InputEventThread EventThread => eventThread;
@@ -129,6 +171,10 @@ namespace Line.Framework.Default.App.Modules.IO
             // 以本模块为宿主 —— InputManager 只会读 Scale / Size /
             // EnableMouseRelative / TextInput / OnEvent，都是本类提供的。
             Input = new InputManager(this);
+            Legacy = new LegacyInputManager(Input);
+
+            if (AutoMountDefaultHandlers)
+                MountDefaultHandlers();
 
             // 「能不能跨线程泵」由窗口模块判定（它知道平台与驱动）——
             // 那是唯一需要「必须留在应用线程」的地方，见 RequiresAppThread。
@@ -193,6 +239,7 @@ namespace Line.Framework.Default.App.Modules.IO
                 windowModule.PumpIntervalChanged = null;
 
             Input = null;
+            Legacy = null;
             windowModule = null;
         }
     }

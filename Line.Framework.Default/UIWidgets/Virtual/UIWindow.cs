@@ -1,8 +1,10 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
-using Line.Framework.Graphics;
 using Line.Framework;
+using Line.Framework.Default.IO;
+using Line.Framework.Default.IO.Input;
+using Line.Framework.Graphics;
 using Line.Framework.Graphics.Virtual;
 using Line.Framework.IO;
 using Line.Framework.IO.Events;
@@ -135,17 +137,22 @@ void main()
     private readonly object eventGate = new();
     private readonly Queue<IWindowEvent> events = new();
     private readonly InputManager nestedInput;
-    private readonly Dictionary<ulong, Vector2> touchScreenPositions = [];
+    private readonly LegacyInputManager nestedLegacy;
+    private readonly WindowInputBridge inputBridge;
+    private readonly UIInputManager rootUiInput;
     private Func<IWindowEvent, Task> onEvent;
 
     // 嵌套应用的句柄：由 RunNested 创建，窗口释放时取消。
     private readonly object nestedHandleGate = new();
     private EntryHandle nestedHandle;
 
-    private InputManager parentInput;
+    private IInputRoot parentInput;
+    private bool pointerDownInside;
+
+    // 相对鼠标模式下原始事件的 Position 没有意义，必须用上级累积后的光标位置；
+    // 这里记录上一次转发出去的 UI 坐标，用来求增量。
     private Vector2 lastParentMouseScreen;
     private bool hasParentMouse;
-    private bool pointerDownInside;
 
     /// <summary>
     /// 已转发给嵌套输入、但还没收到松开的按键。
@@ -208,11 +215,7 @@ void main()
     /// 必须复用同一个布局对象。
     /// </param>
     /// <param name="name">诊断用名字。</param>
-    public UIWindow(
-        IGraphicsDevice parentDevice,
-        IResourceLayout sampleLayout,
-        string name = null
-    )
+    public UIWindow(IGraphicsDevice parentDevice, IResourceLayout sampleLayout, string name = null)
     {
         ArgumentNullException.ThrowIfNull(parentDevice);
         ArgumentNullException.ThrowIfNull(sampleLayout);
@@ -231,9 +234,27 @@ void main()
         Root = new UIContainer { Name = $"{Name}.Root", TouchMode = TouchMode.Children };
         nestedArena = new ArenaWriter(nestedVertices);
 
-        // 嵌套应用直接使用这个 InputManager 即可；事件由父 UI 转发进来。
+        // 嵌套应用直接使用这个 InputManager 即可；事件由父 UI 的原始事件流
+        // 经 WindowInputBridge 换算后转发进来。
         nestedInput = new InputManager(this);
-        Root.PropagateRootInput(nestedInput);
+
+        // 嵌套窗口是“自己的小应用”：默认处理器由它自己显式挂载。
+        nestedInput.RegisterHandler(new MouseHandler());
+        nestedInput.RegisterHandler(new KeyboardHandler());
+        nestedInput.RegisterHandler(new TouchHandler());
+
+        inputBridge = new WindowInputBridge(this);
+        nestedInput.RegisterHandler(inputBridge);
+
+        nestedLegacy = new LegacyInputManager(nestedInput);
+        Root.PropagateRootInput(nestedLegacy);
+
+        // 嵌套树的 UI 输入管理器接到本窗口的输入管理器；事件由 WindowInputBridge
+        // 换算成本窗口逻辑坐标后送入 nestedInput，再从这里下沉到各级控件。
+        // 嵌套处理器最终用的是“本窗口 UI 空间”（logical × materialScale），
+        // 所以入口要按 materialScale 换算；该值在 EnsureSwapchain 里更新。
+        rootUiInput = Root.Input.UIManager;
+        rootUiInput.ConnectTo(nestedInput, materialScale);
 
         // 窗口背景也是一个可以点中的区域（点它才可能获得焦点）。
         TouchMode = TouchMode.All;
@@ -345,7 +366,11 @@ void main()
         set
         {
             if (value < 1)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "BufferCount must be >= 1.");
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "BufferCount must be >= 1."
+                );
             if (bufferCount == value)
                 return;
 
@@ -381,7 +406,11 @@ void main()
         set
         {
             if (value < 0f)
-                throw new ArgumentOutOfRangeException(nameof(value), value, "ResolutionScale must be >= 0.");
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "ResolutionScale must be >= 0."
+                );
             if (resolutionScale == value)
                 return;
 
@@ -434,9 +463,7 @@ void main()
 
     /// <summary>交换链分辨率；尚未建立交换链时等于逻辑尺寸。</summary>
     public Vector2 PixelSize =>
-        swapchain != null
-            ? new Vector2(swapchain.Width, swapchain.Height)
-            : logicalSize;
+        swapchain != null ? new Vector2(swapchain.Width, swapchain.Height) : logicalSize;
 
     /// <summary>
     /// 窗口位置。对 UI 窗口来说它只是记录值 —— 实际位置由父容器布局决定，
@@ -675,18 +702,8 @@ void main()
         // 离屏目标里 UI 顶部对应纹理 v=0（NDC y=+1），采样时不需要 V 翻转。
         writer.Quad(
             new Vertex(Vector2.Zero, color, new Vector2(0f, 0f), texture),
-            new Vertex(
-                new Vector2(size.X, 0f),
-                color,
-                new Vector2(uvMax.X, 0f),
-                texture
-            ),
-            new Vertex(
-                new Vector2(0f, size.Y),
-                color,
-                new Vector2(0f, uvMax.Y),
-                texture
-            ),
+            new Vertex(new Vector2(size.X, 0f), color, new Vector2(uvMax.X, 0f), texture),
+            new Vertex(new Vector2(0f, size.Y), color, new Vector2(0f, uvMax.Y), texture),
             new Vertex(size, color, uvMax, texture)
         );
 
@@ -731,16 +748,12 @@ void main()
         //   - 分辨率随控件像素大小实时变化（viewport / UV 每帧更新）；
         //   - 缩放动画不会每帧重建纹理（只有跨过 256 边界才扩容）。
         // 这正是 ShaderContainer 用过的「固定画布 + 子区域采样」策略。
-        float scale = resolutionScale > 0f
-            ? resolutionScale
-            : MathF.Max(RenderScale, 1e-3f);
+        float scale = resolutionScale > 0f ? resolutionScale : MathF.Max(RenderScale, 1e-3f);
 
         Vector2 renderSize = logicalSize * scale;
         materialScale = scale;
-        materialRenderSize = new Vector2(
-            MathF.Max(1f, renderSize.X),
-            MathF.Max(1f, renderSize.Y)
-        );
+        rootUiInput.IngressScale = scale;
+        materialRenderSize = new Vector2(MathF.Max(1f, renderSize.X), MathF.Max(1f, renderSize.Y));
 
         uint needWidth = (uint)MathF.Ceiling(materialRenderSize.X);
         uint needHeight = (uint)MathF.Ceiling(materialRenderSize.Y);
@@ -750,7 +763,8 @@ void main()
             Resized?.Invoke();
         lastPixelSize = pixelSize;
 
-        bool needAlloc = swapchain == null
+        bool needAlloc =
+            swapchain == null
             || needWidth > swapchain.Width
             || needHeight > swapchain.Height
             || swapchain.BufferCount != bufferCount;
@@ -758,12 +772,8 @@ void main()
         if (!needAlloc)
             return;
 
-        uint canvasWidth = QuantizeCanvas(
-            Math.Max(needWidth, swapchain?.Width ?? 0)
-        );
-        uint canvasHeight = QuantizeCanvas(
-            Math.Max(needHeight, swapchain?.Height ?? 0)
-        );
+        uint canvasWidth = QuantizeCanvas(Math.Max(needWidth, swapchain?.Width ?? 0));
+        uint canvasHeight = QuantizeCanvas(Math.Max(needHeight, swapchain?.Height ?? 0));
 
         var old = swapchain;
         swapchain = null;
@@ -815,11 +825,10 @@ void main()
             return;
 
         // 不可见时 1fps；开启 vsync 时按模拟刷新率节流；否则每个父帧都渲染。
-        double intervalMs = !IsEffectivelyVisible
-            ? 1000.0
-            : SyncToVerticalBlank
-                ? 1000.0 / Math.Max(1.0, RefreshRate)
-                : 0.0;
+        double intervalMs =
+            !IsEffectivelyVisible ? 1000.0
+            : SyncToVerticalBlank ? 1000.0 / Math.Max(1.0, RefreshRate)
+            : 0.0;
 
         double nowMs = clock.Elapsed.TotalMilliseconds;
         if (intervalMs > 0 && !double.IsNaN(lastRenderMs) && nowMs - lastRenderMs < intervalMs)
@@ -869,12 +878,7 @@ void main()
             if (hasGeometry)
             {
                 nestedCommandList.SetPipeline(nestedPipeline);
-                nestedCommandList.SetViewport(
-                    0f,
-                    0f,
-                    materialRenderSize.X,
-                    materialRenderSize.Y
-                );
+                nestedCommandList.SetViewport(0f, 0f, materialRenderSize.X, materialRenderSize.Y);
                 nestedCommandList.SetVertexBuffer(0, nestedVertexBuffer);
                 DrawNestedBatches();
             }
@@ -998,10 +1002,7 @@ void main()
             nestedGpuVertices.Add(
                 new GpuVertex
                 {
-                    Position = new Vector2(
-                        v.Position.X * scaleX - 1f,
-                        1f - v.Position.Y * scaleY
-                    ),
+                    Position = new Vector2(v.Position.X * scaleX - 1f, 1f - v.Position.Y * scaleY),
                     Color = v.Color,
                     UV = v.UV,
                 }
@@ -1070,6 +1071,9 @@ void main()
     /// <summary>嵌套应用可直接使用的输入管理器（宿主就是本窗口）。</summary>
     public InputManager NestedInput => nestedInput;
 
+    /// <summary>嵌套 UI 控件读取输入时使用的旧门面。</summary>
+    public IInputRoot NestedLegacy => nestedLegacy;
+
     /// <summary>
     /// 最近一次转发进窗口的指针位置（窗口逻辑坐标）；指针不在窗口内时为 <c>null</c>。
     /// <para>供调试可视化使用。</para>
@@ -1090,48 +1094,15 @@ void main()
     }
 
     /// <summary>
-    /// 父 UI 把输入根注入 / 清空时调用：在这里订阅/退订父输入事件。
+    /// 父 UI 把输入根注入 / 清空时调用：让桥接处理器改订阅新的上级原始事件流。
     /// </summary>
-    protected override void OnInputRootChanged(InputManager root)
+    protected override void OnInputRootChanged(IInputRoot root)
     {
         if (ReferenceEquals(parentInput, root))
             return;
 
-        if (parentInput != null)
-            UnsubscribeParentInput(parentInput);
-
         parentInput = root;
-
-        if (root != null)
-            SubscribeParentInput(root);
-    }
-
-    private void SubscribeParentInput(InputManager input)
-    {
-        input.KeyDown += HandleParentKeyDown;
-        input.KeyUp += HandleParentKeyUp;
-        input.MouseDown += HandleParentMouseDown;
-        input.MouseUp += HandleParentMouseUp;
-        input.MouseMove += HandleParentMouseMove;
-        input.MouseWheel += HandleParentMouseWheel;
-        input.TextInput += HandleParentTextInput;
-        input.FingerDown += HandleFingerDown;
-        input.FingerUp += HandleFingerUp;
-        input.FingerMove += HandleFingerMove;
-    }
-
-    private void UnsubscribeParentInput(InputManager input)
-    {
-        input.KeyDown -= HandleParentKeyDown;
-        input.KeyUp -= HandleParentKeyUp;
-        input.MouseDown -= HandleParentMouseDown;
-        input.MouseUp -= HandleParentMouseUp;
-        input.MouseMove -= HandleParentMouseMove;
-        input.MouseWheel -= HandleParentMouseWheel;
-        input.TextInput -= HandleParentTextInput;
-        input.FingerDown -= HandleFingerDown;
-        input.FingerUp -= HandleFingerUp;
-        input.FingerMove -= HandleFingerMove;
+        inputBridge.Attach(root);
     }
 
     private static TimeSpan Now => clock.Elapsed;
@@ -1161,30 +1132,6 @@ void main()
         ReleaseHeldKeys();
     }
 
-    private void HandleParentKeyDown(KeyCode key)
-    {
-        if (!isFocus)
-            return;
-
-        lock (nestedHeldKeysGate)
-            nestedHeldKeys.Add(key);
-
-        EnqueueEvent(new KeyboardEvent(this, Now, key, true, false, KeyModifiers.None));
-    }
-
-    private void HandleParentKeyUp(KeyCode key)
-    {
-        // 无论是否还有焦点都要先从“按住集合”里移除，否则焦点丢失时
-        // 补发的松开事件会漏掉这一颗键。
-        lock (nestedHeldKeysGate)
-            nestedHeldKeys.Remove(key);
-
-        if (!isFocus)
-            return;
-
-        EnqueueEvent(new KeyboardEvent(this, Now, key, false, false, KeyModifiers.None));
-    }
-
     /// <summary>失去焦点时把手上按住的键全部补发松开，避免嵌套侧卡键。</summary>
     private void ReleaseHeldKeys()
     {
@@ -1202,180 +1149,226 @@ void main()
             EnqueueEvent(new KeyboardEvent(this, Now, key, false, false, KeyModifiers.None));
     }
 
-    private void HandleParentMouseDown(IMouse mouse, MouseButton button)
+    /// <summary>
+    /// 上级原始事件 → 嵌套输入事件。
+    /// <para>
+    /// 只有真正属于本窗口的事件才返回；坐标在这里换算成本窗口逻辑坐标，
+    /// 随后由桥接处理器重新送入本窗口的 InputManager。
+    /// </para>
+    /// </summary>
+    private IWindowEvent? TranslateParentEvent(IWindowEvent evt)
     {
-        if (!TryToWindow(mouse.Position, out var local))
-            return;
+        switch (evt)
+        {
+            case KeyboardEvent key:
+                return TranslateKey(key);
 
-        // 这一下即使还没聚焦也转发：父 UI 会在同一帧稍后把焦点交给窗口。
-        pointerDownInside = true;
-        SetPointerLocal(local);
-        RequestNestedFocus(local);
-        EnqueueEvent(new MouseButtonEvent(this, Now, button, true, local, 1));
+            case TextInputEvent text:
+                return isFocus && !string.IsNullOrEmpty(text.Text)
+                    ? new TextInputEvent(this, text.Time, text.Text)
+                    : null;
+
+            case MouseButtonEvent button:
+                return TranslateMouseButton(button);
+
+            case MouseMotionEvent motion:
+                return TranslateMouseMotion(motion);
+
+            case MouseWheelEvent wheel:
+                return TranslateMouseWheel(wheel);
+
+            case TouchEvent touch:
+                return TranslateTouch(touch);
+
+            default:
+                return null;
+        }
     }
 
-    private void HandleParentMouseUp(IMouse mouse, MouseButton button)
-    {
-        if (!isFocus && !pointerDownInside)
-            return;
+    /// <summary>上级原始坐标 → 父 UI 空间坐标。</summary>
+    private float ParentScale => parentInput?.Scale ?? 1f;
 
-        bool inside = TryToWindow(mouse.Position, out var local);
+    private IWindowEvent? TranslateKey(KeyboardEvent e)
+    {
+        // 无论是否还有焦点都要维护“按住集合”，否则焦点丢失时
+        // 补发的松开事件会漏掉这一颗键。
+        if (e.IsDown)
+        {
+            lock (nestedHeldKeysGate)
+                nestedHeldKeys.Add(e.Key);
+        }
+        else
+        {
+            lock (nestedHeldKeysGate)
+                nestedHeldKeys.Remove(e.Key);
+        }
+
+        if (!isFocus)
+            return null;
+
+        return new KeyboardEvent(this, e.Time, e.Key, e.IsDown, e.IsRepeat, e.Modifiers);
+    }
+
+    private IWindowEvent? TranslateMouseButton(MouseButtonEvent e)
+    {
+        Vector2 screen = ParentPointer(e.Position);
+
+        if (e.IsDown)
+        {
+            if (!TryToWindow(screen, out var downLocal))
+                return null;
+
+            // 这一下即使还没聚焦也转发：父 UI 会在同一帧稍后把焦点交给窗口。
+            pointerDownInside = true;
+            SetPointerLocal(downLocal);
+            RequestNestedFocus(downLocal);
+            return new MouseButtonEvent(
+                this,
+                e.Time,
+                e.Button,
+                true,
+                downLocal,
+                e.ClickCount,
+                e.IsTouch
+            );
+        }
+
+        if (!isFocus && !pointerDownInside)
+            return null;
+
+        bool inside = TryToWindow(screen, out var local);
         if (!inside)
-            local = ToWindow(mouse.Position);
+            local = ToWindow(screen);
         else
             SetPointerLocal(local);
 
         pointerDownInside = false;
-        EnqueueEvent(new MouseButtonEvent(this, Now, button, false, local, 1));
+        return new MouseButtonEvent(this, e.Time, e.Button, false, local, e.ClickCount, e.IsTouch);
     }
 
-    private void HandleParentMouseMove(IMouse mouse)
+    private IWindowEvent? TranslateMouseMotion(MouseMotionEvent e)
     {
         if (!isFocus)
         {
             hasParentMouse = false;
-            return;
+            return null;
         }
 
-        Vector2 screen = mouse.Position;
-        Vector2 delta = hasParentMouse ? screen - lastParentMouseScreen : default;
+        // 位置取上级累积后的光标：相对模式下原始 Position 不可用；
+        // 增量用两次累积位置的差，旋转/缩放跟着 view 一起变换。
+        Vector2 screen = ParentPointer(e.Position);
+        Vector2 deltaScreen = hasParentMouse ? screen - lastParentMouseScreen : default;
         hasParentMouse = true;
         lastParentMouseScreen = screen;
 
-        if (TryToWindow(screen, out var local))
+        Vector2 local = ToWindow(screen);
+        if (TryToWindow(screen, out var insideLocal))
+            SetPointerLocal(insideLocal);
+
+        Vector2 delta = local - ToWindow(screen - deltaScreen);
+
+        return new MouseMotionEvent(this, e.Time, local, delta, e.Buttons, e.IsTouch);
+    }
+
+    /// <summary>上级光标位置（UI 空间）；没有可用的上级指针状态时退回原始坐标。</summary>
+    private Vector2 ParentPointer(Vector2 rawPosition)
+    {
+        if (parentInput == null)
+            return rawPosition * ParentScale;
+
+        try
+        {
+            return parentInput.CursorPosition;
+        }
+        catch (NotSupportedException)
+        {
+            // 上级没有挂指针处理器：仍然允许子 UI 用原始坐标工作。
+            return rawPosition * ParentScale;
+        }
+    }
+
+    private IWindowEvent? TranslateMouseWheel(MouseWheelEvent e)
+    {
+        Vector2 screen = ParentPointer(e.MousePosition);
+        bool inside = TryToWindow(screen, out _);
+        if (!isFocus && !inside)
+            return null;
+
+        Vector2 local = ToWindow(screen);
+        if (inside)
             SetPointerLocal(local);
 
-        EnqueueEvent(
-            new MouseMotionEvent(
-                this,
-                Now,
-                ToWindow(screen),
-                new Vector2(
-                    delta.X / MathF.Max(displayScaleX, 1e-4f),
-                    delta.Y / MathF.Max(displayScaleY, 1e-4f)
-                ),
-                CurrentButtons()
-            )
+        return new MouseWheelEvent(this, e.Time, new Vector2(0f, e.Delta.Y), e.IsFlipped, local);
+    }
+
+    private IWindowEvent? TranslateTouch(TouchEvent e)
+    {
+        ulong id = (ulong)e.FingerId;
+        Vector2 screen = e.Position * ParentScale;
+
+        switch (e.Phase)
+        {
+            case TouchPhase.Began:
+            {
+                if (!TryToWindow(screen, out var local))
+                    return null;
+
+                touchDownInside.Add(id);
+                SetPointerLocal(local);
+                RequestNestedFocus(local);
+                return CreateTouch(e, local, e.Delta * ParentScale);
+            }
+
+            case TouchPhase.Moved:
+            {
+                if (!TryToWindow(screen, out var local))
+                    return null;
+
+                SetPointerLocal(local);
+                Vector2 delta = local - ToWindow((e.Position - e.Delta) * ParentScale);
+                return CreateTouch(e, local, delta);
+            }
+
+            case TouchPhase.Ended:
+            case TouchPhase.Canceled:
+            {
+                // 是否是我们接管过的那根手指：按下在窗口内、抬起在窗口外时，
+                // 也必须把松开事件送到嵌套输入，否则它会一直认为手指还按着。
+                bool tracked = touchDownInside.Remove(id);
+                if (!tracked && !isFocus)
+                    return null;
+
+                Vector2 local = TryToWindow(screen, out var insideLocal)
+                    ? insideLocal
+                    : ToWindow(screen);
+
+                if (TryToWindow(screen, out _))
+                    SetPointerLocal(local);
+
+                return CreateTouch(e, local, e.Delta * ParentScale);
+            }
+
+            default:
+                return null;
+        }
+    }
+
+    private TouchEvent CreateTouch(TouchEvent source, Vector2 local, Vector2 delta) =>
+        new(
+            this,
+            source.Time,
+            source.FingerId,
+            source.Phase,
+            local,
+            delta,
+            source.Pressure,
+            source.IsPrimary
         );
-    }
-
-    private void HandleParentMouseWheel(IMouse mouse)
-    {
-        if (!isFocus && !TryToWindow(mouse.Position, out _))
-            return;
-
-        Vector2 local = ToWindow(mouse.Position);
-        if (TryToWindow(mouse.Position, out _))
-            SetPointerLocal(local);
-
-        EnqueueEvent(
-            new MouseWheelEvent(
-                this,
-                Now,
-                new Vector2(0f, mouse.WheelDelta.Y),
-                false,
-                local
-            )
-        );
-    }
-
-    private void HandleParentTextInput(string text)
-    {
-        if (!isFocus || string.IsNullOrEmpty(text))
-            return;
-
-        EnqueueEvent(new TextInputEvent(this, Now, text));
-    }
-
-    // 触摸统一转换成鼠标事件，让只认识鼠标的嵌套 UI 也能工作。
-    private void HandleFingerDown((ulong Id, TouchPoint Finger) e)
-    {
-        touchScreenPositions[e.Id] = e.Finger.Position;
-        if (!TryToWindow(e.Finger.Position, out var local))
-            return;
-
-        touchDownInside.Add(e.Id);
-        SetPointerLocal(local);
-        RequestNestedFocus(local);
-        EnqueueEvent(
-            new MouseButtonEvent(this, Now, MouseButton.Left, true, local, 1, isTouch: true)
-        );
-    }
-
-    private void HandleFingerUp((ulong Id, TouchPoint Finger) e)
-    {
-        // 是否是我们接管过的那根手指：按下在窗口内、抬起在窗口外时，
-        // 也必须把松开事件送到嵌套输入，否则它会一直认为左键还按着。
-        bool tracked = touchDownInside.Remove(e.Id);
-        touchScreenPositions.Remove(e.Id);
-        if (!tracked && !isFocus)
-            return;
-
-        Vector2 local;
-        if (TryToWindow(e.Finger.Position, out local))
-            SetPointerLocal(local);
-        else
-            local = ToWindow(e.Finger.Position);
-
-        EnqueueEvent(
-            new MouseButtonEvent(this, Now, MouseButton.Left, false, local, 1, isTouch: true)
-        );
-    }
-
-    private void HandleFingerMove((ulong Id, TouchPoint Finger) e)
-    {
-        Vector2 previous = touchScreenPositions.TryGetValue(e.Id, out var last)
-            ? last
-            : e.Finger.Position;
-        touchScreenPositions[e.Id] = e.Finger.Position;
-
-        if (!TryToWindow(e.Finger.Position, out var local))
-            return;
-
-        SetPointerLocal(local);
-        Vector2 delta = e.Finger.Position - previous;
-        EnqueueEvent(
-            new MouseMotionEvent(
-                this,
-                Now,
-                local,
-                new Vector2(
-                    delta.X / MathF.Max(displayScaleX, 1e-4f),
-                    delta.Y / MathF.Max(displayScaleY, 1e-4f)
-                ),
-                MouseButtons.Left,
-                isTouch: true
-            )
-        );
-    }
-
-    private MouseButtons CurrentButtons()
-    {
-        var input = parentInput;
-        if (input == null)
-            return MouseButtons.None;
-
-        var buttons = MouseButtons.None;
-        if (input.IsMouseButtonDown(MouseButton.Left))
-            buttons |= MouseButtons.Left;
-        if (input.IsMouseButtonDown(MouseButton.Right))
-            buttons |= MouseButtons.Right;
-        if (input.IsMouseButtonDown(MouseButton.Middle))
-            buttons |= MouseButtons.Middle;
-        if (input.IsMouseButtonDown(MouseButton.X1))
-            buttons |= MouseButtons.X1;
-        if (input.IsMouseButtonDown(MouseButton.X2))
-            buttons |= MouseButtons.X2;
-        return buttons;
-    }
 
     private bool TryToWindow(Vector2 screenPoint, out Vector2 local)
     {
         local = ToWindow(screenPoint);
-        return local.X >= 0f
-            && local.Y >= 0f
-            && local.X < logicalSize.X
-            && local.Y < logicalSize.Y;
+        return local.X >= 0f && local.Y >= 0f && local.X < logicalSize.X && local.Y < logicalSize.Y;
     }
 
     /// <summary>
@@ -1403,11 +1396,34 @@ void main()
         );
     }
 
+    /// <summary>
+    /// 把上级原始事件换算后送入本窗口的输入管理器。
+    /// <para>
+    /// 走 <see cref="EnqueueEvent"/>：既进本窗口事件队列（嵌套应用可 Poll），
+    /// 也立刻分发给 <see cref="nestedInput"/>。
+    /// </para>
+    /// </summary>
+    private sealed class WindowInputBridge : ChildUIInputHandler
+    {
+        private readonly UIWindow owner;
+
+        public WindowInputBridge(UIWindow owner) => this.owner = owner;
+
+        protected override IEnumerable<IWindowEvent> Translate(IWindowEvent evt)
+        {
+            var translated = owner.TranslateParentEvent(evt);
+            if (translated != null)
+                yield return translated;
+        }
+
+        protected override void DispatchToChild(IWindowEvent evt) => owner.EnqueueEvent(evt);
+    }
+
     #endregion
 
     #region IHost（嵌套应用的输入宿主）
 
-    InputManager IHost.Input => nestedInput;
+    IInputRoot IHost.Input => nestedLegacy;
 
     float IHost.Scale => materialScale;
 
@@ -1435,8 +1451,7 @@ void main()
     // parentInput 为 null 时说明窗口还没挂到父树，按“不支持”处理。
     string IHost.GetClipboardText() => parentInput?.GetClipBoardText();
 
-    bool IHost.SetClipboardText(string text) =>
-        parentInput?.SetClipBoardText(text) ?? false;
+    bool IHost.SetClipboardText(string text) => parentInput?.SetClipBoardText(text) ?? false;
 
     #endregion
 
@@ -1490,11 +1505,10 @@ void main()
 
         if (parentInput != null)
         {
-            UnsubscribeParentInput(parentInput);
+            inputBridge.Detach();
             parentInput = null;
         }
 
-        touchScreenPositions.Clear();
         onEvent = null;
 
         lock (eventGate)

@@ -289,7 +289,9 @@ void main()
                 : new VeldridGPUModule { Backend = GraphicBackend.Vulkan };
 
         // ---- 3. 输入：InputManager + 事件泵线程（消费 window 模块的事件） ----
-        inputModule = new InputModule();
+        // 新输入层默认不挂任何处理器；示例选择自动挂上默认的三件套。
+        // 需要自定义/裁剪能力时改成 false，并在 Init 之后自行 RegisterHandler。
+        inputModule = new InputModule { AutoMountDefaultHandlers = true };
 
         // ---- 4. UI 宿主：缩放 / 根容器 ----
         // 它依赖 InputModule（输入管理器在那里），所以必须排在它后面。
@@ -409,7 +411,7 @@ void main()
         windowModule.Window.FocusGained += () => gpuModule.RequestVSync(false, 200);
         windowModule.Window.FocusLost += () => gpuModule.RequestVSync(true, 500);
 
-        inputModule.Input.KeyDown += keyCode =>
+        inputModule.Legacy.KeyDown += keyCode =>
         {
             // 有输入框聚焦时，按键属于文本输入，不触发应用热键。
             if (UIInput.FocusedInput != null)

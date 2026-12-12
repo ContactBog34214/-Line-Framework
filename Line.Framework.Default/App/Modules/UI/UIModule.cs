@@ -27,12 +27,14 @@ namespace Line.Framework.Default.App.Modules.UI
 
         private WindowModule windowModule;
         private InputModule inputModule;
+        private UIInputManager rootInput;
 
         /// <summary>
-        /// 输入管理器 —— <b>由 <see cref="InputModule"/> 创建并持有</b>，这里只是转发，
+        /// 输入门面 —— <b>由 <see cref="InputModule"/> 创建并持有</b>，这里只是转发，
         /// 让原有的 <c>ui.Input.…</c> 写法继续有效。
+        /// <para>需要挂载处理器时使用 <see cref="InputModule.Input"/>。</para>
         /// </summary>
-        public InputManager Input => inputModule?.Input;
+        public IInputRoot Input => inputModule?.Legacy;
 
         /// <summary>UI 控件树根节点。</summary>
         public UIContainer Root { get; private set; }
@@ -71,6 +73,9 @@ namespace Line.Framework.Default.App.Modules.UI
                 // 两处各算一遍是「鼠标偏一点」这类 bug 的温床，所以只留一个字段。
                 if (inputModule != null)
                     inputModule.Scale = value;
+
+                if (rootInput != null)
+                    rootInput.IngressScale = value;
             }
         }
 
@@ -175,6 +180,17 @@ namespace Line.Framework.Default.App.Modules.UI
             // 会命中根节点并让焦点永远不为空。
             Root = new UIContainer { Name = "root", TouchMode = TouchMode.Children };
             Root.PropagateRootInput(Input);
+
+            // UI 自己的输入树：根节点接到 InputModule 的根管理器，
+            // 之后事件沿父/子 UIInputManager 逐级下沉。
+            rootInput = Root.Input.UIManager;
+            // 相对鼠标模式下事件自带的绝对坐标不可用，用根处理器累积的位置。
+            rootInput.ConnectTo(
+                inputModule.Input,
+                inputModule.Scale,
+                () => inputModule.Legacy.CursorPosition
+            );
+
             propagatedCoordinateScale = RootCoordinateScale;
 
             // Root.Scale 变化要重新下发坐标换算倍数，否则「看得见但点不着」。
@@ -324,6 +340,8 @@ namespace Line.Framework.Default.App.Modules.UI
 
         protected override void OnDispose()
         {
+            rootInput?.Disconnect();
+            rootInput = null;
             Root?.Dispose();
             Root = null;
             inputModule = null;
@@ -368,9 +386,7 @@ namespace Line.Framework.Default.App.Modules.UI
             // 之前用 Math.Max(perSecond, 0.001) 兜底也不对 —— 那会得到 1000 秒，
             // 表现成「不限速的线程十几分钟才跑一轮」。
             Interval =
-                perSecond > 0
-                    ? TimeSpan.FromMilliseconds(1000.0 / perSecond)
-                    : TimeSpan.Zero;
+                perSecond > 0 ? TimeSpan.FromMilliseconds(1000.0 / perSecond) : TimeSpan.Zero;
 
             Name = "GameUpdate";
         }

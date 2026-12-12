@@ -1,4 +1,5 @@
 using System.Numerics;
+using Line.Framework.Default.IO.Input;
 using Line.Framework.Default.Types;
 using Line.Framework.IO;
 using Line.Framework.Resource;
@@ -281,10 +282,7 @@ public class UIInput : UIContainer
             // 密集笔画（例如“第”）会表现为抖动 / 闪烁。
             // 把文本原点的显示空间坐标吸到整像素：行内相对位置不变，
             // 所以不会出现逐字跳动，只是整层以 1px 步进移动。
-            return new Vector2(
-                MathF.Round(-offset.X),
-                MathF.Round(_textShiftY - offset.Y)
-            );
+            return new Vector2(MathF.Round(-offset.X), MathF.Round(_textShiftY - offset.Y));
         }
     }
 
@@ -436,7 +434,9 @@ public class UIInput : UIContainer
         var viewSize = view.Rect.Size;
         var content = ContentSize();
 
-        return horizontal ? content.X - viewSize.X + CaretDisplayWidth > 0f : content.Y - viewSize.Y > 0f;
+        return horizontal
+            ? content.X - viewSize.X + CaretDisplayWidth > 0f
+            : content.Y - viewSize.Y > 0f;
     }
 
     #endregion
@@ -470,7 +470,8 @@ public class UIInput : UIContainer
 
     #region 输入订阅
 
-    private InputManager _root;
+    private IInputRoot _root;
+    private bool _uiInputReady;
     private bool _pressing;
 
     /// <summary>当前手势的意图。</summary>
@@ -530,29 +531,47 @@ public class UIInput : UIContainer
         (NowTicks - since) * 1000f / System.Diagnostics.Stopwatch.Frequency;
 
     /// <inheritdoc/>
-    protected override void OnInputRootChanged(InputManager root)
+    protected override void OnInputRootChanged(IInputRoot root)
     {
-        if (_root != null)
-        {
-            _root.KeyDown -= OnKeyDown;
-            _root.TextInput -= OnTextInput;
-            _root.CursorDown -= OnCursorDown;
-            _root.CursorUp -= OnCursorUp;
-            _root.CursorMove -= OnCursorMove;
-            _root.MouseWheel -= OnWheel;
-        }
-
+        // 旧门面只保留“读状态 / 剪贴板”的用途；事件改由本级 UI 输入管理器提供。
         _root = root;
+        EnsureUIManager();
+    }
 
-        if (_root != null)
-        {
-            _root.KeyDown += OnKeyDown;
-            _root.TextInput += OnTextInput;
-            _root.CursorDown += OnCursorDown;
-            _root.CursorUp += OnCursorUp;
-            _root.CursorMove += OnCursorMove;
-            _root.MouseWheel += OnWheel;
-        }
+    /// <summary>
+    /// 控件自己的输入管理器 + 处理器。
+    /// <para>
+    /// 输入框的几何计算以<b>UI 空间坐标</b>为前提（见 <see cref="ToLocal"/>），
+    /// 所以这里挂的是普通设备处理器，不做局部坐标映射；
+    /// 需要局部坐标的控件可以改挂 <c>UIMouseHandler</c>。
+    /// </para>
+    /// </summary>
+    private void EnsureUIManager()
+    {
+        if (_uiInputReady)
+            return;
+
+        _uiInputReady = true;
+
+        var ui = Input.GetOrCreateUIManager();
+
+        var mouse = new MouseHandler();
+        ui.Manager.RegisterHandler(mouse);
+        mouse.CursorDown += OnCursorDown;
+        mouse.CursorUp += OnCursorUp;
+        mouse.CursorMove += OnCursorMove;
+        mouse.MouseWheel += OnWheel;
+
+        var keyboard = new KeyboardHandler();
+        ui.Manager.RegisterHandler(keyboard);
+        keyboard.KeyDown += OnKeyDown;
+        keyboard.TextInput += OnTextInput;
+
+        var touch = new TouchHandler();
+        ui.Manager.RegisterHandler(touch);
+        touch.CursorDown += OnCursorDown;
+        touch.CursorUp += OnCursorUp;
+        touch.CursorMove += OnCursorMove;
     }
 
     /// <summary>
@@ -562,10 +581,73 @@ public class UIInput : UIContainer
     /// （挂载顺序问题），退回 <see cref="UIWidget.Input"/> 上注入的值，避免整个控件哑掉。
     /// </para>
     /// </summary>
-    private InputManager RootInput => _root ?? Input.Root;
+    private IInputRoot RootInput => _root ?? Input.Root;
+
+    // 宿主可以只挂部分设备处理器；旧门面在缺处理器时会抛 NSE。
+    // UIInput 把「没有这项能力」当成 false，而不是让整个拖拽中断。
+    private static bool TryIsMouseButtonDown(IInputRoot root, MouseButton button)
+    {
+        try
+        {
+            return root.IsMouseButtonDown(button);
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryIsTouchActive(IInputRoot root)
+    {
+        try
+        {
+            return root.IsTouchActive;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryIsKeyDown(IInputRoot root, KeyCode key)
+    {
+        try
+        {
+            return root.IsKeyDown(key);
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryIsPointerTouch(IInputRoot root)
+    {
+        try
+        {
+            return root?.IsPointerTouch == true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>当前光标位置（屏幕空间；拿不到输入源时为 <c>null</c>）。</summary>
-    private Vector2? CursorPoint => RootInput?.CursorPosition;
+    private Vector2? CursorPoint
+    {
+        get
+        {
+            try
+            {
+                return RootInput?.CursorPosition;
+            }
+            catch (NotSupportedException)
+            {
+                return null;
+            }
+        }
+    }
 
     private bool HitScreen(Vector2 point) =>
         ParentContainer?.FindView(this)?.HitTestScreen(point) ?? false;
@@ -603,7 +685,8 @@ public class UIInput : UIContainer
         _gestureWasFocused = Focused;
 
         // 嵌套窗口内部只收到鼠标事件，但事件本身带有“由触摸转换而来”的标记。
-        _gestureIsTouch = cursor is not IMouse || RootInput?.IsPointerTouch == true;
+        _gestureIsTouch =
+            cursor is not IMouse || (RootInput is { } root && TryIsPointerTouch(root));
         _longPressPossible = _gestureWasFocused && _gestureIsTouch;
 
         _downTimestamp = NowTicks;
@@ -653,8 +736,8 @@ public class UIInput : UIContainer
         // 否则触摸拖选会在第一次移动时被误判为“已经松手”。
         if (
             RootInput is { } im
-            && !im.IsMouseButtonDown(MouseButton.Left)
-            && !im.IsTouchActive
+            && !TryIsMouseButtonDown(im, MouseButton.Left)
+            && !TryIsTouchActive(im)
         )
         {
             _pressing = false;
@@ -778,7 +861,8 @@ public class UIInput : UIContainer
         // 按住 Shift 交换滚动轴：竖滚当横滚、横滚当竖滚。
         // 很多鼠标只有竖直滚轮，这是横向查看长行的唯一手段（与终端 / 浏览器一致）。
         bool swapAxis =
-            _root != null && (_root.IsKeyDown(KeyCode.LShift) || _root.IsKeyDown(KeyCode.RShift));
+            _root != null
+            && (TryIsKeyDown(_root, KeyCode.LShift) || TryIsKeyDown(_root, KeyCode.RShift));
 
         if (swapAxis)
             delta = new Vector2(delta.Y, delta.X);
@@ -890,8 +974,8 @@ public class UIInput : UIContainer
         if (!Focused || !Enabled || _root == null)
             return;
 
-        bool shift = _root.IsKeyDown(KeyCode.LShift) || _root.IsKeyDown(KeyCode.RShift);
-        bool ctrl = _root.IsKeyDown(KeyCode.LCtrl) || _root.IsKeyDown(KeyCode.RCtrl);
+        bool shift = TryIsKeyDown(_root, KeyCode.LShift) || TryIsKeyDown(_root, KeyCode.RShift);
+        bool ctrl = TryIsKeyDown(_root, KeyCode.LCtrl) || TryIsKeyDown(_root, KeyCode.RCtrl);
 
         // 列偏好只在连续竖直移动之间保持；任何别的按键都清零，
         // 否则「用 Up 记住第 20 列 → 按 Left 移到第 18 列 → 再按 Up」会跳回第 20 列。

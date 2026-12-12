@@ -1,459 +1,216 @@
-using System.Numerics;
 using Line.Framework.IO.Events;
 
 namespace Line.Framework.IO;
 
 /// <summary>
-/// 输入管理器
+/// 输入管理器：模块化事件分发。
+/// <para>
+/// 只负责三件事：<b>注册处理器</b>、<b>按顺序分发事件</b>、<b>暴露原始事件流</b>。
+/// 鼠标/键盘/触摸的具体实现位于默认后端（<c>LegacyInputManager</c> 与
+/// <c>MouseHandler</c> 等），Core 不内置任何默认处理器。
+/// </para>
+/// <para>
+/// <b>原始事件流</b>（<see cref="RawEvent"/>）用于子 UI：嵌套 UI 的
+/// InputManager 可以订阅上级管理器的原始事件，在自己的处理器里换算坐标/
+/// 过滤后通过 <see cref="Dispatch"/> 重新分发到本级处理器。
+/// </para>
 /// </summary>
 public class InputManager
 {
-    /// <summary>
-    /// 宿主。<b>类型是 <see cref="IHost"/> 而不是 WindowType</b> ——
-    /// 输入只关心「缩放多少、是否相对模式、窗口多大、事件从哪来」，
-    /// 谁提供这些（旧窗口类 / App 模块）与它无关。
-    /// <para>
-    /// 允许为 null：<c>VirtualIM</c> 用 <c>base(null)</c> 构造，
-    /// 它完全靠重写的方法工作，不走基类的事件路径。
-    /// </para>
-    /// </summary>
     protected readonly IHost _window;
 
-    /// <summary>
-    /// 鼠标对象
-    /// </summary>
-    public virtual MouseState Mouse { get; } = new();
+    /// <summary>宿主（供处理器读取缩放/尺寸/相对模式）。</summary>
+    public IHost Host => _window;
+
+    private readonly List<InputHandler> handlers = [];
+    private readonly Dictionary<Type, InputHandler> handlersByGroup = [];
+
+    /// <summary>已注册的处理器（注册顺序 = 分发顺序）。</summary>
+    public IReadOnlyList<InputHandler> Handlers => handlers;
 
     /// <summary>
-    /// 键盘对象
-    /// </summary>
-    public virtual KeyboardState Keyboard { get; } = new();
-
-    /// <summary>
-    /// 触摸对象
-    /// </summary>
-    public virtual TouchState Touch { get; } = new();
-    protected virtual Vector2 LastMousePosition { get; set; } = new();
-
-    // 事件
-    /// <summary>
-    /// 当按键按下时
-    /// </summary>
-    public virtual event Action<KeyCode> KeyDown;
-
-    /// <summary>
-    /// 当按键松开时
-    /// </summary>
-    public virtual event Action<KeyCode> KeyUp;
-
-    /// <summary>
-    /// 当鼠标按下时
-    /// </summary>
-    public virtual event Action<IMouse, MouseButton> MouseDown;
-
-    /// <summary>
-    /// 当鼠标松开时
-    /// </summary>
-    public virtual event Action<IMouse, MouseButton> MouseUp;
-
-    /// <summary>
-    /// 当鼠标滚轮滚动时
-    /// </summary>
-    public virtual event Action<IMouse> MouseWheel; // 滚动增量（正值向下/右）
-
-    /// <summary>
-    /// 当鼠标移动时
-    /// </summary>
-    public virtual event Action<IMouse> MouseMove; // dx, dy 增量
-
-    /// <summary>
-    /// 获取剪切板文本
-    /// </summary>
-    /// <returns>系统剪切板文本</returns>
-    public virtual string GetClipBoardText() => _window?.GetClipboardText();
-
-    /// <summary>
-    /// 写入剪切板文本。
+    /// 原始事件流：每收到一个事件（无论是否被本管理器消费）都会触发。
     /// <para>
-    /// SDL 侧要求在主线程上调用（<c>SDL_SetClipboardText</c> 会触发
-    /// X11 / Wayland 的 selection 交换）。这里不做线程校验 ——
-    /// 调用点只有输入框，而输入框回调本身跑在事件线程上。
+    /// 在处理器分发<b>之后</b>触发，订阅者读到的指针/按键状态已经更新；
+    /// 子 UI 管理器用它订阅上级输入，再交给自己的处理器处理/再分发。
     /// </para>
     /// </summary>
-    /// <returns>是否写入成功</returns>
-    public virtual bool SetClipBoardText(string text) =>
-        _window?.SetClipboardText(text ?? "") ?? false;
+    public event Action<IWindowEvent> RawEvent;
+
     /// <summary>
-    /// 最新一个光标位置
+    /// 没有任何处理器消费的事件。原生事件给 <see cref="UnknownEvent.Native"/>，
+    /// 抽象事件给事件对象本身。
     /// </summary>
-    public Vector2 CursorPosition { get; set; }
+    public event Action<object> OnUnknown;
 
     public InputManager(IHost window)
     {
         _window = window;
         SubscribeEvents();
-        CursorMove += (i) => CursorPosition = i.Position;
     }
+
+    /// <summary>
+    /// 无宿主的独立管理器：事件由调用方通过 <see cref="Dispatch"/> 送入。
+    /// <para>UI 层每个节点自己的管理器走这个入口。</para>
+    /// </summary>
+    public InputManager() { }
+
+    #region 处理器注册
+
+    /// <summary>
+    /// 注册一个处理器。同一个 <see cref="InputHandler.Group"/> 只能有一个，
+    /// 重复注册抛 <see cref="InvalidOperationException"/>。
+    /// </summary>
+    public void RegisterHandler(InputHandler handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+
+        var group = handler.Group ?? handler.GetType();
+        if (handlersByGroup.ContainsKey(group))
+        {
+            throw new InvalidOperationException(
+                $"An input handler for group '{group.Name}' is already registered "
+                    + $"({handlersByGroup[group].GetType().Name})."
+            );
+        }
+
+        handler.Manager = this;
+        handlersByGroup.Add(group, handler);
+        handlers.Add(handler);
+    }
+
+    /// <summary>注销处理器；不存在时返回 <c>false</c>。</summary>
+    public bool UnregisterHandler(InputHandler handler)
+    {
+        if (handler == null || !handlers.Remove(handler))
+            return false;
+
+        handlersByGroup.Remove(handler.Group ?? handler.GetType());
+        handler.Manager = null;
+        return true;
+    }
+
+    /// <summary>按类型取处理器；找不到时抛 <see cref="KeyNotFoundException"/>。</summary>
+    public T GetHandler<T>()
+        where T : InputHandler
+    {
+        if (TryGetHandler<T>(out var handler))
+            return handler;
+
+        throw new KeyNotFoundException($"No input handler registered for {typeof(T).Name}.");
+    }
+
+    /// <summary>按类型取处理器；不存在时返回 <c>false</c>。</summary>
+    public bool TryGetHandler<T>(out T handler)
+        where T : InputHandler
+    {
+        if (handlersByGroup.TryGetValue(typeof(T), out var byGroup) && byGroup is T typed)
+        {
+            handler = typed;
+            return true;
+        }
+
+        foreach (var h in handlers)
+        {
+            if (h is T match)
+            {
+                handler = match;
+                return true;
+            }
+        }
+
+        handler = null;
+        return false;
+    }
+
+    #endregion
+
+    #region 分发
 
     protected virtual void SubscribeEvents()
     {
-        // 鼠标位置由 MouseMotionEvent 驱动（见 OnMotion）。
-        //
-        // 这里不再每帧轮询 GetMouseState —— 那是 SDL3 专用的 API，
-        // 换成别的窗口实现后会返回恒 0。事件流对两个后端都成立。
-        //
-        // 宿主为 null（VirtualIM 的用法）时不订阅：它重写了本方法。
         if (_window != null)
-            _window.OnEvent += HandleEvent;
+            _window.OnEvent += Dispatch;
     }
 
     /// <summary>
-    /// 事件分发入口。
+    /// 分发一个事件：先触发 <see cref="RawEvent"/>，再按注册顺序询问
+    /// 声明了该类型的处理器；第一个返回 <c>true</c> 的中止。
+    /// 子 UI 处理器也可以直接调用本方法把换算后的事件送入本级。
+    /// </summary>
+    public virtual Task Dispatch(IWindowEvent evt)
+    {
+        TryDispatch(evt);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 同步分发并返回是否有处理器消费。
     /// <para>
-    /// 按类型分派到各处理器。<b>不认识的类型直接忽略</b>（例如
-    /// <see cref="UnknownEvent"/>）——输入层只关心自己那几类。
+    /// UI 树的路由需要“本级是否消费”的结果；处理器返回 <c>true</c>
+    /// 只截断本级后续处理器，<b>不影响</b>调用方是否继续向下传播。
     /// </para>
     /// </summary>
-    protected virtual Task HandleEvent(IWindowEvent evt)
+    public bool TryDispatch(IWindowEvent evt)
     {
-        switch (evt)
+        if (evt == null)
+            return false;
+
+        bool handled = false;
+
+        foreach (var handler in handlers)
         {
-            case KeyboardEvent k:
-                return OnKey(k);
-            case TextInputEvent t:
-                return OnText(t);
-            case MouseButtonEvent b:
-                return OnMouseButton(b);
-            case MouseWheelEvent w:
-                return OnWheel(w);
-            case MouseMotionEvent m:
-                return OnMotion(m);
-            case TouchEvent tc:
-                return OnTouch(tc);
-            case WindowCloseEvent:
-                // 关闭请求由 WindowType.BindEvents 处理（它是「窗口」的事，不是输入）。
-                return Task.CompletedTask;
-            default:
-                return Task.CompletedTask;
-        }
-    }
+            if (!Declares(handler, evt))
+                continue;
 
-    protected virtual Task OnKey(KeyboardEvent e)
-    {
-        if (e.IsDown)
-        {
-            // 重复事件不重复加列表，但照常通知 —— 消费方可能想要刷屏式的按键重复。
-            if (!Keyboard.Keys.Contains(e.Key))
-                Keyboard.Keys.Add(e.Key);
-
-            KeyDown?.Invoke(e.Key);
-        }
-        else
-        {
-            Keyboard.Keys.Remove(e.Key);
-            KeyUp?.Invoke(e.Key);
-        }
-
-        return Task.CompletedTask;
-    }
-
-    protected virtual Task OnText(TextInputEvent e)
-    {
-        if (!string.IsNullOrEmpty(e.Text))
-            TextInput?.Invoke(e.Text);
-
-        return Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// 当输入文本时
-    /// </summary>
-    public virtual event Action<string> TextInput;
-
-    protected virtual Task OnMouseButton(MouseButtonEvent e)
-    {
-        IsPointerTouch = e.IsTouch;
-
-        // 按键事件自带坐标，先用它同步一次光标位置。
-        // 首次进入一个还没收到过 Motion 的宿主（典型：刚获得键盘焦点的嵌套窗口）
-        // 时，Mouse.Position 可能仍是 (0,0)，直接用它会点到错误的位置。
-        // 相对模式的光标位置由增量累加维护，不能拿绝对坐标覆盖。
-        if (!_window.EnableMouseRelative)
-        {
-            Vector2 position = e.Position * _window.Scale;
-            if (position != Mouse.Position)
+            if (handler.Handle(evt))
             {
-                Mouse.Position = position;
-                CursorMove?.Invoke(Mouse);
-            }
-        }
-
-        if (e.IsDown)
-        {
-            if (!Mouse.down.Contains(e.Button))
-                Mouse.down.Add(e.Button);
-
-            MouseDown?.Invoke(Mouse, e.Button);
-            CursorDown?.Invoke(Mouse);
-        }
-        else
-        {
-            Mouse.down.Remove(e.Button);
-            MouseUp?.Invoke(Mouse, e.Button);
-            CursorUp?.Invoke(Mouse);
-        }
-
-        return Task.CompletedTask;
-    }
-
-    protected virtual Task OnWheel(MouseWheelEvent e)
-    {
-        Mouse.WheelDelta = e.Delta;
-        MouseWheel?.Invoke(Mouse);
-        return Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// 鼠标移动。
-    /// <para>
-    /// <b>完全由事件驱动，不再轮询</b>。事件里的 <see cref="MouseMotionEvent.Position"/>
-    /// 是逻辑坐标，这里只做 UI 缩放（<c>× Scale</c>）。
-    /// </para>
-    /// <para>
-    /// <b>相对模式下用增量而非绝对位置</b>：光标被后端固定在原地，
-    /// <see cref="MouseMotionEvent.Position"/> 不再变化，只有
-    /// <see cref="MouseMotionEvent.Delta"/> 反映真实移动。累加后钳制在窗口内，
-    /// 否则虚拟光标会一路飘出可视区。
-    /// </para>
-    /// <para>
-    /// 之前这里依赖 <c>OnMouseMove</c> 轮询 <c>GetMouseState</c> —— 那是
-    /// <b>SDL3 的 API</b>，换成 SDL2 窗口后返回恒为 0，表现为「自绘光标卡在左上角」。
-    /// </para>
-    /// </summary>
-    protected virtual Task OnMotion(MouseMotionEvent e)
-    {
-        IsPointerTouch = e.IsTouch;
-
-        Vector2 next;
-
-        if (_window.EnableMouseRelative)
-        {
-            // Delta 是逻辑坐标增量，同样乘 Scale 换算到 UI 空间。
-            next = Mouse.Position + e.Delta * _window.Scale;
-
-            // 钳制到窗口范围：相对模式没有天然边界，
-            // 不钳制的话虚拟光标会随累计位移无限漂移。
-            var bounds = _window.Size * _window.Scale;
-            next = Vector2.Clamp(next, Vector2.Zero, bounds);
-        }
-        else
-        {
-            next = e.Position * _window.Scale;
-        }
-
-        if (next == Mouse.Position)
-            return Task.CompletedTask;
-
-        Mouse.Position = next;
-        MouseMove?.Invoke(Mouse);
-        CursorMove?.Invoke(Mouse);
-
-        return Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// 轮询式鼠标位置更新。
-    /// <para>
-    /// <b>基类已不再调用它</b>：位置改由 <see cref="OnMotion"/> 从事件里取。
-    /// 保留为虚方法只是兼容旧派生类。
-    /// </para>
-    /// <para>
-    /// Core 不持有任何窗口库，因此这里无法再像旧实现那样调用
-    /// <c>SDL_GetMouseState</c>；需要轮询的宿主应在自己的后端里维护并
-    /// 通过 <see cref="OnMotion"/> 等价的事件路径更新位置。
-    /// </para>
-    /// </summary>
-    protected virtual void OnMouseMove() { }
-
-    // 状态查询
-    /// <summary>
-    /// 判断按键是否按下
-    /// </summary>
-    /// <param name="按键"></param>
-    /// <returns>按下状态</returns>
-    public virtual bool IsKeyDown(KeyCode key) => Keyboard.IsKeyDown(key);
-
-    /// <summary>
-    /// 判断鼠标按键是否按下
-    /// </summary>
-    /// <param name="鼠标按键"></param>
-    /// <returns>按下状态</returns>
-    public virtual bool IsMouseButtonDown(MouseButton button) => Mouse.IsMouseButtonDown(button);
-
-    /// <summary>
-    /// 是否有任意触摸点处于按下状态。
-    /// <para>
-    /// 触摸不会写入鼠标按键状态（那是两条独立的事件流），但“拖拽是否还在进行”
-    /// 的健壮性检查需要同时认这两种指针。
-    /// </para>
-    /// </summary>
-    public bool IsTouchActive => Touch.Touches.Count > 0;
-
-    /// <summary>
-    /// 当前指针事件是否由触摸转换而来。
-    /// <para>
-    /// 嵌套窗口内部只认识鼠标事件；这个标记让手势判断仍能区分
-    /// “手指”和“鼠标”（例如触摸拖选需要长按）。
-    /// </para>
-    /// </summary>
-    public bool IsPointerTouch { get; private set; }
-
-    //触摸
-    protected virtual Task OnTouch(TouchEvent e)
-    {
-        // 事件里的坐标是逻辑坐标（0~Size），这里换算到 UI 空间。
-        var position = e.Position * _window.Scale;
-
-        // 事件用 long 表示手指 ID（后端可能是 32 位或 64 位），
-        // 而现有触摸表用 ulong 做键 —— 转一次，负数不可能出现但也不该崩。
-        var id = (ulong)e.FingerId;
-
-        switch (e.Phase)
-        {
-            case TouchPhase.Began:
-            {
-                var finger = new TouchPoint() { Position = position };
-                Touch.Touches.TryAdd(id, finger);
-                FingerDown?.Invoke((id, finger));
-                CursorDown?.Invoke(finger);
-                break;
-            }
-
-            case TouchPhase.Moved:
-            {
-                if (Touch.Touches.TryGetValue(id, out var touch) && touch is TouchPoint t)
-                {
-                    t.Position = position;
-                    FingerMove?.Invoke((id, t));
-                    CursorMove?.Invoke(t);
-                }
-                break;
-            }
-
-            case TouchPhase.Ended:
-            case TouchPhase.Canceled:
-            {
-                if (Touch.Touches.TryGetValue(id, out var touch) && touch is TouchPoint t)
-                {
-                    Touch.Touches.Remove(id);
-                    t.Position = position;
-                    FingerUp?.Invoke((id, t));
-                    CursorUp?.Invoke(t);
-                }
+                handled = true;
                 break;
             }
         }
 
-        return Task.CompletedTask;
+        // 原始事件流在处理器之后触发：订阅者（子 UI）读到的
+        // 指针状态、按键表已经是本事件处理完的样子。
+        RawEvent?.Invoke(evt);
+
+        if (!handled)
+            OnUnknown?.Invoke(evt is UnknownEvent unknown ? unknown.Native ?? evt : evt);
+
+        return handled;
     }
 
-    /// <summary>
-    /// 当手指按下时
-    /// </summary>
-    public virtual event Action<(ulong Id, TouchPoint Finger)> FingerDown;
-
-    /// <summary>
-    /// 当手指抬起时
-    /// </summary>
-    public virtual event Action<(ulong Id, TouchPoint Finger)> FingerUp;
-
-    /// <summary>
-    /// 当手指移动时
-    /// </summary>
-    public virtual event Action<(ulong Id, TouchPoint Finger)> FingerMove;
-
-    /// <summary>
-    /// 当指针设备按下时
-    /// </summary>
-    public virtual event Action<ICursor> CursorDown;
-
-    /// <summary>
-    /// 当指针设备移动时
-    /// </summary>
-    public virtual event Action<ICursor> CursorMove;
-
-    /// <summary>
-    /// 当指针设备松开时
-    /// </summary>
-    public virtual event Action<ICursor> CursorUp;
-}
-
-public class MouseState : IMouse
-{
-    /// <summary>
-    /// 光标绝对位置
-    /// </summary>
-    public Vector2 Position { get; set; } = new();
-
-    /// <summary>
-    /// 滚轮增量
-    /// </summary>
-    public Vector2 WheelDelta { get; set; } = new();
-    internal List<MouseButton> down = [];
-
-    /// <summary>
-    /// 鼠标按键是否被按下
-    /// </summary>
-    /// <param name="鼠标键"></param>
-    /// <returns>按下状态</returns>
-    public bool IsMouseButtonDown(MouseButton Button)
+    /// <summary>本管理器是否有处理器声明处理该事件（含原生事件类型）。</summary>
+    public bool HandlesEvent(IWindowEvent evt)
     {
-        return down.Contains(Button);
+        if (evt == null)
+            return false;
+
+        return handlers.Any(h => Declares(h, evt));
     }
-}
 
-public class KeyboardState : IKey
-{
-    /// <summary>
-    /// 被按下的按键
-    /// </summary>
-    public List<KeyCode> Keys { get; set; } = [];
-
-    /// <summary>
-    /// 按键是否被按下
-    /// </summary>
-    /// <param name="按键"></param>
-    /// <returns>按下状态</returns>
-    public bool IsKeyDown(KeyCode key)
+    private static bool Declares(InputHandler handler, IWindowEvent evt)
     {
-        return Keys.Contains(key);
+        var eventType = evt.GetType();
+
+        foreach (var declared in handler.EventTypes)
+        {
+            if (declared.IsAssignableFrom(eventType))
+                return true;
+        }
+
+        if (evt is UnknownEvent { Native: { } native })
+        {
+            var nativeType = native.GetType();
+            foreach (var declared in handler.RawEventTypes)
+            {
+                if (declared.IsAssignableFrom(nativeType))
+                    return true;
+            }
+        }
+
+        return false;
     }
-}
 
-public class TouchState : ITouchDevice
-{
-    /// <summary>
-    /// 所有触摸点
-    /// </summary>
-    public Dictionary<ulong, ICursor> Touches { get; set; } = new();
-
-    /// <summary>
-    /// 获取触摸点
-    /// </summary>
-    /// <param name="触摸点ID"></param>
-    /// <returns>触摸点对象</returns>
-    public ICursor GetTouch(ulong Id)
-    {
-        if (Touches.TryGetValue(Id, out var result))
-            return result;
-        return null;
-    }
-}
-
-public class TouchPoint : ICursor
-{
-    /// <summary>
-    /// 触摸点绝对位置
-    /// </summary>
-    public Vector2 Position { get; set; } = new();
+    #endregion
 }
