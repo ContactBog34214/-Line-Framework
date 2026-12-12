@@ -583,8 +583,71 @@ public class UIInput : UIContainer
     /// </summary>
     private IInputRoot RootInput => _root ?? Input.Root;
 
+    // 宿主可以只挂部分设备处理器；旧门面在缺处理器时会抛 NSE。
+    // UIInput 把「没有这项能力」当成 false，而不是让整个拖拽中断。
+    private static bool TryIsMouseButtonDown(IInputRoot root, MouseButton button)
+    {
+        try
+        {
+            return root.IsMouseButtonDown(button);
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryIsTouchActive(IInputRoot root)
+    {
+        try
+        {
+            return root.IsTouchActive;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryIsKeyDown(IInputRoot root, KeyCode key)
+    {
+        try
+        {
+            return root.IsKeyDown(key);
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryIsPointerTouch(IInputRoot root)
+    {
+        try
+        {
+            return root?.IsPointerTouch == true;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>当前光标位置（屏幕空间；拿不到输入源时为 <c>null</c>）。</summary>
-    private Vector2? CursorPoint => RootInput?.CursorPosition;
+    private Vector2? CursorPoint
+    {
+        get
+        {
+            try
+            {
+                return RootInput?.CursorPosition;
+            }
+            catch (NotSupportedException)
+            {
+                return null;
+            }
+        }
+    }
 
     private bool HitScreen(Vector2 point) =>
         ParentContainer?.FindView(this)?.HitTestScreen(point) ?? false;
@@ -622,7 +685,8 @@ public class UIInput : UIContainer
         _gestureWasFocused = Focused;
 
         // 嵌套窗口内部只收到鼠标事件，但事件本身带有“由触摸转换而来”的标记。
-        _gestureIsTouch = cursor is not IMouse || RootInput?.IsPointerTouch == true;
+        _gestureIsTouch =
+            cursor is not IMouse || (RootInput is { } root && TryIsPointerTouch(root));
         _longPressPossible = _gestureWasFocused && _gestureIsTouch;
 
         _downTimestamp = NowTicks;
@@ -670,7 +734,11 @@ public class UIInput : UIContainer
         // 只靠 Down/Up 配对时，一次丢失就会让控件永久停在“按下”态。
         // 触摸是独立事件流，不会写入鼠标按键状态 —— 有手指按着同样算拖拽继续，
         // 否则触摸拖选会在第一次移动时被误判为“已经松手”。
-        if (RootInput is { } im && !im.IsMouseButtonDown(MouseButton.Left) && !im.IsTouchActive)
+        if (
+            RootInput is { } im
+            && !TryIsMouseButtonDown(im, MouseButton.Left)
+            && !TryIsTouchActive(im)
+        )
         {
             _pressing = false;
             _dragMode = DragMode.None;
@@ -793,7 +861,8 @@ public class UIInput : UIContainer
         // 按住 Shift 交换滚动轴：竖滚当横滚、横滚当竖滚。
         // 很多鼠标只有竖直滚轮，这是横向查看长行的唯一手段（与终端 / 浏览器一致）。
         bool swapAxis =
-            _root != null && (_root.IsKeyDown(KeyCode.LShift) || _root.IsKeyDown(KeyCode.RShift));
+            _root != null
+            && (TryIsKeyDown(_root, KeyCode.LShift) || TryIsKeyDown(_root, KeyCode.RShift));
 
         if (swapAxis)
             delta = new Vector2(delta.Y, delta.X);
@@ -905,8 +974,8 @@ public class UIInput : UIContainer
         if (!Focused || !Enabled || _root == null)
             return;
 
-        bool shift = _root.IsKeyDown(KeyCode.LShift) || _root.IsKeyDown(KeyCode.RShift);
-        bool ctrl = _root.IsKeyDown(KeyCode.LCtrl) || _root.IsKeyDown(KeyCode.RCtrl);
+        bool shift = TryIsKeyDown(_root, KeyCode.LShift) || TryIsKeyDown(_root, KeyCode.RShift);
+        bool ctrl = TryIsKeyDown(_root, KeyCode.LCtrl) || TryIsKeyDown(_root, KeyCode.RCtrl);
 
         // 列偏好只在连续竖直移动之间保持；任何别的按键都清零，
         // 否则「用 Up 记住第 20 列 → 按 Left 移到第 18 列 → 再按 Up」会跳回第 20 列。

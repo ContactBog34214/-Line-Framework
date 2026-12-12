@@ -18,6 +18,7 @@ public class UIButton : UIBox
     private readonly System.Diagnostics.Stopwatch _clickWatch = new();
     private readonly List<ICursor> _pressing = [];
     private UIMouseHandler _mouseHandler;
+    private UITouchHandler _touchHandler;
 
     /// <summary>按下时触发。</summary>
     public event EventHandler<UIButton, ICursor> WhenPress;
@@ -49,6 +50,12 @@ public class UIButton : UIBox
         ui.Manager.RegisterHandler(_mouseHandler);
         _mouseHandler.CursorDown += HandleCursorDown;
         _mouseHandler.CursorUp += HandleCursorUp;
+
+        // 触摸是独立事件流：只挂鼠标处理器时，触摸点按不会触发按钮。
+        _touchHandler = new UITouchHandler(ui);
+        ui.Manager.RegisterHandler(_touchHandler);
+        _touchHandler.CursorDown += HandleCursorDown;
+        _touchHandler.CursorUp += HandleCursorUp;
     }
 
     private void HandleCursorDown(ICursor cursor)

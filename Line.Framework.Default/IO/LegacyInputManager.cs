@@ -276,6 +276,19 @@ public sealed class LegacyInputManager : IInputRoot
                 touch.CursorUp += HandleCursorUp;
             }
         }
+
+        // 首次订阅时处理器可能已经处理过事件：用它的当前状态初始化缓存，
+        // 否则 CursorPosition 会一直返回 (0,0)，直到下一次指针事件。
+        if (mouse != null)
+            cursorPosition = mouse.Position;
+        else if (touch != null)
+        {
+            foreach (var point in touch.Touches.Values)
+            {
+                cursorPosition = point.Position;
+                break;
+            }
+        }
     }
 
     private void HandleCursorDown(ICursor cursor)
