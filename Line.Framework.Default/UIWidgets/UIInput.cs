@@ -5,6 +5,7 @@ using Line.Framework.IO;
 using Line.Framework.Resource;
 using Line.Framework.Types;
 using Line.Framework.UI;
+using Line.Framework.UI.Text;
 
 namespace Line.Framework.Default.UIWidgets;
 
@@ -201,8 +202,8 @@ public class UIInput : UIContainer
         get => new(Math.Min(_anchor, _caretIndex), Math.Max(_anchor, _caretIndex));
         set
         {
-            _anchor = Math.Clamp(value.StartPosition, 0, _textValue.Length);
-            _caretIndex = Math.Clamp(value.EndPosition, 0, _textValue.Length);
+            _anchor = TextGrapheme.Snap(_textValue, value.StartPosition);
+            _caretIndex = TextGrapheme.Snap(_textValue, value.EndPosition);
             ScrollToCaret();
             Invalidate();
         }
@@ -888,7 +889,8 @@ public class UIInput : UIContainer
     /// </param>
     private void SetCaret(int index, bool extend)
     {
-        _caretIndex = Math.Clamp(index, 0, _textValue.Length);
+        // 光标只能停在字素簇边界：emoji/组合字整体移动、整体选中。
+        _caretIndex = TextGrapheme.Snap(_textValue, index);
         if (!extend)
             _anchor = _caretIndex;
 
@@ -957,10 +959,10 @@ public class UIInput : UIContainer
 
         if (s == e)
         {
-            // 没有选区：退格删前一个字符。
+            // 没有选区：退格删前一个字素簇（emoji 整个删掉，不会删半个）。
             if (s <= 0)
                 return;
-            s--;
+            s = TextGrapheme.Previous(_textValue, s);
         }
 
         _textValue = _textValue[..s] + _textValue[e..];
@@ -996,6 +998,23 @@ public class UIInput : UIContainer
                 DeleteSelectionOrBack();
                 break;
 
+            case KeyCode.Delete:
+            {
+                var (ds, de) = Selection;
+                if (ds == de)
+                {
+                    if (de >= _textValue.Length)
+                        break;
+                    de = TextGrapheme.Next(_textValue, de);
+                }
+
+                _textValue = _textValue[..ds] + _textValue[de..];
+                _anchor = _caretIndex = ds;
+                ScrollToCaret();
+                Invalidate();
+                break;
+            }
+
             case KeyCode.V when ctrl:
                 if (AllowPaste)
                     AddText(_root.GetClipBoardText() ?? "");
@@ -1022,7 +1041,10 @@ public class UIInput : UIContainer
             // 选区同一端，表现为「选中一个字之后再也走不动」。
             case KeyCode.Left:
             {
-                int target = !shift && HasSelection ? selStart : Math.Max(0, _caretIndex - 1);
+                int target =
+                    !shift && HasSelection
+                        ? selStart
+                        : TextGrapheme.Previous(_textValue, _caretIndex);
                 SetCaret(target, shift);
                 break;
             }
@@ -1030,7 +1052,7 @@ public class UIInput : UIContainer
             case KeyCode.Right:
             {
                 int target =
-                    !shift && HasSelection ? selEnd : Math.Min(_textValue.Length, _caretIndex + 1);
+                    !shift && HasSelection ? selEnd : TextGrapheme.Next(_textValue, _caretIndex);
                 SetCaret(target, shift);
                 break;
             }
@@ -1217,14 +1239,20 @@ public class UIInput : UIContainer
         int lineEnd = EndOfLine(lineStart);
         float x = point.X;
 
-        // 按「字符中点」决定落点：点在某个字的前半段落到它左边，后半段落到它右边。
-        // 只在左边缘比较会让每个字的右半边都判给下一个字，手感上像“总是差一格”。
+        // 按「字素簇中点」决定落点：点在 emoji / 组合字的前半段落到它左边，
+        // 后半段落到它右边；永远不会落进一个 cluster 内部。
         float prev = 0;
-        for (int i = lineStart; i < lineEnd; i++)
+        foreach (var cluster in TextGrapheme.Split(_textValue))
         {
-            float next = _text.GetTextSize(_textValue[lineStart..(i + 1)]).X;
+            if (cluster.Start < lineStart)
+                continue;
+            if (cluster.Start >= lineEnd)
+                break;
+
+            int end = Math.Min(cluster.End, lineEnd);
+            float next = _text.GetTextSize(_textValue[lineStart..end]).X;
             if (x < (prev + next) * 0.5f)
-                return i;
+                return cluster.Start;
             prev = next;
         }
 

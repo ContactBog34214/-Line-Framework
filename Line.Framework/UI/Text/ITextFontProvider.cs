@@ -12,8 +12,8 @@ namespace Line.Framework.UI.Text;
 public interface ITextFontProvider
 {
     /// <summary>首选字体（用于行高 / ascender 等块级度量）；没有可用字体时为 <c>null</c>。</summary>
-    Font FirstFont { get; }
+    ITextFont FirstFont { get; }
 
-    /// <summary>为指定字符选择字体；找不到时返回 <c>null</c>。</summary>
-    Font SelectFont(char c);
+    /// <summary>为指定码位选择字体；找不到时返回 <c>null</c>。</summary>
+    ITextFont SelectFont(int codepoint);
 }

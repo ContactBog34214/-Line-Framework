@@ -106,6 +106,7 @@ public class ResourceManager : IDisposable
     readonly ConcurrentDictionary<string, int> Pins = [];
 
     readonly ConcurrentDictionary<string, ResourceType> Types = [];
+    readonly ConcurrentDictionary<string, string> Aliases = [];
     readonly Stopwatch sw = new();
 
     private readonly object timerGate = new();
@@ -239,6 +240,8 @@ public class ResourceManager : IDisposable
     {
         if (id == null)
             return default;
+
+        id = ResolveAlias(id);
         if (!Resources.TryGetValue(id, out var obj))
         {
             return default;
@@ -309,8 +312,7 @@ public class ResourceManager : IDisposable
     public ResourceLease AcquireLease(string id) => Pin(id) ? new ResourceLease(this, id) : null;
 
     /// <summary>当前外部引用数（诊断用）。</summary>
-    public int GetPinCount(string id) =>
-        id != null && Pins.TryGetValue(id, out var n) ? n : 0;
+    public int GetPinCount(string id) => id != null && Pins.TryGetValue(id, out var n) ? n : 0;
 
     /// <summary>刷新“最后取用时间”，不改变使用次数。</summary>
     private void Touch(string id)
@@ -449,9 +451,7 @@ public class ResourceManager : IDisposable
 
         if (Dispatcher is { } dispatch)
         {
-            var tcs = new TaskCompletionSource(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
             dispatch(() =>
             {
@@ -597,6 +597,22 @@ public class ResourceManager : IDisposable
     /// </summary>
     /// <param name="构建器ID"></param>
     /// <param name="构建器对象"></param>
+    /// <summary>
+    /// 给资源登记别名（例如字体家族名 → 字体资源 id）。
+    /// <para>已存在同名别名时保留旧值并返回 <c>false</c>。</para>
+    /// </summary>
+    public bool AddAlias(string alias, string resourceId)
+    {
+        if (string.IsNullOrEmpty(alias) || string.IsNullOrEmpty(resourceId))
+            return false;
+
+        return Aliases.TryAdd(alias, resourceId);
+    }
+
+    /// <summary>把别名解析成真实资源 id；没有别名时原样返回。</summary>
+    public string ResolveAlias(string id) =>
+        id != null && Aliases.TryGetValue(id, out var target) ? target : id;
+
     public virtual void AddType(string id, ResourceType t)
     {
         if (t == null)

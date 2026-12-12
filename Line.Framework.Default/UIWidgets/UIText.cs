@@ -24,15 +24,15 @@ public enum Alignment
 /// 新体系的 <see cref="UI.UIWidget"/> 没有 children，硬拆成容器反而要处理绘制顺序。
 /// </para>
 /// <para>
-/// 字形纹理用 <see cref="Font.GetFontTexture"/> 取，它内部是<b>同步</b>的
-/// （返回 <c>Task.FromResult</c>，没有真正的 await），所以在 <c>BuildContent</c> 里
-/// 直接取值不会死锁。字体资源本身没加载好时置 <c>ContentIncomplete</c>，下一帧再来。
+/// 整形与字形纹理由 Default 的 <see cref="Font"/>（HarfBuzz + Skia）同步完成：
+/// 在 <c>BuildContent</c> 里直接取值不会死锁。字体资源没加载好时置
+/// <c>ContentIncomplete</c>，下一帧再来。
 /// </para>
 /// </summary>
 public sealed class UIText : UIWidget, ITextFontProvider
 {
     private readonly ResourceManager _rm;
-    private readonly ConcurrentDictionary<char, Font> _charCache = new();
+    private readonly ConcurrentDictionary<int, Font> _charCache = new();
 
     /// <summary>断行/对齐/度量都在 Core 的排版器里，控件只负责提供字体与写顶点。</summary>
     private readonly ITextLayout _layout;
@@ -155,9 +155,9 @@ public sealed class UIText : UIWidget, ITextFontProvider
     /// <summary>当前使用的排版器（诊断/替换用）。</summary>
     public ITextLayout Layout => _layout;
 
-    Font ITextFontProvider.FirstFont => FirstLoadedFont();
+    ITextFont ITextFontProvider.FirstFont => FirstLoadedFont();
 
-    Font ITextFontProvider.SelectFont(char c) => SelectFont(c);
+    ITextFont ITextFontProvider.SelectFont(int codepoint) => SelectFont(codepoint);
 
     private static TextAlignment ToCore(Alignment alignment) =>
         alignment switch
@@ -245,9 +245,7 @@ public sealed class UIText : UIWidget, ITextFontProvider
     /// </summary>
     /// <param name="scale">倍数，例如 1.5f 表示放大 50%</param>
     public void SetDisplayScale(float scale) =>
-        DisplaySize = new DynamicValue<float?>(
-            BuildFontSize * MathF.Max(scale, 0.01f)
-        );
+        DisplaySize = new DynamicValue<float?>(BuildFontSize * MathF.Max(scale, 0.01f));
 
     /// <summary>文本内容。</summary>
     public DynamicValue<string> Text
@@ -385,9 +383,9 @@ public sealed class UIText : UIWidget, ITextFontProvider
     /// <summary>已报过错的字体 id（避免 1kHz 刷屏）。</summary>
     private readonly HashSet<string> _reportedIds = [];
 
-    private Font SelectFont(char c)
+    private Font SelectFont(int codepoint)
     {
-        if (_charCache.TryGetValue(c, out var cached))
+        if (_charCache.TryGetValue(codepoint, out var cached))
             return cached;
 
         foreach (var id in _fontId)
@@ -396,10 +394,10 @@ public sealed class UIText : UIWidget, ITextFontProvider
                 continue;
 
             var candidate = TryGetFont(id);
-            if (candidate == null || !candidate.HasGlyph(c))
+            if (candidate == null || !candidate.HasGlyph(codepoint))
                 continue;
 
-            _charCache.TryAdd(c, candidate);
+            _charCache.TryAdd(codepoint, candidate);
             return candidate;
         }
 
@@ -443,8 +441,7 @@ public sealed class UIText : UIWidget, ITextFontProvider
         _layout.AscentOvershoot(line, BuildOptions(Vector2.Zero, Vector2.Zero)) * DisplayScale;
 
     /// <summary>构建空间的行距。</summary>
-    private float BuildLineStep() =>
-        _layout.LineStep(BuildOptions(Vector2.Zero, Vector2.Zero));
+    private float BuildLineStep() => _layout.LineStep(BuildOptions(Vector2.Zero, Vector2.Zero));
 
     /// <summary>行与行之间的 baseline 前进量（显示空间）。</summary>
     public float GetLineStep() => BuildLineStep() * DisplayScale;
@@ -460,11 +457,7 @@ public sealed class UIText : UIWidget, ITextFontProvider
 
     /// <summary>第 <paramref name="index"/> 个字符之前的插入点位置（显示空间）。</summary>
     public Vector2 GetWhereIndexCharIs(string text, int index) =>
-        _layout.IndexPosition(
-            text,
-            index,
-            BuildOptions(Vector2.Zero, Vector2.Zero)
-        ) * DisplayScale;
+        _layout.IndexPosition(text, index, BuildOptions(Vector2.Zero, Vector2.Zero)) * DisplayScale;
 
     /// <summary>
     /// 按控件宽度自动换行（只用字体度量，不建字形纹理）。
@@ -554,13 +547,24 @@ public sealed class UIText : UIWidget, ITextFontProvider
         }
 
         var col = color.Value;
+
+        // 彩色字形（emoji / COLR）自带 RGB，顶点色只能保留 alpha；
+        // 否则文字颜色会把它们乘成单色。
+        var colorGlyphCol = new RgbaFloat(1f, 1f, 1f, col.A);
+
         foreach (var glyph in _layoutResult.Glyphs)
         {
             // 唯一一处换算到显示空间：位置与尺寸一起乘。
+            //
+            // 位置吸附到整数像素：HarfBuzz 的 advance 是小数，字形落在半像素上时
+            // 线性采样会把笔画拆到相邻两像素，表现为某个字明显发灰、发虚。
+            var position = glyph.Position * displayScale;
+            position = new Vector2(MathF.Round(position.X), MathF.Round(position.Y));
+
             writer.Quad(
-                glyph.Position * displayScale,
+                position,
                 glyph.Size * displayScale,
-                col,
+                glyph.Glyph.IsColor ? colorGlyphCol : col,
                 glyph.Glyph.ResourceSet
             );
         }

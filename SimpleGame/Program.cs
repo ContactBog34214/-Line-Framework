@@ -14,10 +14,12 @@ using Line.Framework.Default.UIWidgets;
 using Line.Framework.Default.UIWidgets.Virtual;
 using Line.Framework.Graphics;
 using Line.Framework.IO;
+using Line.Framework.Resource;
 using Line.Framework.Resource.Graphic;
 using Line.Framework.Types;
 using Line.Framework.UI;
 using SDL3;
+using SkiaSharp;
 using StbImageSharp;
 using Stopwatch = Line.Framework.Types.Stopwatch;
 
@@ -83,7 +85,7 @@ public static class SimpleGameMain
     static readonly float UpdatePerSecond = 1000f;
     static readonly float FramePerSecond = 960f;
 
-    static readonly List<string> Fonts = ["GenJyuuGothic", "Noto"];
+    static readonly List<string> Fonts = [];
 
     /// <summary>是否用 <c>ShaderContainer</c> 包住旋转组合（<c>--shaderContainer</c>）。</summary>
     static bool useShaderContainer;
@@ -330,37 +332,7 @@ void main()
         );
 
         var res = resourceModule.Resource;
-        var steps = new (string Type, string Id, string Asset)[]
-        {
-            ("Font", "Mono", "SimpleGame.assets.CascadiaMono.ttf"),
-            ("Font", "GenJyuuGothic", "SimpleGame.assets.GenJyuuGothic-Normal-2.ttf"),
-            ("Font", "Noto", "SimpleGame.assets.NotoSansSC.ttf"),
-            ("Image", "Icon", "SimpleGame.assets.-L-F.png"),
-            ("Image", "Cursor", "SimpleGame.assets.cursor.png"),
-        };
-
-        foreach (var (type, id, asset) in steps)
-        {
-            app.Invoke(
-                () =>
-                {
-                    Stream? stream = asset.EndsWith(".png")
-                        ? ConvertImageStream(assembly.GetManifestResourceStream(asset))
-                        : assembly.GetManifestResourceStream(asset);
-
-                    res.Create(type, id, stream).GetAwaiter().GetResult();
-
-                    // Create 只登记流；真正的解析/上传由 GetResource 触发。
-                    // 必须在这里“摸一次”，否则第一次被 UI 取用时才懒加载 ——
-                    // 那会发生在渲染线程上，把装载耗时摊进帧时间。
-                    if (type == "Font")
-                        res.GetResource<Font>(id).GetAwaiter().GetResult();
-                    else
-                        res.GetResource<ResourceSetArg>(id).GetAwaiter().GetResult();
-                },
-                $"load resource {type}/{id}"
-            );
-        }
+        app.Invoke(() => AutoLoadAssets(res, assembly), "load assets");
 
         Log.Debug("Loaded Font / Image");
 
@@ -890,7 +862,7 @@ void main()
             new UIImage(res)
             {
                 Name = "SpinnerImage",
-                TextureId = "Icon",
+                TextureId = "-L-F",
                 Position = new Coord2(new Vector2(20), Vector2.Zero),
                 Size = new Coord2(new Vector2(SpinnerBoxSize - 40), Vector2.Zero),
                 TouchMode = TouchMode.None,
@@ -1077,7 +1049,7 @@ void main()
         // Position.scale 是指“父尺寸的百分比”，(1,0) 是右上角、(1,1) 是右下角；
         // Origin 决定 Position 指向自身的哪个点 —— (1,0) 右对齐、(1,1) 右下角。
         // 早先两张都写成 Origin(1,1)+右下半区，结果完全重叠、上面那张被盖住。
-        var mono = new List<string> { "Mono" };
+        var mono = new List<string> { "Cascadia Mono" };
 
         var renderChart = new PerformanceChart(
             res,
@@ -1340,7 +1312,7 @@ void main()
         var cursor = new UIImage(res)
         {
             Name = "Cursor",
-            TextureId = "Cursor",
+            TextureId = "cursor",
             Size = new Coord2(new Vector2(28), Vector2.Zero),
             Origin = new Vector2(0.5f, 0.5f),
             TouchMode = TouchMode.None,
@@ -1530,6 +1502,84 @@ void main()
         ui.MouseSpeedScale = 1f;
 
         ui.Scale = 1f;
+    }
+
+    /// <summary>
+    /// 扫描程序集里的 <c>assets/*.png</c> 和 <c>assets/*.ttf</c>：
+    /// png → Image，ttf/otf → Font；字体同时登记「family name → 资源 id」别名。
+    /// </summary>
+    private static void AutoLoadAssets(ResourceManager res, Assembly assembly)
+    {
+        var assets = assembly
+            .GetManifestResourceNames()
+            .Where(n => n.StartsWith("SimpleGame.assets.", StringComparison.Ordinal))
+            .OrderBy(n => n, StringComparer.Ordinal);
+
+        var families = new List<string>();
+        var seenFamilies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var asset in assets)
+        {
+            const string prefix = "SimpleGame.assets.";
+            string file = asset[prefix.Length..];
+            string ext = Path.GetExtension(file).ToLowerInvariant();
+            if (ext is not ".png" and not ".ttf" and not ".otf")
+                continue;
+
+            string id = Path.GetFileNameWithoutExtension(file);
+
+            using var raw = assembly.GetManifestResourceStream(asset);
+            if (raw == null)
+                continue;
+
+            if (ext == ".png")
+            {
+                res.Create("Image", id, ConvertImageStream(raw)).GetAwaiter().GetResult();
+                res.GetResource<ResourceSetArg>(id).GetAwaiter().GetResult();
+                Log.Debug($"[Assets] image '{id}' <- {asset}");
+                continue;
+            }
+
+            using var buffer = new MemoryStream();
+            raw.CopyTo(buffer);
+            byte[] bytes = buffer.ToArray();
+
+            string family;
+            using (var data = SKData.CreateCopy(bytes))
+            using (var typeface = SKTypeface.FromData(data))
+                family = typeface?.FamilyName ?? string.Empty;
+
+            if (string.IsNullOrWhiteSpace(family) || !seenFamilies.Add(family))
+            {
+                Log.Warning($"[Assets] skip font '{asset}' (family='{family}' already loaded)");
+                continue;
+            }
+
+            res.Create("Font", id, new MemoryStream(bytes)).GetAwaiter().GetResult();
+            res.GetResource<Font>(id).GetAwaiter().GetResult();
+            res.AddAlias(family, id);
+
+            families.Add(family);
+            Log.Debug($"[Assets] font '{family}' <- {asset} (resource id '{id}')");
+        }
+
+        // 常用字体排前面；其余（含 emoji）随后补上。
+        string[] preferred = ["Gen Jyuu Gothic", "Noto Sans SC", "Cascadia Mono", "SN Pro"];
+        Fonts.Clear();
+
+        foreach (var family in preferred)
+        {
+            if (families.Contains(family, StringComparer.OrdinalIgnoreCase))
+                Fonts.Add(family);
+        }
+
+        foreach (var family in families)
+        {
+            if (!Fonts.Contains(family, StringComparer.OrdinalIgnoreCase))
+                Fonts.Add(family);
+        }
+
+        Log.Info($"[Assets] fonts: {string.Join(", ", Fonts.Select(f => $"'{f}'"))}");
     }
 
     public static Stream ConvertImageStream(Stream img)
