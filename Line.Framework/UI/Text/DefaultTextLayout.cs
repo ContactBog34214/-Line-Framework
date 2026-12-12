@@ -47,6 +47,8 @@ public sealed class DefaultTextLayout : ITextLayout
 
             runFont.Shape(line, runStart, length, fs, scratch);
 
+            // HarfBuzz 的输出已经是视觉顺序：RTL 文本的 cluster 会反向，
+            // 这里按左→右累加正好得到正确的视觉排列，不要再按 cluster 反转。
             float runX = 0f;
             foreach (var glyph in scratch)
             {
@@ -60,7 +62,7 @@ public sealed class DefaultTextLayout : ITextLayout
 
         foreach (var cluster in clusters)
         {
-            var font = options.Fonts.SelectFont(cluster.Codepoint);
+            var font = options.Fonts.SelectFont(line, cluster.Start, cluster.Length);
             if (!ReferenceEquals(font, runFont))
             {
                 Flush(cluster.Start);
@@ -132,7 +134,7 @@ public sealed class DefaultTextLayout : ITextLayout
 
     public Vector2 IndexPosition(string text, int index, in TextLayoutOptions options)
     {
-        if (string.IsNullOrEmpty(text))
+        if (string.IsNullOrEmpty(text) || First(options) == null)
             return Vector2.Zero;
 
         index = SnapIndex(text, index);
@@ -164,14 +166,14 @@ public sealed class DefaultTextLayout : ITextLayout
         {
             string element = source.Substring(cluster.Start, cluster.Length);
 
-            if (element == "\n")
+            if (element is "\n" or "\r\n")
             {
-                sb.Append('\n');
+                sb.Append(element);
                 current = 0f;
                 continue;
             }
 
-            var font = options.Fonts.SelectFont(cluster.Codepoint);
+            var font = options.Fonts.SelectFont(source, cluster.Start, cluster.Length);
             float advance = 0f;
 
             if (font != null)
@@ -213,14 +215,12 @@ public sealed class DefaultTextLayout : ITextLayout
             options,
             onGlyph: (font, glyph, x) =>
             {
-                var texture = font.GetGlyphTexture(glyph.GlyphId, fs);
-                if (texture == null || texture.Width == 0)
+                var bounds = font.GetGlyphBounds(glyph.GlyphId, fs);
+                if (bounds.IsEmpty)
                     return;
 
-                float scale = fs / MathF.Max(texture.FontSize, 1f);
-                float bearing = texture.BearingY * scale;
-                if (bearing < minBearingY)
-                    minBearingY = bearing;
+                if (bounds.BearingY < minBearingY)
+                    minBearingY = bounds.BearingY;
             }
         );
 
@@ -296,6 +296,27 @@ public sealed class DefaultTextLayout : ITextLayout
                     options,
                     onGlyph: (font, glyph, x) =>
                     {
+                        // 先用不建纹理的字形度量做剔除：长行里屏幕外的字形
+                        // 不应该被光栅化并永久留在字体缓存里。
+                        var bounds = font.GetGlyphBounds(glyph.GlyphId, fs);
+                        if (bounds.IsEmpty)
+                            return;
+
+                        var approxPos =
+                            new Vector2(
+                                lineOriginX + x + bounds.BearingX,
+                                lineY + glyph.OffsetY + bounds.BearingY
+                            ) + layoutOffset;
+
+                        if (approxPos.X > layoutSize.X)
+                            return;
+                        if (approxPos.X + bounds.Width < 0f)
+                            return;
+                        if (approxPos.Y + bounds.Height < 0f)
+                            return;
+                        if (approxPos.Y > layoutSize.Y)
+                            return;
+
                         var texture = font.GetGlyphTexture(glyph.GlyphId, fs);
                         if (texture == null)
                             return;
@@ -305,7 +326,7 @@ public sealed class DefaultTextLayout : ITextLayout
                         var buildPos =
                             new Vector2(
                                 lineOriginX + x + texture.BearingX * glyphScale,
-                                lineY - glyph.OffsetY + texture.BearingY * glyphScale
+                                lineY + glyph.OffsetY + texture.BearingY * glyphScale
                             ) + layoutOffset;
 
                         var buildGlyphSize = new Vector2(
@@ -313,14 +334,6 @@ public sealed class DefaultTextLayout : ITextLayout
                             texture.Height * glyphScale
                         );
 
-                        if (buildPos.X > layoutSize.X)
-                            return;
-                        if (buildPos.X + buildGlyphSize.X < 0f)
-                            return;
-                        if (buildPos.Y + buildGlyphSize.Y < 0f)
-                            return;
-                        if (buildPos.Y > layoutSize.Y)
-                            return;
                         if (texture.ResourceSet == null)
                             return;
 

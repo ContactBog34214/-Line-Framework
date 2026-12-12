@@ -34,6 +34,30 @@ public readonly struct ShapedGlyph
 /// 排版器需要的字体契约。具体实现（Skia + HarfBuzz）在默认后端，
 /// Core 只依赖这里的整形/度量/字形纹理接口。
 /// </summary>
+public readonly struct GlyphBounds
+{
+    public readonly float BearingX;
+    public readonly float BearingY;
+    public readonly float Width;
+    public readonly float Height;
+    public readonly bool IsEmpty;
+
+    public GlyphBounds(
+        float bearingX,
+        float bearingY,
+        float width,
+        float height,
+        bool isEmpty = false
+    )
+    {
+        BearingX = bearingX;
+        BearingY = bearingY;
+        Width = width;
+        Height = height;
+        IsEmpty = isEmpty;
+    }
+}
+
 public interface ITextFont
 {
     /// <summary>空格宽度（em 比例）。</summary>
@@ -47,6 +71,15 @@ public interface ITextFont
 
     /// <summary>字体是否有该码位的字形。</summary>
     bool HasGlyph(int codepoint);
+
+    /// <summary>字体是否包含彩色字形表（CBDT/COLR/sbix/SVG）。</summary>
+    bool HasColorGlyphs { get; }
+
+    /// <summary>
+    /// 取字形在指定字号下的度量（不创建纹理）。
+    /// <para>排版器用它先做视口剔除，避免为屏幕外的字形上传纹理。</para>
+    /// </summary>
+    GlyphBounds GetGlyphBounds(int glyphId, float pixelSize);
 
     /// <summary>
     /// 对 <paramref name="text"/> 的 [start, start+length) 做整形。

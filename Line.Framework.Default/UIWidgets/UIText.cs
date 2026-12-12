@@ -32,7 +32,7 @@ public enum Alignment
 public sealed class UIText : UIWidget, ITextFontProvider
 {
     private readonly ResourceManager _rm;
-    private readonly ConcurrentDictionary<int, Font> _charCache = new();
+    private readonly ConcurrentDictionary<string, Font> _charCache = new();
 
     /// <summary>断行/对齐/度量都在 Core 的排版器里，控件只负责提供字体与写顶点。</summary>
     private readonly ITextLayout _layout;
@@ -157,7 +157,8 @@ public sealed class UIText : UIWidget, ITextFontProvider
 
     ITextFont ITextFontProvider.FirstFont => FirstLoadedFont();
 
-    ITextFont ITextFontProvider.SelectFont(int codepoint) => SelectFont(codepoint);
+    ITextFont ITextFontProvider.SelectFont(string text, int start, int length) =>
+        SelectFont(text, start, length);
 
     private static TextAlignment ToCore(Alignment alignment) =>
         alignment switch
@@ -383,10 +384,29 @@ public sealed class UIText : UIWidget, ITextFontProvider
     /// <summary>已报过错的字体 id（避免 1kHz 刷屏）。</summary>
     private readonly HashSet<string> _reportedIds = [];
 
-    private Font SelectFont(int codepoint)
+    private Font SelectFont(string text, int start, int length)
     {
-        if (_charCache.TryGetValue(codepoint, out var cached))
+        if (length <= 0)
+            return null;
+
+        string cluster = text.Substring(start, length);
+
+        if (_charCache.TryGetValue(cluster, out var cached))
             return cached;
+
+        bool emojiPresentation = IsEmojiPresentation(cluster);
+
+        int codepoint;
+        try
+        {
+            codepoint = char.ConvertToUtf32(cluster, 0);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+
+        Font fallback = null;
 
         foreach (var id in _fontId)
         {
@@ -394,14 +414,53 @@ public sealed class UIText : UIWidget, ITextFontProvider
                 continue;
 
             var candidate = TryGetFont(id);
-            if (candidate == null || !candidate.HasGlyph(codepoint))
+            if (candidate == null)
                 continue;
 
-            _charCache.TryAdd(codepoint, candidate);
-            return candidate;
+            // 彩色呈现的序列（©️、1️⃣、ZWJ/国旗/肤色）必须优先交给
+            // 带彩色表的字体，即使前面的文字字体也有 base 字形。
+            if (emojiPresentation && candidate.HasColorGlyphs)
+            {
+                _charCache.TryAdd(cluster, candidate);
+                return candidate;
+            }
+
+            if (fallback == null && candidate.HasGlyph(codepoint))
+                fallback = candidate;
         }
 
-        return null;
+        // 没有彩色字体时退回能画 base 字形的字体（单色 emoji 字体等）。
+        if (fallback != null)
+            _charCache.TryAdd(cluster, fallback);
+
+        return fallback;
+    }
+
+    private static bool IsEmojiPresentation(string cluster)
+    {
+        bool emojiBase = false;
+
+        foreach (var rune in cluster.EnumerateRunes())
+        {
+            int v = rune.Value;
+
+            // VS16 / ZWJ / keycap / 肤色 / 国旗：明确是彩色序列。
+            if (
+                v == 0xFE0F
+                || v == 0x200D
+                || v == 0x20E3
+                || (v >= 0x1F3FB && v <= 0x1F3FF)
+                || (v >= 0x1F1E6 && v <= 0x1F1FF)
+            )
+                return true;
+
+            if (v >= 0x1F000 && v <= 0x1FAFF)
+                emojiBase = true;
+            else if (v >= 0x2600 && v <= 0x27BF)
+                emojiBase = true;
+        }
+
+        return emojiBase;
     }
 
     #endregion

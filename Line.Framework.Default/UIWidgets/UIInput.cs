@@ -955,6 +955,9 @@ public class UIInput : UIContainer
 
     private void DeleteSelectionOrBack()
     {
+        // 文本可能被程序化替换过，光标/选区端点可能落在新 cluster 内部。
+        ClampCursor();
+
         var (s, e) = Selection;
 
         if (s == e)
@@ -975,6 +978,8 @@ public class UIInput : UIContainer
     {
         if (!Focused || !Enabled || _root == null)
             return;
+
+        ClampCursor();
 
         bool shift = TryIsKeyDown(_root, KeyCode.LShift) || TryIsKeyDown(_root, KeyCode.RShift);
         bool ctrl = TryIsKeyDown(_root, KeyCode.LCtrl) || TryIsKeyDown(_root, KeyCode.RCtrl);
@@ -1000,6 +1005,7 @@ public class UIInput : UIContainer
 
             case KeyCode.Delete:
             {
+                ClampCursor();
                 var (ds, de) = Selection;
                 if (ds == de)
                 {
@@ -1095,8 +1101,8 @@ public class UIInput : UIContainer
 
     private void ClampCursor()
     {
-        _anchor = Math.Clamp(_anchor, 0, _textValue.Length);
-        _caretIndex = Math.Clamp(_caretIndex, 0, _textValue.Length);
+        _anchor = TextGrapheme.Snap(_textValue, _anchor);
+        _caretIndex = TextGrapheme.Snap(_textValue, _caretIndex);
     }
 
     private int StartOfLine(int index)

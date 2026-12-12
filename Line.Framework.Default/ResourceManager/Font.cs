@@ -44,6 +44,7 @@ public sealed class Font : ITextFont, IDisposable
 
     private readonly object gate = new();
     private readonly ConcurrentDictionary<(int GlyphId, int Size), FontTexture> textureCache = [];
+    private readonly ConcurrentDictionary<(int GlyphId, int Size), GlyphBounds> boundsCache = [];
     private readonly ConcurrentDictionary<int, SKFontMetrics> metricCache = [];
 
     private float spaceWidth = 0.25f;
@@ -143,6 +144,8 @@ public sealed class Font : ITextFont, IDisposable
         }
     }
 
+    public bool HasColorGlyphs => hasColorTables;
+
     public void Shape(string text, int start, int length, float pixelSize, List<ShapedGlyph> glyphs)
     {
         glyphs.Clear();
@@ -183,6 +186,67 @@ public sealed class Font : ITextFont, IDisposable
         }
     }
 
+    public GlyphBounds GetGlyphBounds(int glyphId, float pixelSize)
+    {
+        int rasterSize = Math.Max(1, (int)MathF.Ceiling(pixelSize));
+        var key = (glyphId, rasterSize);
+
+        if (boundsCache.TryGetValue(key, out var cached))
+            return cached;
+
+        if (!TryGetGlyphRect(glyphId, rasterSize, out var rect))
+        {
+            var empty = new GlyphBounds(0, 0, 0, 0, true);
+            boundsCache.TryAdd(key, empty);
+            return empty;
+        }
+
+        float scale = pixelSize / rasterSize;
+        var bounds = new GlyphBounds(
+            rect.Left * scale,
+            rect.Top * scale,
+            rect.Width * scale,
+            rect.Height * scale
+        );
+
+        boundsCache.TryAdd(key, bounds);
+        return bounds;
+    }
+
+    private bool TryGetGlyphRect(int glyphId, int rasterSize, out SKRect rect)
+    {
+        rect = default;
+
+        if (glyphId <= 0 || glyphId > ushort.MaxValue)
+            return false;
+
+        using var skFont = new SKFont(typeface, rasterSize)
+        {
+            Edging = SKFontEdging.Antialias,
+            Subpixel = true,
+            EmbeddedBitmaps = true,
+        };
+
+        using var paint = new SKPaint { Color = SKColors.White, IsAntialias = true };
+
+        ushort glyph = (ushort)glyphId;
+        SKRect[] bounds;
+        try
+        {
+            skFont.GetGlyphWidths(new ReadOnlySpan<ushort>(in glyph), out bounds, paint);
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (bounds == null || bounds.Length == 0)
+            return false;
+
+        rect = bounds[0];
+        return rect.Width > 0 && rect.Height > 0;
+    }
+
     public FontTexture GetGlyphTexture(int glyphId, float pixelSize)
     {
         int rasterSize = Math.Max(1, (int)MathF.Ceiling(pixelSize));
@@ -212,6 +276,9 @@ public sealed class Font : ITextFont, IDisposable
         if (glyphId <= 0 || glyphId > ushort.MaxValue)
             return EmptyGlyph(rasterSize, requestedSize);
 
+        if (!TryGetGlyphRect(glyphId, rasterSize, out var rect))
+            return EmptyGlyph(rasterSize, requestedSize);
+
         using var skFont = new SKFont(typeface, rasterSize)
         {
             Edging = SKFontEdging.Antialias,
@@ -222,20 +289,6 @@ public sealed class Font : ITextFont, IDisposable
         using var paint = new SKPaint { Color = SKColors.White, IsAntialias = true };
 
         ushort glyph = (ushort)glyphId;
-        SKRect[] bounds;
-        try
-        {
-            skFont.GetGlyphWidths(new ReadOnlySpan<ushort>(in glyph), out bounds, paint);
-        }
-        catch
-        {
-            return EmptyGlyph(rasterSize, requestedSize);
-        }
-
-        if (bounds == null || bounds.Length == 0)
-            return EmptyGlyph(rasterSize, requestedSize);
-
-        var rect = bounds[0];
         int width = Math.Max(0, (int)MathF.Ceiling(rect.Width));
         int height = Math.Max(0, (int)MathF.Ceiling(rect.Height));
 
@@ -271,7 +324,7 @@ public sealed class Font : ITextFont, IDisposable
 
         // 有彩色表（CBDT/COLR/sbix/SVG）的字体按彩色字形处理。
         // 不能只按 RGB 是否有色差判断：黑白 emoji（旗帜、符号）会漏判。
-        bool isColor = hasColorTables && HasOpaquePixels(pixels, width, height);
+        bool isColor = hasColorTables && HasColorPixels(pixels, width, height);
 
         var texture = CreateTexture(pixels, width, height);
         var resourceSet = dev.ResourceFactory.CreateResourceSet(
@@ -311,12 +364,22 @@ public sealed class Font : ITextFont, IDisposable
         return result;
     }
 
-    private static bool HasOpaquePixels(byte[] pixels, int width, int height)
+    private static bool HasColorPixels(byte[] pixels, int width, int height)
     {
+        // 单色字形是用白色 paint 渲染的：RGB 恒为 255，只有 alpha 变化。
+        // 彩色字形（含黑/白 emoji）会出现非白色像素或色差。
         int count = width * height;
         for (int i = 0; i < count; i++)
         {
-            if (pixels[i * 4 + 3] != 0)
+            int p = i * 4;
+            if (pixels[p + 3] == 0)
+                continue;
+
+            byte r = pixels[p];
+            byte g = pixels[p + 1];
+            byte b = pixels[p + 2];
+
+            if (r != g || g != b || r != 255 || g != 255 || b != 255)
                 return true;
         }
 
