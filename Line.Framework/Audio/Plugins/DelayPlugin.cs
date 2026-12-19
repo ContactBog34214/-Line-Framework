@@ -49,11 +49,12 @@ public sealed class DelayPlugin : AudioPlugin, IPcmAudioPlugin
         if (channels <= 0 || sampleRate <= 0)
             return;
 
+        // 延迟长度变化（变大或变小）都要重建延迟线；否则调小 DelayMs 后旧长度一直生效。
         int wantLength = Math.Max(1, (int)(sampleRate * delayMs / 1000f));
-        if (cachedSampleRate != sampleRate || lines.Length != channels || lineLength < wantLength)
+        if (cachedSampleRate != sampleRate || lines.Length != channels || lineLength != wantLength)
         {
             cachedSampleRate = sampleRate;
-            lineLength = Math.Max(wantLength, lineLength);
+            lineLength = wantLength;
             lines = new float[channels][];
             for (int c = 0; c < channels; c++)
                 lines[c] = new float[lineLength];

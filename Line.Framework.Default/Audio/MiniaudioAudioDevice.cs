@@ -20,6 +20,11 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
     private static readonly MiniaudioNative.NotifyCallback notifyCallback = OnNativeNotify;
 
     private readonly IntPtr context;
+
+    // 保护原生设备句柄：恢复线程、Dispose、Start/SimulateLost 不能同时操作同一个 ma_device。
+    // 锁顺序约定：需要同时持有 nativeGate 与 SyncRoot 时，只允许 nativeGate → SyncRoot。
+    private readonly object nativeGate = new();
+    private readonly object recoveryGate = new();
     private IntPtr nativeDevice;
     private GCHandle selfHandle;
     private volatile bool closing;
@@ -103,10 +108,13 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
     /// </summary>
     internal void Start()
     {
-        if (closing || nativeDevice == IntPtr.Zero)
-            return;
-        if (MiniaudioNative.lf_ma_device_start(nativeDevice) != 0)
-            throw new InvalidOperationException("miniaudio 启动设备失败。");
+        lock (nativeGate)
+        {
+            if (closing || nativeDevice == IntPtr.Zero)
+                return;
+            if (MiniaudioNative.lf_ma_device_start(nativeDevice) != 0)
+                throw new InvalidOperationException("miniaudio 启动设备失败。");
+        }
     }
 
     private static void OnNativeData(IntPtr userdata, IntPtr output, int frameCount)
@@ -158,15 +166,18 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
 
     private void StartRecoveryProbe()
     {
-        if (recoveryThread != null && recoveryThread.IsAlive)
-            return;
-
-        recoveryThread = new Thread(RecoveryLoop)
+        lock (recoveryGate)
         {
-            IsBackground = true,
-            Name = "MiniaudioAudioDevice.Recovery",
-        };
-        recoveryThread.Start();
+            if (recoveryThread != null && recoveryThread.IsAlive)
+                return;
+
+            recoveryThread = new Thread(RecoveryLoop)
+            {
+                IsBackground = true,
+                Name = "MiniaudioAudioDevice.Recovery",
+            };
+            recoveryThread.Start();
+        }
     }
 
     /// <summary>后台探测：定期尝试重启原生设备；失败则重开，成功即恢复。</summary>
@@ -192,37 +203,53 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
 
     private bool TryRecover()
     {
-        IntPtr handle = nativeDevice;
-        if (handle == IntPtr.Zero)
-            return false;
-
-        // 已停的设备再 start；成功后数据回调会继续渲染。
-        if (MiniaudioNative.lf_ma_device_start(handle) == 0)
-            return true;
-
-        // start 失败（例如设备被拔出后需重新打开）：重开一次再启动。
-        IntPtr reopened;
-        lock (System.SyncRoot)
+        lock (nativeGate)
         {
             if (closing || IsDisposed || nativeDevice == IntPtr.Zero)
                 return false;
-            MiniaudioNative.lf_ma_device_close(nativeDevice);
-            nativeDevice = IntPtr.Zero;
-            reopened = OpenNative();
-            nativeDevice = reopened;
-            if (reopened != IntPtr.Zero)
+
+            // 已停的设备再 start；成功后数据回调会继续渲染。
+            if (MiniaudioNative.lf_ma_device_start(nativeDevice) == 0)
+                return true;
+
+            // start 失败（例如设备被拔出后需重新打开）：摘掉旧句柄、关闭、重开一次。
+            IntPtr old;
+            lock (System.SyncRoot)
             {
-                if (openChannels > 0)
-                    Channels = openChannels;
-                if (openSampleRate > 0)
-                    SampleRate = openSampleRate;
+                old = nativeDevice;
+                nativeDevice = IntPtr.Zero;
             }
+            if (old != IntPtr.Zero)
+            {
+                MiniaudioNative.lf_ma_device_stop(old);
+                MiniaudioNative.lf_ma_device_close(old);
+            }
+
+            IntPtr reopened = OpenNative();
+            lock (System.SyncRoot)
+            {
+                nativeDevice = reopened;
+                if (reopened != IntPtr.Zero)
+                {
+                    if (openChannels > 0)
+                        Channels = openChannels;
+                    if (openSampleRate > 0)
+                        SampleRate = openSampleRate;
+                }
+            }
+
+            if (reopened == IntPtr.Zero)
+                return false;
+
+            bool started = MiniaudioNative.lf_ma_device_start(reopened) == 0;
+            if (!started)
+            {
+                lock (System.SyncRoot)
+                    nativeDevice = IntPtr.Zero;
+                MiniaudioNative.lf_ma_device_close(reopened);
+            }
+            return started;
         }
-
-        if (reopened == IntPtr.Zero)
-            return false;
-
-        return MiniaudioNative.lf_ma_device_start(reopened) == 0;
     }
 
     private unsafe void RenderNative(IntPtr output, int frameCount)
@@ -233,7 +260,7 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
         var sys = System;
         lock (sys.SyncRoot)
         {
-            if (closing || IsDisposed || IsLost || nativeDevice == IntPtr.Zero)
+            if (closing || IsDisposed || IsLost)
                 return;
 
             int needed = frameCount * Channels;
@@ -257,9 +284,11 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
     {
         if (closing || IsDisposed || IsLost)
             return;
-        IntPtr handle = nativeDevice;
-        if (handle != IntPtr.Zero)
-            MiniaudioNative.lf_ma_device_stop(handle);
+        lock (nativeGate)
+        {
+            if (closing || nativeDevice != IntPtr.Zero)
+                MiniaudioNative.lf_ma_device_stop(nativeDevice);
+        }
         OnLostDetected();
     }
 
@@ -269,27 +298,28 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
         IntPtr handle;
         GCHandle handleRef;
 
-        // 先置关闭标记并摘出原生句柄，再在锁外 stop/close：
-        // 回调也要拿系统锁，握着锁等 miniaudio 停设备会与回调互等。
-        lock (sys.SyncRoot)
+        // 在 nativeGate 内完成「摘句柄 + stop/close」，与恢复线程的 start/close 串行化
+        // （避免 ma_device_start 与 ma_device_uninit 并发）。不持有 SyncRoot 调用 stop：
+        // 数据回调要拿 SyncRoot，握着 SyncRoot 等停设备会与回调互等。
+        lock (nativeGate)
         {
             closing = true;
             handle = nativeDevice;
-            nativeDevice = IntPtr.Zero;
+            lock (sys.SyncRoot)
+                nativeDevice = IntPtr.Zero;
             handleRef = selfHandle;
             selfHandle = default;
+
+            if (handle != IntPtr.Zero)
+            {
+                MiniaudioNative.lf_ma_device_stop(handle);
+                MiniaudioNative.lf_ma_device_close(handle);
+            }
+            if (handleRef.IsAllocated)
+                handleRef.Free();
         }
 
         sys.EndLostClock(this);
-
-        if (handle != IntPtr.Zero)
-        {
-            MiniaudioNative.lf_ma_device_stop(handle);
-            MiniaudioNative.lf_ma_device_close(handle);
-        }
-        if (handleRef.IsAllocated)
-            handleRef.Free();
-
         base.Dispose();
     }
 }

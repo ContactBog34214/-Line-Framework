@@ -60,6 +60,9 @@ internal static class MiniaudioNative
     internal const int NotifyInterruptionEnded = 4;
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void lf_ma_device_set_userdata(IntPtr device, IntPtr userdata);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int lf_ma_device_start(IntPtr device);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]

@@ -1,3 +1,4 @@
+using Line.Framework.Default.App.Modules.Audio;
 using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Resource;
 using Line.Framework.Resource.Graphic;
@@ -79,6 +80,11 @@ namespace Line.Framework.Default.App.Modules.Resource
             var gpuThread = gpu.Thread;
             if (gpuThread != null)
                 Resource.Dispatcher = work => gpuThread.Post(work);
+
+            // 音频类型归 AudioModule：它可能先于本模块 Init（那时它找不到 ResourceModule）。
+            // 这里反过来补注册一次，使两模块的添加顺序不再影响 "Audio" 类型是否存在。
+            if (TargetApplication.TryGetModule<AudioModule>(out var audio) && audio.Inited)
+                audio.TryRegisterResourceType();
 
             if (!RegisterDefaultTypes)
                 return;

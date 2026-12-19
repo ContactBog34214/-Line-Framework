@@ -14,9 +14,9 @@ public class VirtualAudioInput : IAudioInput
     /// <summary>输入自己的锁（状态 + 环缓冲 + 电平），与系统混音锁独立，避免回调/流读取死锁。</summary>
     protected readonly object Gate = new();
 
-    private readonly InputRingBuffer ring;
+    private InputRingBuffer ring;
     private readonly List<IAudioPlugin> plugins = new();
-    private readonly float[] peaks;
+    private float[] peaks;
 
     private AudioDeviceState state = AudioDeviceState.Active;
     private bool running;
@@ -31,9 +31,9 @@ public class VirtualAudioInput : IAudioInput
 
     public AudioDeviceInfo Info { get; protected set; }
 
-    public int ChannelCount { get; }
+    public int ChannelCount { get; protected set; }
 
-    public int SampleRate { get; }
+    public int SampleRate { get; protected set; }
 
     public AudioDeviceState State
     {
@@ -111,6 +111,28 @@ public class VirtualAudioInput : IAudioInput
         SampleRate = sampleRate;
         ring = new InputRingBuffer(channels, capacityFrames);
         peaks = new float[channels];
+    }
+
+    /// <summary>
+    /// 更新实际协商到的采集格式（声道数/采样率）。用于后端起设备时才知道真实格式的场景
+    /// （例如自动格式：单声道麦克风）。环缓冲与电平表按新格式重建。
+    /// </summary>
+    protected void ApplyFormat(int channels, int sampleRate)
+    {
+        if (channels <= 0)
+            channels = 1;
+        if (sampleRate <= 0)
+            return;
+
+        lock (Gate)
+        {
+            if (channels == ChannelCount && sampleRate == SampleRate)
+                return;
+            ChannelCount = channels;
+            SampleRate = sampleRate;
+            ring = new InputRingBuffer(channels, 48000 * 2);
+            peaks = new float[channels];
+        }
     }
 
     public void Start()
@@ -339,6 +361,12 @@ public class VirtualAudioInput : IAudioInput
         private readonly VirtualAudioInput input;
         private float[] floatScratch = [];
 
+        // 字节队列：PollRead 请求的字节数可能不是整帧（例如 3 字节），
+        // 从环缓冲按整帧取到的字节放这里，下次继续吐，避免「凑不齐一帧就永远等」。
+        private byte[] queue = [];
+        private int qHead;
+        private int qTail;
+
         public InputStream(VirtualAudioInput input) => this.input = input;
 
         public override bool CanRead => true;
@@ -363,12 +391,16 @@ public class VirtualAudioInput : IAudioInput
 
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
+        public override int Read(byte[] buffer, int offset, int count) =>
+            Read(buffer.AsSpan(offset, count));
+
         public bool IsEnded
         {
             get
             {
                 lock (input.Gate)
-                    return input.disposed || (!input.running && input.ring.FramesAvailable == 0);
+                    return input.disposed
+                        || (!input.running && input.ring.FramesAvailable == 0 && qHead == qTail);
             }
         }
 
@@ -381,27 +413,76 @@ public class VirtualAudioInput : IAudioInput
 
                 input.PumpVirtualClock();
 
-                int frameBytes = input.ChannelCount * sizeof(float);
-                int maxFrames = destination.Length / frameBytes;
-                if (maxFrames <= 0)
+                if (destination.Length == 0)
                     return 0;
 
-                int needFloats = maxFrames * input.ChannelCount;
+                FillQueueLocked(destination.Length);
+
+                int available = qTail - qHead;
+                if (available <= 0)
+                    return 0;
+
+                int n = Math.Min(destination.Length, available);
+                queue.AsSpan(qHead, n).CopyTo(destination);
+                qHead += n;
+                if (qHead == qTail)
+                {
+                    qHead = 0;
+                    qTail = 0;
+                }
+                else if (qHead > 4096 && qHead * 2 > queue.Length)
+                {
+                    // 压缩队列头部，避免缓慢增长
+                    int rest = qTail - qHead;
+                    Buffer.BlockCopy(queue, qHead, queue, 0, rest);
+                    qHead = 0;
+                    qTail = rest;
+                }
+                return n;
+            }
+        }
+
+        /// <summary>从环缓冲取帧补进字节队列，直到队列至少 minBytes 字节或环缓冲暂时没有数据。</summary>
+        private void FillQueueLocked(int minBytes)
+        {
+            int frameBytes = input.ChannelCount * sizeof(float);
+            if (frameBytes <= 0)
+                return;
+
+            while (qTail - qHead < minBytes)
+            {
+                int needBytes = minBytes - (qTail - qHead);
+                int needFrames = (needBytes + frameBytes - 1) / frameBytes;
+                if (needFrames <= 0)
+                    break;
+
+                int needFloats = needFrames * input.ChannelCount;
                 if (floatScratch.Length < needFloats)
                     floatScratch = new float[needFloats];
 
                 int frames = input.ring.Read(floatScratch.AsSpan(0, needFloats));
                 if (frames <= 0)
-                    return 0;
+                    break;
 
                 int bytes = frames * frameBytes;
-                MemoryMarshal.AsBytes(floatScratch.AsSpan(0, frames * input.ChannelCount)).CopyTo(destination);
-                return bytes;
+                if (qTail + bytes > queue.Length)
+                {
+                    int rest = qTail - qHead;
+                    if (qHead > 0)
+                    {
+                        Buffer.BlockCopy(queue, qHead, queue, 0, rest);
+                        qHead = 0;
+                        qTail = rest;
+                    }
+                    if (qTail + bytes > queue.Length)
+                        Array.Resize(ref queue, Math.Max(qTail + bytes, queue.Length * 2 + 1024));
+                }
+
+                MemoryMarshal.AsBytes(floatScratch.AsSpan(0, frames * input.ChannelCount))
+                    .CopyTo(queue.AsSpan(qTail));
+                qTail += bytes;
             }
         }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            Read(buffer.AsSpan(offset, count));
 
         public override int Read(Span<byte> destination)
         {

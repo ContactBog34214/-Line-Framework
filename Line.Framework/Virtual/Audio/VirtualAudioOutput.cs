@@ -11,8 +11,9 @@ public sealed class VirtualAudioOutput : IAudioOutput
     private readonly SoftwareAudioSystem system;
     private readonly VirtualAudioDevice[] devices;
     private readonly List<VirtualAudioGroup> rootGroups = new();
-    private readonly InputRingBuffer[] followerQueues; // [0] = 主设备（null），其余为跟随设备的待播队列
+    private readonly InputRingBuffer[] followerQueues; // 多输出时各设备的待播队列（时钟设备的那个位置为空）
     private readonly float[] peaks;
+    private int clockIndex; // 多输出时当前「时钟设备」下标（触发混音并填队列；默认 0，主设备丢失时切到存活设备）
     private float[] scratch = [];
     private bool disposed;
 
@@ -59,10 +60,11 @@ public sealed class VirtualAudioOutput : IAudioOutput
 
         if (devices.Length > 1)
         {
-            // 多输出：设备 0 当「时钟主设备」触发混音，其余设备回调从各自队列取同一份结果。
+            // 多输出：时钟设备（默认 0）触发混音，其余设备回调从各自队列取同一份结果。
             followerQueues = new InputRingBuffer[devices.Length];
-            for (int i = 1; i < devices.Length; i++)
+            for (int i = 0; i < devices.Length; i++)
                 followerQueues[i] = new InputRingBuffer(ChannelCount, SampleRate / 2);
+            clockIndex = 0;
         }
     }
 
@@ -114,7 +116,7 @@ public sealed class VirtualAudioOutput : IAudioOutput
             frames = SampleRate;
         if (scratch.Length < frames * ChannelCount)
             scratch = new float[frames * ChannelCount];
-        RenderInto(scratch.AsSpan(), frames);
+        RenderInto(scratch.AsSpan(), frames, applyDeviceVolume: true);
     }
 
     /// <summary>
@@ -124,13 +126,17 @@ public sealed class VirtualAudioOutput : IAudioOutput
     public void Render(Span<float> buffer, int frames)
     {
         lock (system.Sync)
-            RenderInto(buffer, frames);
+            RenderInto(buffer, frames, applyDeviceVolume: true);
     }
 
     /// <summary>
     /// 某个设备回调拉取一个块（多输出时按设备扇出）：
-    /// 设备 0（主设备）触发混音并把结果同时写入跟随设备的队列；
+    /// 当前时钟设备触发混音并把结果同时写入其余设备的队列；
     /// 跟随设备只从自己的队列取同一份数据，不会重复推进混音状态。
+    /// <para>
+    /// 时钟设备丢失时会自动切到第一个空闲（Active）的设备；全部设备都不可用时返回静音，
+    /// 由 <see cref="SilentClock"/> 推进混音树。
+    /// </para>
     /// </summary>
     public void RenderFor(IAudioDevice device, Span<float> buffer, int frames)
     {
@@ -140,9 +146,9 @@ public sealed class VirtualAudioOutput : IAudioOutput
             if (buffer.Length < needed)
                 throw new ArgumentException("目标缓冲长度不足。", nameof(buffer));
 
-            if (followerQueues == null)
+            if (disposed)
             {
-                RenderInto(buffer, frames);
+                buffer[..needed].Clear();
                 return;
             }
 
@@ -153,11 +159,37 @@ public sealed class VirtualAudioOutput : IAudioOutput
                 return;
             }
 
-            if (index == 0)
+            if (followerQueues == null)
             {
-                RenderInto(buffer, frames);
-                for (int i = 1; i < followerQueues.Length; i++)
+                // 单设备：设备不可用（丢失）时不渲染 —— 由静音时钟负责推进。
+                if (devices[0] is VirtualAudioDevice d && d.State != AudioDeviceState.Active)
+                {
+                    buffer[..needed].Clear();
+                    return;
+                }
+                RenderInto(buffer, frames, applyDeviceVolume: true);
+                return;
+            }
+
+            // 多输出：选时钟设备（优先保持当前时钟若仍 Active；否则第一个 Active 的设备）
+            int active = PickClockIndex();
+            if (active < 0)
+            {
+                buffer[..needed].Clear();
+                return;
+            }
+            if (active != clockIndex)
+                SwitchClock(active);
+
+            if (index == clockIndex)
+            {
+                RenderInto(buffer, frames, applyDeviceVolume: true);
+                for (int i = 0; i < followerQueues.Length; i++)
+                {
+                    if (i == clockIndex)
+                        continue;
                     followerQueues[i].Write(buffer[..needed]);
+                }
             }
             else
             {
@@ -165,11 +197,63 @@ public sealed class VirtualAudioOutput : IAudioOutput
                 int consumed = framesRead * ChannelCount;
                 if (consumed < needed)
                     buffer[consumed..needed].Clear();
+
+                // 每个设备自己的音量：在出队后乘上，与共享混音/其它设备互不影响。
+                float devGain = DeviceVolume(index);
+                if (devGain != 1f)
+                {
+                    for (int i = 0; i < needed; i++)
+                        buffer[i] *= devGain;
+                }
             }
         }
     }
 
-    private void RenderInto(Span<float> target, int frames)
+    private static float ClampGain(float v) => float.IsNaN(v) ? 1f : Math.Clamp(v, 0f, 1f);
+
+    private float DeviceVolume(int index)
+    {
+        var d = devices[index];
+        return d != null ? ClampGain(d.Volume.Value) : 1f;
+    }
+
+    private int PickClockIndex()
+    {
+        if (devices[clockIndex] is VirtualAudioDevice current && current.State == AudioDeviceState.Active)
+            return clockIndex;
+        for (int i = 0; i < devices.Length; i++)
+            if (devices[i] is VirtualAudioDevice d && d.State == AudioDeviceState.Active)
+                return i;
+        return -1;
+    }
+
+    private void SwitchClock(int index)
+    {
+        clockIndex = index;
+        // 换时钟设备：旧队列里的数据是按旧的时钟节奏填的，清掉避免错位
+        for (int i = 0; i < followerQueues.Length; i++)
+            followerQueues[i].Clear();
+    }
+
+    /// <summary>
+    /// 设备丢失时的静音时钟推进：只有该输出<b>没有任何活跃设备</b>（全部丢失 / 单设备丢失）时才推进，
+    /// 否则让活跃设备的回调正常驱动（避免同一棵混音树被推进两次）。
+    /// </summary>
+    public void SilentClock(double dt)
+    {
+        lock (system.Sync)
+        {
+            if (disposed)
+                return;
+
+            if (followerQueues != null && PickClockIndex() >= 0)
+                return; // 还有活跃设备当主时钟，不要在这里重复推进
+
+            Mix(dt);
+        }
+    }
+
+    private void RenderInto(Span<float> target, int frames, bool applyDeviceVolume = false)
     {
         int ch = ChannelCount;
         int needed = frames * ch;
@@ -189,14 +273,18 @@ public sealed class VirtualAudioOutput : IAudioOutput
         foreach (var g in rootGroups.ToArray())
             g.MixInto(scratch, frames, SampleRate);
 
-        float gain = Math.Clamp(Volume.Value, 0f, 1f);
+        float gain = ClampGain(Volume.Value);
+        // 单设备 / 时钟设备：Output 根增益 × 该设备音量（设备级输出音量叠加在根增益之后）
+        float devGain = applyDeviceVolume ? DeviceVolume(clockIndex) : 1f;
+        float totalGain = gain * devGain;
+
         Array.Clear(peaks);
         for (int f = 0; f < frames; f++)
         {
             int b = f * ch;
             for (int c = 0; c < ch; c++)
             {
-                float v = scratch[b + c] * gain;
+                float v = scratch[b + c] * totalGain;
                 target[b + c] = v;
                 float abs = MathF.Abs(v);
                 if (abs > peaks[c])

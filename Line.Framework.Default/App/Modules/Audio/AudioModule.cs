@@ -28,6 +28,20 @@ namespace Line.Framework.Default.App.Modules.Audio
         protected override void Init()
         {
             system = CreateSystem?.Invoke() ?? new MiniaudioAudioSystem();
+            TryRegisterResourceType();
+        }
+
+        /// <summary>
+        /// 把 "Audio" 资源类型注册到 <see cref="ResourceModule"/>（幂等）。
+        /// <para>
+        /// 两个模块谁先 Init 都可能：<see cref="Init"/> 里调一次，
+        /// <see cref="ResourceModule"/> 晚 Init 时也会反过来调本方法（见它的 Init）。
+        /// </para>
+        /// </summary>
+        internal void TryRegisterResourceType()
+        {
+            if (system == null || TargetApplication == null)
+                return;
 
             if (
                 TargetApplication.TryGetModule<ResourceModule>(out var res)
@@ -40,6 +54,15 @@ namespace Line.Framework.Default.App.Modules.Audio
 
         protected override void OnDispose()
         {
+            if (
+                TargetApplication != null
+                && TargetApplication.TryGetModule<ResourceModule>(out var res)
+                && res.Resource != null
+            )
+            {
+                res.Resource.DisposeType("Audio");
+            }
+
             system?.Dispose();
             system = null;
         }

@@ -14,6 +14,9 @@ public sealed class WavWriterStream : Stream
 {
     private const int HeaderSize = 44;
 
+    /// <summary>数据部分的最大字节数：RIFF 尺寸字段是 32 位无符号（总大小 = 36 + data）。</summary>
+    private const long MaxDataBytes = uint.MaxValue - 36L;
+
     private readonly Stream inner;
     private readonly bool leaveOpen;
     private readonly long headerStart;
@@ -117,6 +120,11 @@ public sealed class WavWriterStream : Stream
             throw new ObjectDisposedException(nameof(WavWriterStream));
         if (buffer.Length == 0)
             return;
+
+        if (dataBytes + buffer.Length > MaxDataBytes)
+            throw new InvalidOperationException(
+                $"WAV 大小超过 RIFF 32 位上限（约 4GB），无法继续写入（已写 {dataBytes} 字节）。"
+            );
 
         inner.Write(buffer);
         dataBytes += buffer.Length;

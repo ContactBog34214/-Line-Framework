@@ -52,11 +52,38 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
     /// <summary>本系统可用的后端名（按优先级，如 "PulseAudio" / "PulseAudio+ALSA"）。</summary>
     public string BackendName => string.Join("+", backends.Select(DisplayName));
 
+    private bool loopbackAvailable;
+
     public override AudioCapabilities Capabilities =>
         AudioCapabilities.DspPlugins
         | AudioCapabilities.Capture
-        | AudioCapabilities.Loopback
-        | AudioCapabilities.MultiOutput;
+        | AudioCapabilities.MultiOutput
+        | (loopbackAvailable ? AudioCapabilities.Loopback : AudioCapabilities.None);
+
+    /// <summary>
+    /// 检测是否有系统回环（monitor）输入源：只有 PulseAudio 后端提供（名称含 monitor）。
+    /// ALSA / JACK 只当 capture 设备用，没有系统声音回环，因此不声明 Loopback 能力。
+    /// </summary>
+    private bool DetectLoopbackSource()
+    {
+        byte[] nameBuf = new byte[256];
+        for (int c = 0; c < contexts.Count; c++)
+        {
+            if (backends[c] != MiniaudioBackend.PulseAudio)
+                continue;
+            IntPtr ctx = contexts[c];
+            int count = MiniaudioNative.lf_ma_device_count(ctx, 1);
+            for (int i = 0; i < count; i++)
+            {
+                if (MiniaudioNative.lf_ma_device_info(ctx, 1, i, nameBuf, nameBuf.Length, out _) == 0)
+                    continue;
+                string n = ReadName(nameBuf);
+                if (n.Contains("monitor", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        return false;
+    }
 
     public MiniaudioAudioSystem()
         : this(null) { }
@@ -102,6 +129,8 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
             base.Dispose();
             throw new InvalidOperationException("没有可用的 miniaudio 后端。");
         }
+
+        loopbackAvailable = DetectLoopbackSource();
     }
 
     private static List<MiniaudioBackend> ResolveDefaultBackends()
@@ -192,6 +221,7 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
             );
 
             int count = MiniaudioNative.lf_ma_device_count(ctx, dir);
+            var occurrences = new Dictionary<string, int>(StringComparer.Ordinal);
             for (int i = 0; i < count; i++)
             {
                 if (MiniaudioNative.lf_ma_device_info(ctx, dir, i, nameBuf, nameBuf.Length, out int isDefault) == 0)
@@ -199,10 +229,16 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
                 string name = ReadName(nameBuf);
                 if (string.IsNullOrEmpty(name) || name == "Default")
                     continue;
+
+                // 同名设备用 #2、#3… 后缀区分（否则两台同名设备 ID 相同、只能选到第一台）。
+                occurrences.TryGetValue(name, out int occ);
+                occ++;
+                occurrences[name] = occ;
+
                 result.Add(
                     new AudioDeviceInfo
                     {
-                        Id = $"{backendName}:{name}",
+                        Id = FormatDeviceId(backendName, name, occ),
                         Name = name,
                         IsDefault = isDefault != 0,
                         IsEnabled = true,
@@ -212,6 +248,10 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
         }
         return result;
     }
+
+    /// <summary>设备标识：<c>后端:设备名</c>；同一后端内同名设备第 n（n≥2）台追加 <c>#n</c>。</summary>
+    private static string FormatDeviceId(string backendName, string name, int occurrence1Based) =>
+        occurrence1Based <= 1 ? $"{backendName}:{name}" : $"{backendName}:{name}#{occurrence1Based}";
 
     private static string ReadName(byte[] buf)
     {
@@ -308,19 +348,28 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
             return;
         }
 
-        // 在该后端枚举出的设备里按名字找下标。
+        // 在该后端枚举出的设备里按标识找下标（同名设备用 #2/#3 区分，与枚举时的算法一致）。
         byte[] nameBuf = new byte[256];
         int dir = capture ? 1 : 0;
         int count = MiniaudioNative.lf_ma_device_count(context, dir);
+        string wanted = $"{backendName}:{devicePart}";
+        var occurrences = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < count; i++)
         {
             if (MiniaudioNative.lf_ma_device_info(context, dir, i, nameBuf, nameBuf.Length, out _) == 0)
                 continue;
             string candidate = ReadName(nameBuf);
-            if (string.Equals(candidate, devicePart, StringComparison.Ordinal))
+            if (string.IsNullOrEmpty(candidate))
+                continue;
+            occurrences.TryGetValue(candidate, out int occ);
+            occ++;
+            occurrences[candidate] = occ;
+
+            string candidateId = FormatDeviceId(backendName, candidate, occ);
+            if (string.Equals(candidateId, wanted, StringComparison.Ordinal))
             {
                 deviceIndex = i;
-                resolvedId = $"{backendName}:{candidate}";
+                resolvedId = candidateId;
                 name = candidate;
                 return;
             }
@@ -376,21 +425,22 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
                 if (disposed || lostDevices.Count == 0)
                     return;
 
+                // 同一个 Output 下可能有多台丢失设备：按 Output 去重，只推进一次。
+                // SilentClock 内部会判断该 Output 是否还有活跃设备驱动 —— 有的话不推进
+                // （避免同一棵混音树既被活跃设备回调推进、又被静音时钟推进）。
+                HashSet<VirtualAudioOutput> outputs = null;
                 foreach (var device in lostDevices.ToArray())
                 {
                     var output = FindOutputForDevice(device);
                     if (output == null)
                         continue;
-
-                    int frames = (int)Math.Round(dt * output.SampleRate);
-                    if (frames < 1)
-                        frames = 1;
-                    if (frames > output.SampleRate)
-                        frames = output.SampleRate;
-
-                    float[] scratch = new float[frames * output.ChannelCount];
-                    output.Render(scratch, frames);
+                    outputs ??= [];
+                    outputs.Add(output);
                 }
+
+                if (outputs != null)
+                    foreach (var output in outputs)
+                        output.SilentClock(dt);
             }
         }
     }

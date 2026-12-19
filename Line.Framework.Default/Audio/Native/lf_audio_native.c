@@ -128,7 +128,9 @@ void* lf_ma_device_open(void* handle, int device_index, int is_capture, int chan
 
     ma_device_config cfg = ma_device_config_init(is_capture ? ma_device_type_capture : ma_device_type_playback);
     ma_format format = ma_format_f32;
-    ma_uint32 ch = channels > 0 ? (ma_uint32)channels : 2;
+    /* 输入：channels <= 0 表示「自动」，透传 0 让 miniaudio 使用设备原生声道数；
+       输出：默认 2 声道（历史行为）。 */
+    ma_uint32 ch = channels > 0 ? (ma_uint32)channels : (is_capture ? 0 : 2);
     if (is_capture) {
         cfg.capture.format = format;
         cfg.capture.channels = ch;
@@ -161,6 +163,13 @@ void* lf_ma_device_open(void* handle, int device_index, int is_capture, int chan
     if (out_channels) *out_channels = (int)d->channels;
     if (out_sample_rate) *out_sample_rate = (int)d->device.sampleRate;
     return d;
+}
+
+/* 打开后再绑定数据回调的 userdata（打开时还不知道托管对象地址时用）。 */
+void lf_ma_device_set_userdata(void* device_handle, void* userdata) {
+    if (!device_handle) return;
+    lf_device* d = (lf_device*)device_handle;
+    d->userdata = userdata;
 }
 
 int lf_ma_device_start(void* device_handle) {

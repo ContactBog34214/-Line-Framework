@@ -2170,11 +2170,10 @@ void main()
             var channel = system.CreateChannel(new MemoryStream(audioBytes));
             var audio = channel.CreateAudio(output, group);
             audio.Loop.SetValue(loop);
+            // 位置无条件恢复（暂停态切换会话时也要停在原位置），仅播放状态不同。
+            audio.Position = position;
             if (wasPlaying)
-            {
-                audio.Position = position;
                 audio.Play();
-            }
 
             Log.Info(
                 $"[SimpleGame] 音频会话：后端={system.BackendName} 设备={string.Join(",", session.Devices.Select(d => d.Info.Id))} "
