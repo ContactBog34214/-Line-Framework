@@ -2054,7 +2054,16 @@ void main()
         var system = backend.HasValue
             ? new MiniaudioAudioSystem([backend.Value])
             : new MiniaudioAudioSystem();
-        var device = system.CreateDevice(new AudioDeviceCreateInfo { DeviceId = deviceId });
+        // 固定 48kHz 立体声：与采集输入一致（避免 192kHz 默认采样率下混音开销/重采样），
+        // miniaudio 会在设备端做采样率转换。
+        var device = system.CreateDevice(
+            new AudioDeviceCreateInfo
+            {
+                DeviceId = deviceId,
+                Channels = 2,
+                SampleRate = 48000,
+            }
+        );
         var output = system.CreateOutput(device);
         output.Volume.SetValue(0.8f);
         var group = output.CreateGroup();

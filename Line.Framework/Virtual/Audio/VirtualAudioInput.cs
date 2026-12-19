@@ -330,14 +330,14 @@ public class VirtualAudioInput : IAudioInput
         GC.SuppressFinalize(this);
     }
 
-    /// <summary>把输入当浮点 PCM 字节流：有帧就返回，没有就等待；输入停止/释放后返回 0。</summary>
-    private sealed class InputStream : Stream
+    /// <summary>
+    /// 把输入当浮点 PCM 字节流：<see cref="IPollablePcmStream"/> 非阻塞轮询（欠载返回 0 但不结束），
+    /// 普通 <see cref="Stream.Read"/> 为阻塞版（没有数据会等回调；输入停止且读空后返回 0）。
+    /// </summary>
+    private sealed class InputStream : Stream, IPollablePcmStream
     {
         private readonly VirtualAudioInput input;
         private float[] floatScratch = [];
-        private byte[] bytePending = [];
-        private int pendingOffset;
-        private int pendingCount;
 
         public InputStream(VirtualAudioInput input) => this.input = input;
 
@@ -363,87 +363,66 @@ public class VirtualAudioInput : IAudioInput
 
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 
+        public bool IsEnded
+        {
+            get
+            {
+                lock (input.Gate)
+                    return input.disposed || (!input.running && input.ring.FramesAvailable == 0);
+            }
+        }
+
+        public int PollRead(Span<byte> destination)
+        {
+            lock (input.Gate)
+            {
+                if (input.disposed)
+                    return 0;
+
+                input.PumpVirtualClock();
+
+                int frameBytes = input.ChannelCount * sizeof(float);
+                int maxFrames = destination.Length / frameBytes;
+                if (maxFrames <= 0)
+                    return 0;
+
+                int needFloats = maxFrames * input.ChannelCount;
+                if (floatScratch.Length < needFloats)
+                    floatScratch = new float[needFloats];
+
+                int frames = input.ring.Read(floatScratch.AsSpan(0, needFloats));
+                if (frames <= 0)
+                    return 0;
+
+                int bytes = frames * frameBytes;
+                MemoryMarshal.AsBytes(floatScratch.AsSpan(0, frames * input.ChannelCount)).CopyTo(destination);
+                return bytes;
+            }
+        }
+
         public override int Read(byte[] buffer, int offset, int count) =>
             Read(buffer.AsSpan(offset, count));
 
         public override int Read(Span<byte> destination)
         {
-            if (destination.Length == 0)
-                return 0;
-
+            // 阻塞版：有数据就返回；没数据等回调（Monitor.Wait 会释放 Gate）；结束返回 0。
             int written = 0;
             lock (input.Gate)
             {
-                while (true)
+                while (written < destination.Length)
                 {
-                    // 先把上次没拷完的字节吐出来
-                    if (pendingCount > 0)
+                    int n = PollRead(destination[written..]);
+                    if (n > 0)
                     {
-                        int take = Math.Min(pendingCount, destination.Length - written);
-                        bytePending.AsSpan(pendingOffset, take).CopyTo(destination[written..]);
-                        pendingOffset += take;
-                        pendingCount -= take;
-                        written += take;
-                        if (written >= destination.Length)
-                            return written;
-                    }
-
-                    if (input.disposed || !input.running)
-                    {
-                        // 停止且环缓冲已空 → 流结束
-                        int frames = 0;
-                        if (!input.disposed)
-                        {
-                            int maxFrames = destination.Length / (input.ChannelCount * sizeof(float));
-                            if (maxFrames > 0)
-                            {
-                                int needFloats = maxFrames * input.ChannelCount;
-                                if (floatScratch.Length < needFloats)
-                                    floatScratch = new float[needFloats];
-                                frames = input.ring.Read(floatScratch.AsSpan(0, needFloats));
-                            }
-                        }
-                        if (frames <= 0)
-                            return written;
-                        int bytes = frames * input.ChannelCount * sizeof(float);
-                        if (bytePending.Length < bytes)
-                            bytePending = new byte[bytes];
-                        MemoryMarshal.AsBytes(
-                            floatScratch.AsSpan(0, frames * input.ChannelCount)
-                        ).CopyTo(bytePending);
-                        pendingOffset = 0;
-                        pendingCount = bytes;
+                        written += n;
                         continue;
                     }
-
-                    input.PumpVirtualClock();
-                    int maxF = destination.Length / (input.ChannelCount * sizeof(float));
-                    if (maxF <= 0)
-                    {
-                        // 目标不足一帧：给一个临时缓冲解一帧
-                        maxF = 1;
-                    }
-                    int need = maxF * input.ChannelCount;
-                    if (floatScratch.Length < need)
-                        floatScratch = new float[need];
-                    int readFrames = input.ring.Read(floatScratch.AsSpan(0, need));
-                    if (readFrames <= 0)
-                    {
-                        // 没数据：等一下回调（Monitor.Wait 会释放 Gate）
-                        Monitor.Wait(input.Gate, 50);
-                        continue;
-                    }
-
-                    int readBytes = readFrames * input.ChannelCount * sizeof(float);
-                    if (bytePending.Length < readBytes)
-                        bytePending = new byte[readBytes];
-                    MemoryMarshal.AsBytes(
-                        floatScratch.AsSpan(0, readFrames * input.ChannelCount)
-                    ).CopyTo(bytePending);
-                    pendingOffset = 0;
-                    pendingCount = readBytes;
+                    if (IsEnded)
+                        break;
+                    Monitor.Wait(input.Gate, 50);
                 }
             }
+            return written;
         }
     }
 }

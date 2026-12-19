@@ -109,13 +109,17 @@ public sealed class PcmStreamBuffer
         pendingBytes = 0;
     }
 
-    /// <summary>从流里读取直到达到目标帧数或 EOF。</summary>
+    /// <summary>从流里读取直到达到目标帧数或 EOF（可轮询流暂时没数据时返回，不算结束）。</summary>
     private void Fill(int targetFrames)
     {
         const int chunkFrames = 4096;
         while (dataFrames < targetFrames && !eof && stream != null)
         {
-            int wantFrames = Math.Min(targetFrames - dataFrames, chunkFrames);
+            // 可轮询流（输入采集）：一次尽量多拿一块，减少加锁/轮询次数；
+            // 普通流按需要的帧数读，避免无谓阻塞。
+            int wantFrames = stream is IPollablePcmStream
+                ? chunkFrames
+                : Math.Min(targetFrames - dataFrames, chunkFrames);
             int wantBytes = wantFrames * frameBytes;
             if (staging.Length < wantBytes)
                 staging = new byte[Math.Max(wantBytes, 4096)];
@@ -126,18 +130,36 @@ public sealed class PcmStreamBuffer
             {
                 pending.AsSpan(0, pendingBytes).CopyTo(dest);
                 copied = pendingBytes;
-                pendingBytes = 0;
             }
 
-            int read = stream.Read(dest[copied..]);
-            if (read <= 0)
+            int read;
+            if (stream is IPollablePcmStream poll)
             {
-                eof = true;
-                pendingBytes = 0; // 不完整的尾帧丢弃
-                break;
+                read = poll.PollRead(dest[copied..]);
+                if (read <= 0)
+                {
+                    if (poll.IsEnded)
+                    {
+                        eof = true;
+                        pendingBytes = 0;
+                    }
+                    // 没结束只是暂时没数据（欠载）：保留 pending 原样，等下一轮再读
+                    break;
+                }
+            }
+            else
+            {
+                read = stream.Read(dest[copied..]);
+                if (read <= 0)
+                {
+                    eof = true;
+                    pendingBytes = 0; // 不完整的尾帧丢弃
+                    break;
+                }
             }
 
             int total = copied + read;
+            pendingBytes = 0; // pending 已被消费
             int frames = total / frameBytes;
             int remainder = total - frames * frameBytes;
             if (remainder > 0)
