@@ -5,7 +5,7 @@ using Line.Framework;
 using Line.Framework.Default.IO;
 using Line.Framework.Default.IO.Input;
 using Line.Framework.Graphics;
-using Line.Framework.Graphics.Virtual;
+using Line.Framework.Virtual.Graphics;
 using Line.Framework.IO;
 using Line.Framework.IO.Events;
 using Line.Framework.Types;

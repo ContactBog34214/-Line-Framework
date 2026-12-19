@@ -53,7 +53,7 @@ Current roadmap:
 - [x] Window system
 - [x] Graphics abstraction
 - [x] UI rewrite (container-based UI system)
-- [ ] Audio rewrite
+- [x] Audio rewrite
 
 ## Build
 

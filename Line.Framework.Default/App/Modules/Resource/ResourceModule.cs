@@ -1,6 +1,6 @@
+using Line.Framework.Default.App.Modules.Audio;
 using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Resource;
-using Line.Framework.Resource.Audio;
 using Line.Framework.Resource.Graphic;
 
 namespace Line.Framework.Default.App.Modules.Resource
@@ -28,10 +28,10 @@ namespace Line.Framework.Default.App.Modules.Resource
         public ResourceManager Resource { get; private set; }
 
         /// <summary>
-        /// 是否自动注册内置构建器（Audio / Image / Font）。
+        /// 是否自动注册内置构建器（Image / Font）。
         /// <para>
-        /// 关掉后调用方自己 <see cref="ResourceManager.AddType"/> —— 用于
-        /// 只想要资源管理器、不想要某个构建器的场景（例如不链接 ManagedBass）。
+        /// 音频（"Audio"）由 <c>AudioModule</c> 注册，不在这里：音频系统是独立模块，
+        /// 不强依赖 GPU。
         /// </para>
         /// </summary>
         public bool RegisterDefaultTypes { get; init; } = true;
@@ -81,10 +81,14 @@ namespace Line.Framework.Default.App.Modules.Resource
             if (gpuThread != null)
                 Resource.Dispatcher = work => gpuThread.Post(work);
 
+            // 音频类型归 AudioModule：它可能先于本模块 Init（那时它找不到 ResourceModule）。
+            // 这里反过来补注册一次，使两模块的添加顺序不再影响 "Audio" 类型是否存在。
+            if (TargetApplication.TryGetModule<AudioModule>(out var audio) && audio.Inited)
+                audio.TryRegisterResourceType();
+
             if (!RegisterDefaultTypes)
                 return;
 
-            Resource.AddType("Audio", new TAudio(Resource));
             Resource.AddType("Image", new TResourceSet(gpu.Device, renderer.ResourceLayout));
             Resource.AddType("Font", new TFont(gpu.Device, renderer.ResourceLayout));
         }

@@ -37,10 +37,11 @@
     <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="4.159.0" />
     <PackageReference Include="SkiaSharp.NativeAssets.macOS" Version="4.159.0" />
 
-    <!-- 音频从 Core 移出：ManagedBass + 原生库只在默认桌面后端需要。 -->
-    <PackageReference Include="ManagedBass" Version="4.0.2" />
-    <PackageReference Include="ManagedBass.Fx" Version="4.0.2" />
-    <PackageReference Include="ppy.osu.Framework.NativeLibs" Version="2026.1029.0" />
+    <!--
+      音频后端改用 miniaudio（MIT-0，随 Default 默认赠送）。
+      原生库由 scripts/build-miniaudio.sh 编译，存在时随输出复制；
+      托管层只通过 Line.Framework.Audio 的抽象交互，第三方可自行实现后端。
+    -->
 
     <!--
       Veldrid → NativeLibraryLoader → Microsoft.Extensions.DependencyModel 2.0.3
@@ -76,4 +77,44 @@
 
     补齐方法见 IO/SDL2Window.cs 里 BuildSource 的注释。
   -->
+
+  <!--
+    音频默认后端 miniaudio 的原生库（单头文件 C + 扁平薄封装）：
+    构建本工程时自动编译（scripts/build-miniaudio.sh），产物随输出复制（Link 到输出根目录，
+    P/Invoke 的库名 "lf_audio" 会自动探测 liblf_audio.so / liblf_audio.dylib / lf_audio.dll）。
+    源码/头文件/脚本任一更新会触发重编；产物不存在时也会编译。
+  -->
+  <PropertyGroup>
+    <MiniaudioNativeDir>$(MSBuildProjectDirectory)/Audio/Native</MiniaudioNativeDir>
+    <MiniaudioNativeSource>$(MiniaudioNativeDir)/lf_audio_native.c</MiniaudioNativeSource>
+    <MiniaudioNativeHeader>$(MiniaudioNativeDir)/miniaudio.h</MiniaudioNativeHeader>
+    <MiniaudioNativeScript>$(MSBuildProjectDirectory)/../scripts/build-miniaudio.sh</MiniaudioNativeScript>
+    <MiniaudioNativeOutput Condition="$([MSBuild]::IsOSPlatform('Linux'))">$(MiniaudioNativeDir)/liblf_audio.so</MiniaudioNativeOutput>
+    <MiniaudioNativeOutput Condition="$([MSBuild]::IsOSPlatform('OSX'))">$(MiniaudioNativeDir)/liblf_audio.dylib</MiniaudioNativeOutput>
+    <MiniaudioNativeOutput Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(MiniaudioNativeDir)/lf_audio.dll</MiniaudioNativeOutput>
+  </PropertyGroup>
+
+  <Target
+    Name="BuildMiniaudioNative"
+    BeforeTargets="BeforeBuild"
+    Inputs="$(MiniaudioNativeSource);$(MiniaudioNativeHeader);$(MiniaudioNativeScript)"
+    Outputs="$(MiniaudioNativeOutput)"
+    Condition="'$(MiniaudioNativeOutput)' != '' and Exists('$(MiniaudioNativeSource)') and Exists('$(MiniaudioNativeScript)')"
+  >
+    <Exec Command="bash &quot;$(MiniaudioNativeScript)&quot;" />
+  </Target>
+
+  <!-- 按平台把对应的原生库作为 Content 随输出/包分发（条目本身在求值期声明，文件由上面的目标在构建前生成） -->
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+    <None Remove="Audio/Native/liblf_audio.so" />
+    <Content Include="Audio/Native/liblf_audio.so" Link="liblf_audio.so" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/linux-x64/native/" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+    <None Remove="Audio/Native/liblf_audio.dylib" />
+    <Content Include="Audio/Native/liblf_audio.dylib" Link="liblf_audio.dylib" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/osx-x64/native/" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <None Remove="Audio/Native/lf_audio.dll" />
+    <Content Include="Audio/Native/lf_audio.dll" Link="lf_audio.dll" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/win-x64/native/" />
+  </ItemGroup>
 </Project>

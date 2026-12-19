@@ -5,6 +5,10 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Line.Framework;
 using Line.Framework.Default.App;
+using Line.Framework.Audio;
+using Line.Framework.Audio.Plugins;
+using Line.Framework.Default.App.Modules.Audio;
+using Line.Framework.Default.Audio;
 using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Default.App.Modules.IO;
 using Line.Framework.Default.App.Modules.Resource;
@@ -73,6 +77,7 @@ public static class SimpleGameMain
     static UIModule ui;
     static UIRendererModule rendererModule;
     static ResourceModule resourceModule;
+    static AudioModule audioModule;
 
     static readonly Stopwatch sw = new();
     static readonly float SpinnerBoxSpeed = 3.5f;
@@ -309,12 +314,22 @@ void main()
         // ---- 6. 资产 ----
         resourceModule = new ResourceModule();
 
+        // ---- 7. 音频 ----
+        // --audio-alsa：强制 miniaudio 走 ALSA 后端（默认 PulseAudio -> ALSA -> JACK）
+        audioModule = new AudioModule
+        {
+            CreateSystem = args.Contains("--audio-alsa")
+                ? () => new MiniaudioAudioSystem([MiniaudioBackend.Alsa])
+                : null,
+        };
+
         app.AddModule(windowModule);
         app.AddModule(gpuModule);
         app.AddModule(inputModule);
         app.AddModule(ui);
         app.AddModule(rendererModule);
         app.AddModule(resourceModule);
+        app.AddModule(audioModule);
 
         app.Invoke(
             () =>
@@ -334,7 +349,7 @@ void main()
         var res = resourceModule.Resource;
         app.Invoke(() => AutoLoadAssets(res, assembly), "load assets");
 
-        Log.Debug("Loaded Font / Image");
+        Log.Debug("Loaded Font / Image / Audio");
 
         // ⚠️ UI 树的所有权属于**渲染线程**：Compose（布局 + 取顶点）跑在那里，
         // 应用线程上改 _children 会让渲染线程的 foreach 直接炸
@@ -943,6 +958,529 @@ void main()
         };
         root.AddChild(title);
 
+        // ---- 音频演示：播放控制 + 后端切换（自动 / PulseAudio / ALSA）----
+        byte[] audioBytes;
+        using (var audioStream = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("SimpleGame.assets.Example.mp3"))
+        using (var audioBuffer = new MemoryStream())
+        {
+            audioStream.CopyTo(audioBuffer);
+            audioBytes = audioBuffer.ToArray();
+        }
+
+        var audioSession = CreateAudioSession(audioBytes, null, null, false, false, TimeSpan.Zero);
+
+        // 左下角展开按钮 + 可折叠的音频测试面板（带背景）
+        var audioPanel = new UIContainer
+        {
+            Name = "AudioPanel",
+            Position = new Coord2(new Vector2(20, -220), new Vector2(0f, 1f)),
+            Origin = new Vector2(0f, 1f),
+            Size = new Coord2(new Vector2(440, 470), Vector2.Zero),
+            Visible = new DynamicValue<bool>(false),
+        };
+        audioPanel.AddChild(
+            new UIBox
+            {
+                Name = "AudioPanelBg",
+                color = new RgbaFloat(0.12f, 0.13f, 0.18f, 0.96f),
+                Position = new Coord2(new Vector2(-12, -12), Vector2.Zero),
+                Size = new Coord2(new Vector2(440, 470), Vector2.Zero),
+            }
+        );
+
+        UIButton MakeAudioButton(string label, float x, float y, Action onClick)
+        {
+            x += 10;
+            y += 10;
+            var button = new UIButton
+            {
+                Name = "AudioBtn_" + label,
+                color = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f),
+                Position = new Coord2(new Vector2(x, y), Vector2.Zero),
+                Size = new Coord2(new Vector2(104, 40), Vector2.Zero),
+            };
+            button.WhenClick += (_, _) => onClick();
+            audioPanel.AddChild(button);
+            audioPanel.AddChild(
+                new UIText(res)
+                {
+                    Name = "AudioBtnText_" + label,
+                    FontId = Fonts,
+                    FontSize = 20,
+                    color = new RgbaFloat(0.95f, 0.95f, 1f, 1f),
+                    XAlignment = Alignment.Center,
+                    YAlignment = Alignment.Center,
+                    Text = label,
+                    Position = new Coord2(new Vector2(x, y), Vector2.Zero),
+                    Size = new Coord2(new Vector2(104, 40), Vector2.Zero),
+                    TouchMode = TouchMode.None,
+                }
+            );
+            return button;
+        }
+
+        MakeAudioButton(
+            "播放/暂停",
+            0,
+            0,
+            () =>
+            {
+                if (audioSession.Audio.State == PlayState.Playing)
+                    audioSession.Audio.Pause();
+                else
+                    audioSession.Audio.Play();
+            }
+        );
+        MakeAudioButton("停止", 112, 0, () => audioSession.Audio.Stop());
+        MakeAudioButton(
+            "循环",
+            224,
+            0,
+            () =>
+            {
+                audioSession.Audio.Loop.SetValue(!audioSession.Audio.Loop.Value);
+            }
+        );
+
+        // ---- 后端切换器：自动（PulseAudio->ALSA）/ PulseAudio / ALSA ----
+        var activeBackendColor = new RgbaFloat(0.25f, 0.55f, 0.4f, 1f);
+        var idleBackendColor = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f);
+        var backendButtons = new List<(MiniaudioBackend? Key, UIButton Button)>();
+
+        // ---- 采集 / 回环 状态（切换后端/设备时统一停掉再由用户重新打开）----
+        IAudioInput captureInput = null;
+        IAudio loopbackAudio = null;
+        IAudioChannel loopbackChannel = null;
+        bool loopbackWanted = false;
+
+        // 输入侧的插件实例（与输出侧同类型效果器；有状态插件不能跨节点共用，单独创建）
+        LowPassPlugin inputLowPass = null;
+        DelayPlugin inputDelay = null;
+
+        // 监听实例录制（OutputWriter → WavWriterStream → 文件）
+        WavWriterStream recordStream = null;
+        string recordPath = null;
+
+        // 停止录制并完成 WAV 头（须在 loopbackAudio 释放前调用）
+        void stopRecording()
+        {
+            if (recordStream == null)
+                return;
+            try
+            {
+                if (loopbackAudio != null)
+                    loopbackAudio.OutputWriter = null;
+                long bytes = recordStream.DataBytes;
+                double seconds = recordStream.Duration.TotalSeconds;
+                string path = recordPath;
+                recordStream.Dispose();
+                Log.Info($"[SimpleGame] 录制结束：{path}（{bytes / 1024.0:F1} KB, {seconds:F2}s）");
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[SimpleGame] 停止录制异常：{ex}");
+            }
+            recordStream = null;
+            recordPath = null;
+        }
+
+        void StopLoopbackAudio()
+        {
+            stopRecording();
+            if (loopbackAudio != null)
+            {
+                loopbackAudio.Stop();
+                loopbackAudio.Dispose();
+                loopbackAudio = null;
+            }
+            if (loopbackChannel != null)
+            {
+                loopbackChannel.Dispose();
+                loopbackChannel = null;
+            }
+            loopbackWanted = false;
+        }
+
+        void StopCaptureState()
+        {
+            StopLoopbackAudio();
+            if (captureInput != null)
+            {
+                captureInput.Stop();
+                captureInput.Dispose();
+                captureInput = null;
+            }
+        }
+
+        IAudioInput EnsureCapture()
+        {
+            if (captureInput == null)
+            {
+                captureInput = audioSession.System.CreateInput();
+                // 输入也能挂输出侧那套效果器（IPcmAudioPlugin）：当前已开启的直接挂上
+                if (inputLowPass != null)
+                    captureInput.AddPlugin(inputLowPass);
+                if (inputDelay != null)
+                    captureInput.AddPlugin(inputDelay);
+                captureInput.Start();
+                Log.Info(
+                    $"[SimpleGame] 开始采集：{captureInput.Info.Id} "
+                        + $"{captureInput.ChannelCount}ch/{captureInput.SampleRate}Hz"
+                );
+            }
+            return captureInput;
+        }
+
+        void StartLoopback()
+        {
+            var input = EnsureCapture();
+            // 先丢弃开采集以来积压在环缓冲里的旧数据，回环从「现在」开始（降低延迟）
+            var drain = new float[input.ChannelCount * 48000];
+            while (input.FramesAvailable > 0 && input.Read(drain) > 0) { }
+            var ch = audioSession.System.CreateChannel(
+                input.OpenStream(),
+                AudioFormat.Float32,
+                input.ChannelCount,
+                input.SampleRate
+            );
+            var a = ch.CreateAudio(audioSession.Output, audioSession.Group);
+            a.Volume.SetValue(0.6f);
+            a.Play();
+            loopbackChannel = ch;
+            loopbackAudio = a;
+            loopbackWanted = true;
+            Log.Info("[SimpleGame] 回环开启：输入 → OpenStream → Channel → Audio");
+        }
+
+        // 插件实例（切换后端时由 SwitchBackend 重新挂到新会话的 Audio 上）
+        LowPassPlugin lowPass = null;
+        DelayPlugin delayPlugin = null;
+        MiniaudioBackend? currentBackend = null;
+
+        void SwitchBackend(MiniaudioBackend? backend)
+        {
+            // 保留播放进度、循环与是否正在播放，重建会话后恢复。
+            var old = audioSession;
+            bool wasPlaying = old.Audio.State == PlayState.Playing;
+            bool loop = old.Audio.Loop.Value;
+            TimeSpan position = old.Audio.Position;
+
+            StopCaptureState();
+            var next = CreateAudioSession(audioBytes, backend, null, wasPlaying, loop, position);
+            currentBackend = backend;
+            // 插件实例跟着会话走：旧 Audio Dispose 时已自动摘除，这里挂到新实例上。
+            if (lowPass != null)
+                next.Audio.AddPlugin(lowPass);
+            if (delayPlugin != null)
+                next.Audio.AddPlugin(delayPlugin);
+            audioSession = next;
+            old.Dispose();
+
+            foreach (var (key, btn) in backendButtons)
+                btn.color = key == backend ? activeBackendColor : idleBackendColor;
+        }
+
+        UIButton MakeBackendButton(string label, MiniaudioBackend? backend, float x)
+        {
+            var btn = MakeAudioButton(label, x, 48, () => { });
+            btn.WhenClick += (_, _) => SwitchBackend(backend);
+            backendButtons.Add((backend, btn));
+            return btn;
+        }
+
+        MakeBackendButton("自动", null, 0).color = activeBackendColor;
+        MakeBackendButton("PulseAudio", MiniaudioBackend.PulseAudio, 112);
+        MakeBackendButton("ALSA", MiniaudioBackend.Alsa, 224);
+
+        // ---- 插件开关：低通 / 延迟（同时挂到播放实例与采集输入；切换后端时输出侧跟着新会话重挂）----
+        var lowPassButton = MakeAudioButton("低通插件", 0, 96, () => { });
+        lowPassButton.color = idleBackendColor;
+        lowPassButton.WhenClick += (_, _) =>
+        {
+            if (lowPass == null)
+            {
+                lowPass = new LowPassPlugin(600f);
+                audioSession.Audio.AddPlugin(lowPass);
+                inputLowPass = new LowPassPlugin(600f);
+                captureInput?.AddPlugin(inputLowPass);
+                lowPassButton.color = activeBackendColor;
+            }
+            else
+            {
+                audioSession.Audio.RemovePlugin(lowPass);
+                lowPass.Dispose();
+                lowPass = null;
+                captureInput?.RemovePlugin(inputLowPass);
+                inputLowPass?.Dispose();
+                inputLowPass = null;
+                lowPassButton.color = idleBackendColor;
+            }
+        };
+
+        var delayButton = MakeAudioButton("延迟插件", 112, 96, () => { });
+        delayButton.color = idleBackendColor;
+        delayButton.WhenClick += (_, _) =>
+        {
+            if (delayPlugin == null)
+            {
+                delayPlugin = new DelayPlugin(220f, 0.35f, 0.35f);
+                audioSession.Audio.AddPlugin(delayPlugin);
+                inputDelay = new DelayPlugin(220f, 0.35f, 0.35f);
+                captureInput?.AddPlugin(inputDelay);
+                delayButton.color = activeBackendColor;
+            }
+            else
+            {
+                audioSession.Audio.RemovePlugin(delayPlugin);
+                delayPlugin.Dispose();
+                delayPlugin = null;
+                captureInput?.RemovePlugin(inputDelay);
+                inputDelay?.Dispose();
+                inputDelay = null;
+                delayButton.color = idleBackendColor;
+            }
+        };
+
+        // ---- 设备列表（Log.Info 输出）与按设备 ID 切换 ----
+        Log.Info($"[SimpleGame] 音频设备列表（后端：{audioSession.System.BackendName}）：");
+        foreach (var info in audioModule.System.GetDevices())
+            Log.Info($"[SimpleGame]   设备 ID = {info.Id}    名称 = {info.Name}    默认 = {info.IsDefault}");
+
+        Log.Info($"[SimpleGame] 音频输入设备列表（后端：{audioSession.System.BackendName}）：");
+        foreach (var info in audioSession.System.GetInputDevices())
+            Log.Info($"[SimpleGame]   输入 ID = {info.Id}    名称 = {info.Name}    默认 = {info.IsDefault}");
+
+        var deviceErrorText = new UIText(res)
+        {
+            Name = "AudioDeviceError",
+            FontId = Fonts,
+            FontSize = 14,
+            color = new RgbaFloat(1f, 0.55f, 0.5f, 1f),
+            XAlignment = Alignment.Left,
+            YAlignment = Alignment.Left,
+            Position = new Coord2(new Vector2(10, 192), Vector2.Zero),
+            Size = new Coord2(new Vector2(420, 24), Vector2.Zero),
+            TouchMode = TouchMode.None,
+        };
+        audioPanel.AddChild(deviceErrorText);
+
+        var deviceInput = new UIInput(res)
+        {
+            Name = "AudioDeviceInput",
+            FontId = Fonts,
+            FontSize = 16,
+            Text = audioSession.DeviceKey,
+            Hint = "设备 ID，多个用逗号分隔，如 PulseAudio:Default",
+            CursorColor = new RgbaFloat(1f, 1f, 1f, 0.6f),
+            Position = new Coord2(new Vector2(10, 154), Vector2.Zero),
+            Size = new Coord2(new Vector2(300, 32), Vector2.Zero),
+        };
+        audioPanel.AddChild(deviceInput);
+
+        // 按设备 ID 重建会话（保留循环 / 是否在播 / 播放位置与已挂插件）
+        void SwitchDevice(string deviceId)
+        {
+            var old = audioSession;
+            bool wasPlaying = old.Audio.State == PlayState.Playing;
+            bool loop = old.Audio.Loop.Value;
+            TimeSpan position = old.Audio.Position;
+
+            AudioDemoSession next;
+            try
+            {
+                StopCaptureState();
+                next = CreateAudioSession(audioBytes, currentBackend, deviceId, wasPlaying, loop, position);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[SimpleGame] 切换设备失败（{deviceId}）：{ex.Message}");
+                deviceErrorText.Text = $"设备切换失败：{ex.Message}";
+                return;
+            }
+
+            if (lowPass != null)
+                next.Audio.AddPlugin(lowPass);
+            if (delayPlugin != null)
+                next.Audio.AddPlugin(delayPlugin);
+            audioSession = next;
+            old.Dispose();
+            deviceErrorText.Text = string.Empty;
+            deviceInput.Text = next.DeviceKey;
+        }
+
+        var deviceSwitchButton = MakeAudioButton("切换设备", 306, 140, () => SwitchDevice(deviceInput.Text?.Trim() ?? string.Empty));
+        deviceSwitchButton.Size = new Coord2(new Vector2(100, 40), Vector2.Zero);
+
+        var audioText = new UIText(res)
+        {
+            Name = "AudioText",
+            FontId = Fonts,
+            FontSize = 16,
+            color = new RgbaFloat(0.75f, 0.9f, 0.8f, 1f),
+            XAlignment = Alignment.Left,
+            YAlignment = Alignment.Left,
+            Position = new Coord2(new Vector2(10, 218), Vector2.Zero),
+            Size = new Coord2(new Vector2(420, 140), Vector2.Zero),
+            TouchMode = TouchMode.None,
+        };
+        audioPanel.AddChild(audioText);
+
+        // ---- 采集电平表 + 回环开关 ----
+        var captureButton = MakeAudioButton(
+            "采集开关",
+            0,
+            364,
+            () =>
+            {
+                if (captureInput != null)
+                    StopCaptureState();
+                else
+                    EnsureCapture();
+            }
+        );
+        captureButton.color = idleBackendColor;
+
+        var loopbackButton = MakeAudioButton(
+            "回环开关",
+            112,
+            364,
+            () =>
+            {
+                if (loopbackWanted)
+                    StopLoopbackAudio();
+                else
+                    StartLoopback();
+            }
+        );
+        loopbackButton.color = idleBackendColor;
+
+        var recordButton = MakeAudioButton(
+            "录制开关",
+            224,
+            364,
+            () =>
+            {
+                if (recordStream != null)
+                {
+                    stopRecording();
+                    return;
+                }
+                if (loopbackAudio == null)
+                {
+                    Log.Warning("[SimpleGame] 录制需要先开启回环（监听实例）");
+                    return;
+                }
+                try
+                {
+                    string path = Path.Combine(
+                        Path.GetTempPath(),
+                        $"lf_audio_record_{DateTime.Now:yyyyMMdd_HHmmss}.wav"
+                    );
+                    var file = new FileStream(
+                        path,
+                        FileMode.Create,
+                        FileAccess.Write,
+                        FileShare.Read,
+                        64 * 1024
+                    );
+                    var wav = new WavWriterStream(
+                        file,
+                        loopbackAudio.ChannelCount,
+                        captureInput.SampleRate
+                    );
+                    loopbackAudio.OutputWriter = wav;
+                    recordStream = wav;
+                    recordPath = path;
+                    Log.Info(
+                        $"[SimpleGame] 开始录制监听实例输出：{path} "
+                            + $"({loopbackAudio.ChannelCount}ch/{captureInput.SampleRate}Hz, float32 WAV)"
+                    );
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"[SimpleGame] 开始录制失败：{ex.Message}");
+                }
+            }
+        );
+        recordButton.color = idleBackendColor;
+
+        // 采集电平表（文本条）：输入未开启时显示 "未采集"
+        var captureText = new UIText(res)
+        {
+            Name = "AudioCaptureText",
+            FontId = Fonts,
+            FontSize = 15,
+            color = new RgbaFloat(0.85f, 0.85f, 0.65f, 1f),
+            XAlignment = Alignment.Left,
+            YAlignment = Alignment.Left,
+            Position = new Coord2(new Vector2(10, 414), Vector2.Zero),
+            Size = new Coord2(new Vector2(420, 46), Vector2.Zero),
+            TouchMode = TouchMode.None,
+        };
+        audioPanel.AddChild(captureText);
+
+        // 关闭按钮放在面板右上角
+        var closePanelButton = new UIButton
+        {
+            Name = "AudioPanelClose",
+            color = new RgbaFloat(0.5f, 0.22f, 0.22f, 1f),
+            Position = new Coord2(new Vector2(380, 10), Vector2.Zero),
+            Size = new Coord2(new Vector2(40, 32), Vector2.Zero),
+        };
+        closePanelButton.WhenClick += (_, _) =>
+        {
+            audioPanel.Visible = false;
+        };
+        audioPanel.AddChild(closePanelButton);
+        audioPanel.AddChild(
+            new UIText(res)
+            {
+                Name = "AudioPanelCloseText",
+                FontId = Fonts,
+                FontSize = 18,
+                color = new RgbaFloat(1f, 1f, 1f, 1f),
+                XAlignment = Alignment.Center,
+                YAlignment = Alignment.Center,
+                Text = "×",
+                Position = new Coord2(new Vector2(380, 10), Vector2.Zero),
+                Size = new Coord2(new Vector2(40, 32), Vector2.Zero),
+                TouchMode = TouchMode.None,
+            }
+        );
+
+        root.AddChild(audioPanel);
+
+        // 左下角展开按钮
+        var audioToggleButton = new UIButton
+        {
+            Name = "AudioToggle",
+            color = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f),
+            Position = new Coord2(new Vector2(20, -20), new Vector2(0f, 1f)),
+            Origin = new Vector2(0f, 1f),
+            Size = new Coord2(new Vector2(120, 40), Vector2.Zero),
+        };
+        audioToggleButton.WhenClick += (_, _) =>
+        {
+            audioPanel.Visible = !audioPanel.Visible.Value;
+        };
+        root.AddChild(audioToggleButton);
+        root.AddChild(
+            new UIText(res)
+            {
+                Name = "AudioToggleText",
+                FontId = Fonts,
+                FontSize = 20,
+                color = new RgbaFloat(0.95f, 0.95f, 1f, 1f),
+                XAlignment = Alignment.Center,
+                YAlignment = Alignment.Center,
+                Text = "音频测试",
+                Position = new Coord2(new Vector2(20, -20), new Vector2(0f, 1f)),
+                Origin = new Vector2(0f, 1f),
+                Size = new Coord2(new Vector2(120, 40), Vector2.Zero),
+                TouchMode = TouchMode.None,
+            }
+        );
+
         // ---- 输入框：底部、略偏左，给右侧图表让出位置 ----
         var input = new UIInput(res)
         {
@@ -1152,6 +1690,56 @@ void main()
                         + $"{displayedUpdateMs:0.000}/{updateTargetText}Ms";
                     if (!string.Equals(perfText.Text.Value, text, StringComparison.Ordinal))
                         perfText.Text = text;
+
+                    var curAudio = audioSession.Audio;
+                    var curChannel = audioSession.Channel;
+                    string fmt(Func<int, float> getter) =>
+                        string.Join("/", Enumerable.Range(0, curChannel.ChannelCount).Select(c => $"{getter(c):0.0}"));
+                    string pluginState =
+                        (lowPass != null ? "低通 " : "") + (delayPlugin != null ? "延迟" : "");
+                    if (pluginState.Length == 0)
+                        pluginState = "无";
+                    string audioInfo =
+                        $"设备: {audioSession.DeviceKey}\n"
+                        + $"{curAudio.State}  {curAudio.Position.TotalSeconds:0.00}/{curAudio.Length.TotalSeconds:0.00}s  "
+                        + $"循环:{(curAudio.Loop.Value ? "开" : "关")}  插件:{pluginState}\n"
+                        + $"Audio dB: {fmt(c => curAudio.LevelsDb[c])}\n"
+                        + $"Out  dB: {fmt(c => audioSession.Output.LevelsDb[c])}";
+                    if (!string.Equals(audioText.Text.Value, audioInfo, StringComparison.Ordinal))
+                        audioText.Text = audioInfo;
+
+                    // 采集电平表（文本条）与开关按钮颜色
+                    captureButton.color = captureInput != null ? activeBackendColor : idleBackendColor;
+                    loopbackButton.color = loopbackWanted ? activeBackendColor : idleBackendColor;
+                    recordButton.color = recordStream != null ? activeBackendColor : idleBackendColor;
+                    string captureInfo;
+                    if (captureInput == null)
+                    {
+                        captureInfo = "采集：未开启";
+                    }
+                    else
+                    {
+                        static string MeterBar(float db)
+                        {
+                            int filled = (int)Math.Round(Math.Clamp((db + 60f) / 60f, 0f, 1f) * 12f);
+                            return new string('█', filled) + new string('░', 12 - filled);
+                        }
+
+                        var lv = captureInput.LevelsDb;
+                        string lines = string.Join(
+                            "\n",
+                            Enumerable.Range(0, lv.Count).Select(c => $"CH{c} {MeterBar(lv[c])} {lv[c]:0.0}dB")
+                        );
+                        string inPlugins =
+                            (inputLowPass != null ? " 低通" : "") + (inputDelay != null ? " 延迟" : "");
+                        if (inPlugins.Length == 0)
+                            inPlugins = " 无";
+                        captureInfo =
+                            $"{captureInput.State}{(loopbackWanted ? "  回环:开" : "  回环:关")}"
+                            + $"{(recordStream != null ? "  录制:开" : "")}  输入插件:{inPlugins}\n{lines}";
+                    }
+                    if (!string.Equals(captureText.Text.Value, captureInfo, StringComparison.Ordinal))
+                        captureText.Text = captureInfo;
                 }
 
                 // 一帧一个样本：渲染帧号变了才把上一帧期间的最大单拍耗时推入。
@@ -1505,9 +2093,106 @@ void main()
     }
 
     /// <summary>
-    /// 扫描程序集里的 <c>assets/*.png</c> 和 <c>assets/*.ttf</c>：
-    /// png → Image，ttf/otf → Font；字体同时登记「family name → 资源 id」别名。
+    /// 扫描程序集里的 <c>assets/*</c> 资产：
+    /// png → Image，ttf/otf → Font（登记「family name → 资源 id」别名），
+    /// mp3/wav/ogg/flac → Audio。
     /// </summary>
+    /// <summary>音频演示会话：一套「系统 + 设备 + 输出 + 组 + 通道 + 播放实例」。</summary>
+    private sealed class AudioDemoSession : IDisposable
+    {
+        public MiniaudioAudioSystem System;
+        public List<IAudioDevice> Devices = new();
+        public IAudioOutput Output;
+        public IAudioGroup Group;
+        public IAudioChannel Channel;
+        public IAudio Audio;
+
+        /// <summary>会话使用的设备 ID 串（多个以逗号分隔）。</summary>
+        public string DeviceKey => string.Join(",", Devices.Select(d => d.Info.Id));
+
+        public void Dispose()
+        {
+            Audio?.Dispose();
+            Output?.Dispose();
+            foreach (var d in Devices)
+                d?.Dispose();
+            Devices.Clear();
+            if (Channel != null)
+                Channel.Dispose();
+            System?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 按指定后端（null = 自动）建一套会话。
+    /// <paramref name="backend"/> 为 null 时用默认顺序（PulseAudio -> ALSA -> JACK）。
+    /// </summary>
+    private static AudioDemoSession CreateAudioSession(
+        byte[] audioBytes,
+        MiniaudioBackend? backend,
+        string deviceIds,
+        bool wasPlaying,
+        bool loop,
+        TimeSpan position
+    )
+    {
+        var system = backend.HasValue
+            ? new MiniaudioAudioSystem([backend.Value])
+            : new MiniaudioAudioSystem();
+        var session = new AudioDemoSession { System = system };
+        try
+        {
+            // 设备 ID 可逗号分隔多个（多输出）；空 = 默认设备
+            var ids = (deviceIds ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (ids.Length == 0)
+                ids = [null];
+
+            // 固定 48kHz 立体声：与采集输入一致（避免 192kHz 默认采样率下混音开销/重采样），
+            // 多输出要求所有设备同声道数/同采样率；miniaudio 会在设备端做采样率转换。
+            foreach (var id in ids)
+            {
+                session.Devices.Add(
+                    system.CreateDevice(
+                        new AudioDeviceCreateInfo
+                        {
+                            DeviceId = id,
+                            Channels = 2,
+                            SampleRate = 48000,
+                        }
+                    )
+                );
+            }
+
+            var output = system.CreateOutput(session.Devices.ToArray());
+            output.Volume.SetValue(0.8f);
+            var group = output.CreateGroup();
+            var channel = system.CreateChannel(new MemoryStream(audioBytes));
+            var audio = channel.CreateAudio(output, group);
+            audio.Loop.SetValue(loop);
+            // 位置无条件恢复（暂停态切换会话时也要停在原位置），仅播放状态不同。
+            audio.Position = position;
+            if (wasPlaying)
+                audio.Play();
+
+            Log.Info(
+                $"[SimpleGame] 音频会话：后端={system.BackendName} 设备={string.Join(",", session.Devices.Select(d => d.Info.Id))} "
+                    + $"{session.Devices[0].Channels}ch/{session.Devices[0].SampleRate}Hz, 时长={channel.Length.TotalSeconds:0.00}s"
+            );
+
+            session.Output = output;
+            session.Group = group;
+            session.Channel = channel;
+            session.Audio = audio;
+            return session;
+        }
+        catch
+        {
+            session.Dispose();
+            throw;
+        }
+    }
+
     private static void AutoLoadAssets(ResourceManager res, Assembly assembly)
     {
         var assets = assembly
@@ -1523,7 +2208,7 @@ void main()
             const string prefix = "SimpleGame.assets.";
             string file = asset[prefix.Length..];
             string ext = Path.GetExtension(file).ToLowerInvariant();
-            if (ext is not ".png" and not ".ttf" and not ".otf")
+            if (ext is not ".png" and not ".ttf" and not ".otf" and not ".mp3" and not ".wav" and not ".ogg" and not ".flac")
                 continue;
 
             string id = Path.GetFileNameWithoutExtension(file);
@@ -1531,6 +2216,14 @@ void main()
             using var raw = assembly.GetManifestResourceStream(asset);
             if (raw == null)
                 continue;
+
+            if (ext is ".mp3" or ".wav" or ".ogg" or ".flac")
+            {
+                res.Create("Audio", id, raw).GetAwaiter().GetResult();
+                res.GetResource<IAudioChannel>(id).GetAwaiter().GetResult();
+                Log.Debug($"[Assets] audio '{id}' <- {asset}");
+                continue;
+            }
 
             if (ext == ".png")
             {

@@ -1,4 +1,5 @@
-namespace Line.Framework.Graphics.Virtual;
+using Line.Framework.Graphics;
+namespace Line.Framework.Virtual.Graphics;
 
 /// <summary>
 /// 虚拟 GPU 设备：共享父设备的 GPU 上下文，但拥有独立的资源所有权。

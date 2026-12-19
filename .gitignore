@@ -4,3 +4,4 @@ packages/
 nupkg/
 /.vscode
 *.lscache
+Line.Framework.Default/Audio/Native/liblf_audio.so

@@ -1,6 +1,7 @@
+using Line.Framework.Graphics;
 using Line.Framework.Types;
 
-namespace Line.Framework.Graphics.Virtual;
+namespace Line.Framework.Virtual.Graphics;
 
 /// <summary>
 /// 虚拟设备产生的资源登记表。
