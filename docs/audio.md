@@ -82,17 +82,22 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 
 - `IAudioChannel` = 一段 **PCM 流**（`Stream`）+ 格式描述（`Format`，目前统一交错 `AudioFormat.Float32`，
   样本 [-1,1]）+ 声道数 / 采样率。由 `IAudioSystem` 创建，**不自动清理**，需要显式 `Dispose()`。
-- 创建入口：
-  - `CreateChannel(string path)` / `CreateChannel(Stream)` / `CreateChannel(byte[])` —— 编码音频
-    （mp3/wav/flac…）解码为内存 PCM 流；
-  - `CreateChannel(Stream pcm, AudioFormat, channels, sampleRate)` / `CreateChannel(byte[] pcm, …)` ——
-    直接接收调用方的 PCM 流/字节（流式；所有权交给 Channel），用于把输入采集流直接串进播放。
+- 两种实现：
+  - **文件 Channel**（`MiniaudioFileChannel`，miniaudio 后端）：`CreateChannel(string path)` /
+    `CreateChannel(Stream)` / `CreateChannel(byte[])` 返回。内部持有一个 `MiniaudioDecodeStream`
+    （miniaudio 增量解码会话 + 不断增长的 `MemoryStream`）：**随着播放（读取）逐渐把解码出的 float32
+    PCM 写进内存流**，不会在创建时整段解码；支持定位/循环（往前 seek 按需解码追赶、已缓冲范围直接跳），
+    长度取解码器报告的总帧数。`MiniaudioDecodeStream` 暴露 `DecodedBytes` 可观察解码进度。
+  - **普通 PCM Channel**（`VirtualAudioChannel`）：`CreateChannel(Stream pcm, AudioFormat, channels, sampleRate)` /
+    `CreateChannel(byte[] pcm, …)` 返回，只负责**指定格式的 PCM 流**（流式；所有权交给 Channel），
+    用于把输入采集流直接串进播放；Virtual 后端的 WAV 解码也用这一类（`PcmFloatStream` 承载 float[]）。
 - **时长**：`Length` 落在 Channel 上——可定位数据（文件/字节/可定位流）返回实际 `TimeSpan`；
   不可定位且尚未读完的流返回**负值**（miniaudio 后端约定 `-1s`，`AudioMath.UnknownLength`），
   流读完后返回实际时长。`IAudio.Length` 直接取 `Channel.Length`。
   `AudioMath.IsLengthKnown(length)` 判断是否可知。
-- 可定位流在创建时读入全部 PCM（解码结果走 `PcmFloatStream` 零拷贝）；不可定位流按需增量读取，
-  `Read` 返回 0 视为流结束；非对齐字节分片通过内部尾字节缓冲拼帧。
+- 普通 Channel：可定位流在创建时读入全部 PCM（解码结果走 `PcmFloatStream` 零拷贝）；不可定位流按需增量读取，
+  `Read` 返回 0 视为流结束；非对齐字节分片通过内部尾字节缓冲拼帧。文件 Channel 用 `allowSeek` +
+  `knownLengthFrames` 构造：顺序解码流也可定位（内部缓冲从 0 起增长），长度由解码器给出。
 - `Dispose()` 后进入「待释放」态：若仍有存活的 Audio 用着它，则**保活**到最后一个
   Audio 被 Dispose 时才真正释放底层数据（并释放流）；此期间 `CreateAudio` 抛 `ObjectDisposedException`。
 - 无存活 Audio 时立即释放。

@@ -370,8 +370,7 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
 
     public override IAudioChannel CreateChannel(string path)
     {
-        var decoded = MiniaudioDecoder.DecodeFile(path);
-        return RegisterChannel(decoded.Samples, decoded.Channels, decoded.SampleRate);
+        return CreateFileChannel(MiniaudioDecodeStream.OpenFile(path));
     }
 
     public override IAudioChannel CreateChannel(Stream stream)
@@ -389,8 +388,25 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
         if (data == null)
             throw new ArgumentNullException(nameof(data));
 
-        var decoded = MiniaudioDecoder.DecodeMemory(data);
-        return RegisterChannel(decoded.Samples, decoded.Channels, decoded.SampleRate);
+        return CreateFileChannel(MiniaudioDecodeStream.OpenMemory(data));
+    }
+
+    private IAudioChannel CreateFileChannel(MiniaudioDecodeStream decodeStream)
+    {
+        lock (Sync)
+        {
+            if (IsDisposed)
+                throw new ObjectDisposedException(nameof(MiniaudioAudioSystem));
+            MiniaudioFileChannel channel = new(
+                this,
+                decodeStream,
+                decodeStream.Channels,
+                decodeStream.SampleRate,
+                decodeStream.TotalFrames
+            );
+            channels.Add(channel);
+            return channel;
+        }
     }
 
     public override void Dispose()

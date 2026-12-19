@@ -67,24 +67,31 @@ internal static class MiniaudioNative
     internal static extern void lf_ma_device_close(IntPtr device);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int lf_ma_decode_file(
+    internal static extern IntPtr lf_ma_decoder_open_file(
         string path,
-        out IntPtr data,
         out int channels,
         out int sampleRate,
         out long frames
     );
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int lf_ma_decode_memory(
-        IntPtr data,
+    internal static extern IntPtr lf_ma_decoder_open_memory(
+        byte[] data,
         int len,
-        out IntPtr samples,
         out int channels,
         out int sampleRate,
         out long frames
     );
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern void lf_ma_free(IntPtr ptr);
+    internal static extern int lf_ma_decoder_read(
+        IntPtr decoder,
+        float[] buffer,
+        int frameCount,
+        out int framesRead
+    );
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void lf_ma_decoder_close(IntPtr decoder);
+
 }

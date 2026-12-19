@@ -17,7 +17,7 @@ namespace Line.Framework.Virtual.Audio;
 /// 最后一个 Audio 释放时才丢弃 PCM 数据并释放流。
 /// </para>
 /// </summary>
-public sealed class VirtualAudioChannel : IAudioChannel
+public class VirtualAudioChannel : IAudioChannel
 {
     private const int BlockAlign = sizeof(float);
 
@@ -66,15 +66,29 @@ public sealed class VirtualAudioChannel : IAudioChannel
     /// <summary>长度是否已知。</summary>
     internal bool HasFiniteLength => lengthFrames >= 0;
 
+    /// <summary>可定位流允许 seek 的上界（帧）：长度已知用总帧数，否则用已缓冲帧数。</summary>
+    internal int SeekUpperBound =>
+        HasFiniteLength ? (int)Math.Min(lengthFrames, int.MaxValue) : dataFrames;
+
     internal VirtualAudioSystem System => system;
 
-    internal VirtualAudioChannel(
+    /// <summary>
+    /// 构造一个 PCM 流 Channel。
+    /// <para>
+    /// <paramref name="knownLengthFrames"/> ≥ 0 时长度直接按它算（文件 Channel 的
+    /// 总帧数由解码器给出）；<paramref name="allowSeek"/> 为真时把非可定位的
+    /// 「顺序 PCM 流」也当作可定位（内部缓冲从 0 起逐步增长，可回退到已缓冲位置）。
+    /// </para>
+    /// </summary>
+    protected internal VirtualAudioChannel(
         VirtualAudioSystem system,
         Stream stream,
         AudioFormat format,
         int channels,
         int sampleRate,
-        bool ownsStream = true
+        bool ownsStream = true,
+        long knownLengthFrames = -1,
+        bool allowSeek = false
     )
     {
         this.system = system;
@@ -104,13 +118,19 @@ public sealed class VirtualAudioChannel : IAudioChannel
             return;
         }
 
-        seekable = stream.CanSeek;
-        if (seekable)
+        if (stream.CanSeek)
         {
+            seekable = true;
             long bytes = Math.Max(0, stream.Length - stream.Position);
             lengthFrames = bytes / FrameBytes;
             LoadAll();
+            return;
         }
+
+        // 顺序流：默认不可定位；文件 Channel 传 allowSeek 走「缓冲增长 + 长度已知」模式
+        seekable = allowSeek;
+        if (knownLengthFrames >= 0)
+            lengthFrames = knownLengthFrames;
     }
 
     /// <summary>可定位流：一次性读入全部 PCM。</summary>

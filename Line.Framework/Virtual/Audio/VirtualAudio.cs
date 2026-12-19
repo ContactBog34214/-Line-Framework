@@ -67,7 +67,7 @@ public sealed class VirtualAudio : IAudio
                 double frames = value.TotalSeconds * channel.SampleRate;
                 if (channel.IsSeekable)
                 {
-                    positionFrames = Math.Clamp(frames, 0, channel.BufferedFrames);
+                    positionFrames = Math.Clamp(frames, 0, channel.SeekUpperBound);
                 }
                 else
                 {
