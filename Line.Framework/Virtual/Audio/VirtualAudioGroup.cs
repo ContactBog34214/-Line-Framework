@@ -10,7 +10,7 @@ namespace Line.Framework.Virtual.Audio;
 /// </summary>
 public sealed class VirtualAudioGroup : IAudioGroup
 {
-    private readonly VirtualAudioSystem system;
+    private readonly SoftwareAudioSystem system;
     private readonly VirtualAudioOutput output;
     private VirtualAudioGroup parent;
 
@@ -23,7 +23,7 @@ public sealed class VirtualAudioGroup : IAudioGroup
     private volatile float effectiveVolume = 1f;
     private bool disposed;
 
-    public VirtualAudioGroup(VirtualAudioSystem system, VirtualAudioOutput output, VirtualAudioGroup parent)
+    public VirtualAudioGroup(SoftwareAudioSystem system, VirtualAudioOutput output, VirtualAudioGroup parent)
     {
         this.system = system;
         this.output = output;

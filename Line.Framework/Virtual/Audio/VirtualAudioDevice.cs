@@ -9,7 +9,7 @@ namespace Line.Framework.Virtual.Audio;
 /// </summary>
 public class VirtualAudioDevice : IAudioDevice
 {
-    private readonly VirtualAudioSystem system;
+    private readonly SoftwareAudioSystem system;
     private bool disposed;
 
     public AudioDeviceInfo Info { get; protected set; }
@@ -29,11 +29,11 @@ public class VirtualAudioDevice : IAudioDevice
 
     public event Action<IAudioDevice> Recovered;
 
-    protected internal VirtualAudioSystem System => system;
+    protected internal SoftwareAudioSystem System => system;
 
     protected internal bool IsDisposed => disposed;
 
-    protected internal VirtualAudioDevice(VirtualAudioSystem system, AudioDeviceInfo info, int channels, int sampleRate)
+    protected internal VirtualAudioDevice(SoftwareAudioSystem system, AudioDeviceInfo info, int channels, int sampleRate)
     {
         this.system = system;
         Info = info;

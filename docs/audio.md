@@ -94,7 +94,7 @@ IAudioSystem（根：相当于 IGraphicsDevice）
     长度取解码器报告的总帧数。`MiniaudioDecodeStream` 暴露 `DecodedBytes` 可观察解码进度。
     可空属性 `DecodeFormat`（`AudioFormat?`，null = 默认 Float32）用于指定解码输出的 PCM 样本格式
     （miniaudio 解码时直接转换；只能在开始解码之前设置，设置后重开解码器并更新 `Format`）。
-  - **虚拟后端的普通 Channel**（`VirtualAudioChannel`）：`VirtualAudioSystem.CreateChannel(Stream pcm, …)` 返回，
+  - **虚拟后端的普通 Channel**（`VirtualAudioChannel`）：`SoftwareAudioSystem.CreateChannel(Stream pcm, …)` 返回，
     只负责**指定格式的 PCM 流**（流式；所有权交给 Channel）；WAV 解码也用这一类（`PcmFloatStream` 承载 float[]）。
   - 混音层通过公开的 `IPcmChannelSource`（内部数据源协议）读取 Channel，`PcmStreamBuffer` 是可复用的增量缓冲助手。
 - **时长**：`Length` 落在 Channel 上——可定位数据（文件/字节/可定位流）返回实际 `TimeSpan`；
@@ -189,7 +189,7 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   只暴露指针/标量接口，避免跨 P/Invoke 传 miniaudio 大结构体）；`scripts/build-miniaudio.sh` 编译出
   `liblf_audio.so`，`shell.nix` 首次进入时自动编译，csproj 以 Content 随输出传递复制（`.so` 不入库）。
 - C# 侧：`MiniaudioNative`（P/Invoke）、`MiniaudioDecoder`（整段解码为交错浮点 PCM）、
-  `MiniaudioAudioSystem`（继承 `VirtualAudioSystem`，设备回调驱动渲染）、
+  `MiniaudioAudioSystem`（继承 `SoftwareAudioSystem`，设备回调驱动渲染）、
   `MiniaudioAudioDevice`（打开原生 `ma_device`，f32 交错输出）。
 - 多后端：每个后端一个 `ma_context`（`lf_ma_context_create_backend(int)`）；`MiniaudioAudioSystem()`
   按默认顺序 PulseAudio → ALSA → JACK 探测可用后端（可用构造参数 `IEnumerable<MiniaudioBackend>` 或环境变量
@@ -211,7 +211,18 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   后端只做设备 I/O + 解码，混音树/插件/dB/多输出在核心混音层用 PCM 实现。
   `Capabilities` 如实声明能力；tempo 本轮标不支持。
 
-### 4.2 VirtualAudioKit（核心自带的虚拟实现，先做）
+### 4.2 SoftwareAudioSystem 与 VirtualAudioSystem 套壳
+
+- 软件混音引擎类：`SoftwareAudioSystem : IAudioSystem, IAudioSystemLifetime`（核心自带纯托管实现）；
+  `MiniaudioAudioSystem` 继承它，只换设备 I/O 与解码。
+- `VirtualAudioSystem : IAudioSystem, IAudioSystemLifetime`（`Line.Framework.Virtual.Audio`）是**套壳**，
+  对照 `VirtualGPUDevice`：包装一个父 `IAudioSystem`，通过它创建的 Device / Output / Channel / Input 都记在
+  自己名下（`TrackedCount` / `Owns`），`Dispose` 逆序释放自己名下的对象并**不影响父系统**；
+  后端能力、设备枚举、`MinDb`、`Post` 全部转发父系统（对象仍属于父后端，`IAudioOutput.System` 等返回父系统）。
+  父系统实现 `IAudioSystemLifetime` 时会在回收自己对象<b>之前</b>触发 `Disposing`，套壳订阅后自动先释放
+  （否则构造时告警）；套壳可再套套壳，最内层先释放。嵌套时内层创建的对象同时登记在内层与外层名下。
+
+### 4.2b VirtualAudioKit（核心自带的虚拟实现，先做）
 
 - 放在核心 `Line.Framework/Virtual/` 下，命名空间 `Line.Framework.Virtual.Audio`；
   虚拟 GPU 设备一并从 `Line.Framework/Graphics/Virtual/` 迁来（`Line.Framework.Virtual.Graphics`），
@@ -238,7 +249,7 @@ IAudioSystem（根：相当于 IGraphicsDevice）
    `VirtualGPUDevice` 等已迁到 `Line.Framework/Virtual/Graphics/`）：接口、纯托管混音、WAV 解码、
    音量继承、dB、插件挂载、dispose 级联、设备丢失模拟。
 2. ✅ Default miniaudio 后端：C 薄封装 + `MiniaudioAudioSystem/Device/Decoder`；混音层复用
-   `VirtualAudioSystem`（设备回调驱动）；`TAudio/RAudio` + `AudioModule`；移除 ManagedBass 依赖。
+   `SoftwareAudioSystem`（设备回调驱动）；`TAudio/RAudio` + `AudioModule`；移除 ManagedBass 依赖。
 3. ✅ 播放控制完整化：Play/Pause/Stop/Seek/Loop/OnEnded、Speed/Pitch（重采样）、
    设备丢失检测与恢复（miniaudio 通知回调 + 静音时钟 + 恢复探测）、多后端选择与 `后端:设备` 标识。
 4. ✅ 插件：核心 PCM DSP 挂载点 + 基础插件（`GainPlugin` / `PanPlugin` / `LowPassPlugin` /

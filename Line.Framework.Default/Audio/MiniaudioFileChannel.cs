@@ -14,7 +14,7 @@ namespace Line.Framework.Default.Audio;
 public sealed class MiniaudioFileChannel : MiniaudioChannel
 {
     internal MiniaudioFileChannel(
-        VirtualAudioSystem system,
+        SoftwareAudioSystem system,
         MiniaudioDecodeStream stream,
         int channels,
         int sampleRate,

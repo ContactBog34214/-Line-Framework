@@ -8,7 +8,7 @@ namespace Line.Framework.Virtual.Audio;
 /// </summary>
 public sealed class VirtualAudioOutput : IAudioOutput
 {
-    private readonly VirtualAudioSystem system;
+    private readonly SoftwareAudioSystem system;
     private readonly VirtualAudioDevice[] devices;
     private readonly List<VirtualAudioGroup> rootGroups = new();
     private readonly InputRingBuffer[] followerQueues; // [0] = 主设备（null），其余为跟随设备的待播队列
@@ -49,7 +49,7 @@ public sealed class VirtualAudioOutput : IAudioOutput
 
     internal bool IsDisposed => disposed;
 
-    internal VirtualAudioOutput(VirtualAudioSystem system, VirtualAudioDevice[] devices)
+    internal VirtualAudioOutput(SoftwareAudioSystem system, VirtualAudioDevice[] devices)
     {
         this.system = system;
         this.devices = devices;

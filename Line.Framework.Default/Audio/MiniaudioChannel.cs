@@ -17,7 +17,7 @@ namespace Line.Framework.Default.Audio;
 /// </summary>
 public class MiniaudioChannel : IAudioChannel, IPcmChannelSource
 {
-    private readonly VirtualAudioSystem system;
+    private readonly SoftwareAudioSystem system;
     private readonly Stream stream;
     private readonly bool ownsStream;
     private readonly bool seekable;
@@ -47,7 +47,7 @@ public class MiniaudioChannel : IAudioChannel, IPcmChannelSource
     /// <param name="knownLengthFrames">已知总帧数（-1 = 未知，之后以流结束时的已读帧数为准）。</param>
     /// <param name="allowSeek">非可定位流是否也按可定位处理（缓冲从 0 起增长）。</param>
     internal MiniaudioChannel(
-        VirtualAudioSystem system,
+        SoftwareAudioSystem system,
         Stream stream,
         AudioFormat format,
         int channels,

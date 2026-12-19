@@ -18,7 +18,7 @@ namespace Line.Framework.Virtual.Audio;
 /// </summary>
 public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
 {
-    private readonly VirtualAudioSystem system;
+    private readonly SoftwareAudioSystem system;
     private readonly Stream stream;
     private readonly bool ownsStream;
     private readonly bool seekable;
@@ -43,7 +43,7 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
 
     public bool IsDisposeRequested { get; private set; }
 
-    internal VirtualAudioSystem System => system;
+    internal SoftwareAudioSystem System => system;
 
     /// <summary>
     /// 构造一个 PCM 流 Channel。
@@ -54,7 +54,7 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
     /// </para>
     /// </summary>
     protected internal VirtualAudioChannel(
-        VirtualAudioSystem system,
+        SoftwareAudioSystem system,
         Stream stream,
         AudioFormat format,
         int channels,

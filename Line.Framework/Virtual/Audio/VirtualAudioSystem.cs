@@ -1,433 +1,233 @@
-using System.Collections.Concurrent;
-using System.Diagnostics;
 using Line.Framework.Audio;
 
 namespace Line.Framework.Virtual.Audio;
 
 /// <summary>
-/// 虚拟音频系统：核心自带的纯托管实现（不依赖任何原生库）。
+/// 虚拟音频系统（套壳）：共享父音频系统的后端，但拥有独立的对象所有权
+/// （对照图形层的 <c>VirtualGPUDevice</c>）。
 /// <para>
-/// 用软件混音在静音时钟上推进所有 Audio 的位置并计算峰值电平，用于无头环境、
-/// 测试语义，同时作为薄后端的参考实现（真实后端替换设备 I/O 与解码即可）。
+/// <b>解决的问题</b>：一个底层 <see cref="IAudioSystem"/> 往往被多个使用方共享
+/// （场景、模块、小游戏……）。谁创建的对象由谁释放，在只有一个系统对象时只能靠约定；
+/// 虚拟系统把「所有权」变成对象边界 —— 通过本套壳创建的每个对象（Device / Output /
+/// Channel / Input）都记在它名下，<see cref="Dispose"/> 时逆序统一释放，
+/// <b>不会释放父系统</b>，父系统及其它套壳不受影响。
 /// </para>
 /// <para>
-/// 能力：<see cref="AudioCapabilities.MultiOutput"/>、<see cref="AudioCapabilities.DspPlugins"/>；
-/// 不支持 <see cref="AudioCapabilities.Tempo"/>。
+/// <b>它不复制后端，也不隔离混音状态</b>：对象仍属于同一个父后端（<see cref="IAudioOutput.System"/>
+/// 等返回的是父系统），跨套壳互相引用在技术上是合法的；隔离的只是「谁负责释放」。
+/// </para>
+/// <para>
+/// <b>与父系统的生命周期</b>：父系统实现 <see cref="IAudioSystemLifetime"/> 时，
+/// 本套壳会在父系统开始释放之前自动 <see cref="Dispose"/>（先于父系统的对象回收）；
+/// 没有实现该接口的父系统只能由调用方保证先释放套壳（构造时会告警）。
+/// 套壳可以再套套壳（订阅父套壳的 <see cref="Disposing"/>，释放顺序自然是最内层先释放）。
 /// </para>
 /// </summary>
-public class VirtualAudioSystem : IAudioSystem
+public sealed class VirtualAudioSystem : IAudioSystem, IAudioSystemLifetime
 {
-    /// <summary>系统内部同步锁（混音线程与所有公共操作共用）。</summary>
-    protected internal readonly object Sync = new();
+    private readonly IAudioSystem parent;
+    private readonly List<IDisposable> owned = new();
+    private readonly object gate = new();
+    private readonly Action<IAudioSystem> parentDisposing;
+    private bool disposed;
 
-    protected readonly List<VirtualAudioDevice> devices = new();
-    protected readonly List<IAudioInput> inputs = new();
-    protected readonly List<VirtualAudioOutput> outputs = new();
-    protected readonly List<IAudioChannel> channels = new();
-    private readonly BlockingCollection<Action> postQueue = new();
-    private readonly Thread mixThread;
-    private readonly Thread postThread;
+    /// <summary>
+    /// 创建套壳。
+    /// </summary>
+    /// <param name="parent">真正持有后端的系统。</param>
+    /// <param name="name">诊断用名字；留空时按 <c>Virtual(父系统名)</c> 生成。</param>
+    public VirtualAudioSystem(IAudioSystem parent, string name = null)
+    {
+        this.parent = parent ?? throw new ArgumentNullException(nameof(parent));
+        Name = string.IsNullOrWhiteSpace(name) ? "Virtual(Audio)" : name;
 
-    private volatile float minDb = AudioMath.DefaultMinDb;
-    private volatile bool disposed;
+        parentDisposing = _ => Dispose();
 
-    private const int DefaultChannels = 2;
-    private const int DefaultSampleRate = 48000;
+        if (parent is IAudioSystemLifetime lifetime)
+            lifetime.Disposing += parentDisposing;
+        else
+            Log.Warning(
+                $"[VirtualAudio] parent does not implement {nameof(IAudioSystemLifetime)}; "
+                    + $"'{Name}' will not be disposed automatically with it. Release the virtual system first."
+            );
+    }
 
-    public virtual AudioCapabilities Capabilities =>
-        AudioCapabilities.MultiOutput | AudioCapabilities.DspPlugins | AudioCapabilities.Capture;
+    /// <summary>诊断用名字。</summary>
+    public string Name { get; }
 
-    /// <summary>是否已释放。</summary>
-    protected bool IsDisposed => disposed;
+    /// <summary>被共享的底层系统。<b>不拥有</b>它，释放时不会带走。</summary>
+    public IAudioSystem Parent => parent;
 
-    /// <summary>跨程序集派生后端用的同步根（lock 它即可与混音树互斥）。</summary>
-    public object SyncRoot => Sync;
+    /// <summary>当前仍登记在本套壳名下的对象数量（诊断用）。</summary>
+    public int TrackedCount
+    {
+        get
+        {
+            lock (gate)
+                return owned.Count;
+        }
+    }
 
+    /// <summary>是否已经释放。</summary>
+    public bool IsDisposed => Volatile.Read(ref disposed);
+
+    /// <summary>本套壳即将释放时触发（在自身对象被回收之前，供再下一层套壳订阅）。</summary>
+    public event Action<IAudioSystem> Disposing;
+
+    // ---- IAudioSystem：后端相关全部转发给父系统 ----
+
+    /// <inheritdoc />
+    public AudioCapabilities Capabilities => parent.Capabilities;
+
+    /// <inheritdoc />
     public float MinDb
     {
-        get => minDb;
-        set => minDb = float.IsNaN(value) ? AudioMath.DefaultMinDb : Math.Min(0f, value);
+        get => parent.MinDb;
+        set => parent.MinDb = value;
     }
 
-    /// <summary>
-    /// 纯托管系统带静音混音时钟；薄后端（如 miniaudio）可传
-    /// <paramref name="autoClock"/> = false，由设备回调驱动混音。
-    /// </summary>
-    public VirtualAudioSystem(bool autoClock = true)
+    /// <inheritdoc />
+    public IReadOnlyList<AudioDeviceInfo> GetDevices() => parent.GetDevices();
+
+    /// <inheritdoc />
+    public IReadOnlyList<AudioDeviceInfo> GetInputDevices() => parent.GetInputDevices();
+
+    /// <inheritdoc />
+    public void Post(Action action) => parent.Post(action);
+
+    /// <inheritdoc />
+    public IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null)
     {
-        if (autoClock)
-        {
-            mixThread = new Thread(MixLoop) { IsBackground = true, Name = "VirtualAudio.Mix" };
-            mixThread.Start();
-        }
-        postThread = new Thread(PostLoop) { IsBackground = true, Name = "VirtualAudio.Post" };
-        postThread.Start();
+        ThrowIfDisposed();
+        var device = parent.CreateDevice(info);
+        Track(device);
+        return device;
     }
 
-    public virtual IReadOnlyList<AudioDeviceInfo> GetDevices()
+    /// <inheritdoc />
+    public IAudioInput CreateInput(AudioDeviceCreateInfo info = null)
     {
-        return new[]
-        {
-            new AudioDeviceInfo { Id = "Virtual:Default", Name = "Virtual Audio Device", IsDefault = true, IsEnabled = true },
-        };
+        ThrowIfDisposed();
+        var input = parent.CreateInput(info);
+        Track(input);
+        return input;
     }
 
-    public virtual IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null)
+    /// <inheritdoc />
+    public IAudioChannel CreateChannel(string path)
     {
-        string deviceId = info?.DeviceId;
-        if (!string.IsNullOrEmpty(deviceId) && deviceId != "Virtual:Default")
-            throw new ArgumentOutOfRangeException(nameof(info), $"不存在的设备：{deviceId}");
-
-        int channels = info?.Channels ?? -1;
-        if (channels == -1)
-            channels = DefaultChannels;
-        if (channels <= 0)
-            throw new ArgumentOutOfRangeException(nameof(info), "声道数必须大于 0。");
-
-        int sampleRate = info?.SampleRate ?? -1;
-        if (sampleRate == -1)
-            sampleRate = DefaultSampleRate;
-        if (sampleRate <= 0)
-            throw new ArgumentOutOfRangeException(nameof(info), "采样率必须大于 0。");
-
-        lock (Sync)
-        {
-            if (disposed)
-                throw new ObjectDisposedException(nameof(VirtualAudioSystem));
-
-            VirtualAudioDevice device = new(this, new AudioDeviceInfo
-            {
-                Id = "Virtual:Default",
-                Name = "Virtual Audio Device",
-                IsDefault = true,
-                IsEnabled = true,
-            }, channels, sampleRate);
-            devices.Add(device);
-            return device;
-        }
+        ThrowIfDisposed();
+        var channel = parent.CreateChannel(path);
+        Track(channel);
+        return channel;
     }
 
-    public virtual IReadOnlyList<AudioDeviceInfo> GetInputDevices()
+    /// <inheritdoc />
+    public IAudioChannel CreateChannel(Stream stream)
     {
-        return new[]
-        {
-            new AudioDeviceInfo { Id = "Virtual:Default", Name = "Virtual Audio Input", IsDefault = true, IsEnabled = true },
-        };
+        ThrowIfDisposed();
+        var channel = parent.CreateChannel(stream);
+        Track(channel);
+        return channel;
     }
 
-    public virtual IAudioInput CreateInput(AudioDeviceCreateInfo info = null)
+    /// <inheritdoc />
+    public IAudioChannel CreateChannel(byte[] data)
     {
-        string deviceId = info?.DeviceId;
-        if (!string.IsNullOrEmpty(deviceId) && deviceId != "Virtual:Default")
-            throw new ArgumentOutOfRangeException(nameof(info), $"不存在的输入设备：{deviceId}");
-
-        int channels = info?.Channels ?? -1;
-        if (channels == -1)
-            channels = DefaultChannels;
-        if (channels <= 0)
-            throw new ArgumentOutOfRangeException(nameof(info), "声道数必须大于 0。");
-
-        int sampleRate = info?.SampleRate ?? -1;
-        if (sampleRate == -1)
-            sampleRate = DefaultSampleRate;
-        if (sampleRate <= 0)
-            throw new ArgumentOutOfRangeException(nameof(info), "采样率必须大于 0。");
-
-        lock (Sync)
-        {
-            if (disposed)
-                throw new ObjectDisposedException(nameof(VirtualAudioSystem));
-
-            VirtualAudioInput input = new(
-                this,
-                new AudioDeviceInfo
-                {
-                    Id = "Virtual:Default",
-                    Name = "Virtual Audio Input",
-                    IsDefault = true,
-                    IsEnabled = true,
-                },
-                channels,
-                sampleRate
-            );
-            inputs.Add(input);
-            return input;
-        }
+        ThrowIfDisposed();
+        var channel = parent.CreateChannel(data);
+        Track(channel);
+        return channel;
     }
 
-    internal void RemoveInput(IAudioInput input)
+    /// <inheritdoc />
+    public IAudioChannel CreateChannel(Stream pcm, AudioFormat format, int channels, int sampleRate)
     {
-        lock (Sync)
-            inputs.Remove(input);
+        ThrowIfDisposed();
+        var channel = parent.CreateChannel(pcm, format, channels, sampleRate);
+        Track(channel);
+        return channel;
     }
 
-    public virtual IAudioChannel CreateChannel(string path)
+    /// <inheritdoc />
+    public IAudioChannel CreateChannel(byte[] pcm, AudioFormat format, int channels, int sampleRate)
     {
-        if (string.IsNullOrEmpty(path))
-            throw new ArgumentException("路径不能为空。", nameof(path));
-        if (!File.Exists(path))
-            throw new FileNotFoundException("找不到音频文件。", path);
-        using var fs = File.OpenRead(path);
-        return CreateChannel(fs);
+        ThrowIfDisposed();
+        var channel = parent.CreateChannel(pcm, format, channels, sampleRate);
+        Track(channel);
+        return channel;
     }
 
-    public virtual IAudioChannel CreateChannel(Stream stream)
+    /// <inheritdoc />
+    public IAudioOutput CreateOutput(params IAudioDevice[] devices)
     {
-        if (stream == null)
-            throw new ArgumentNullException(nameof(stream));
-
-        var decoded = VirtualWavDecoder.Decode(stream);
-        return RegisterChannel(decoded.Samples, decoded.Channels, decoded.SampleRate);
+        ThrowIfDisposed();
+        var output = parent.CreateOutput(devices);
+        Track(output);
+        return output;
     }
 
-    public virtual IAudioChannel CreateChannel(byte[] data)
+    /// <summary>该对象是否登记在本套壳名下（由它负责释放）。</summary>
+    public bool Owns(IDisposable resource)
     {
-        if (data == null)
-            throw new ArgumentNullException(nameof(data));
-        return CreateChannel(new MemoryStream(data, writable: false));
+        if (resource == null)
+            return false;
+        lock (gate)
+            return owned.Contains(resource);
     }
 
-    public virtual IAudioChannel CreateChannel(Stream pcm, AudioFormat format, int channels, int sampleRate)
+    private void Track(IDisposable resource)
     {
-        if (pcm == null)
-            throw new ArgumentNullException(nameof(pcm));
-        _ = format.BytesPerSample(); // 校验格式有效
-
-        lock (Sync)
-        {
-            if (disposed)
-                throw new ObjectDisposedException(nameof(VirtualAudioSystem));
-            VirtualAudioChannel channel = new(this, pcm, format, channels, sampleRate);
-            this.channels.Add(channel);
-            return channel;
-        }
-    }
-
-    public virtual IAudioChannel CreateChannel(byte[] pcm, AudioFormat format, int channels, int sampleRate)
-    {
-        if (pcm == null)
-            throw new ArgumentNullException(nameof(pcm));
-        return CreateChannel(new MemoryStream(pcm, writable: false), format, channels, sampleRate);
-    }
-
-    /// <summary>把解码好的 PCM 登记成一个 Channel（供派生后端复用软件混音层）。</summary>
-    protected IAudioChannel RegisterChannel(float[] samples, int channels, int sampleRate)
-    {
-        lock (Sync)
-        {
-            if (disposed)
-                throw new ObjectDisposedException(nameof(VirtualAudioSystem));
-            VirtualAudioChannel channel = new(
-                this,
-                new PcmFloatStream(samples),
-                AudioFormat.Float32,
-                channels,
-                sampleRate,
-                ownsStream: false
-            );
-            this.channels.Add(channel);
-            return channel;
-        }
-    }
-
-    /// <summary>查找正在使用指定设备的 Output（派生后端的设备回调据此取混音树根）。</summary>
-    public VirtualAudioOutput FindOutputForDevice(VirtualAudioDevice device)
-    {
-        lock (Sync)
-        {
-            foreach (var output in outputs)
-            {
-                var devs = output.Devices;
-                for (int i = 0; i < devs.Count; i++)
-                    if (ReferenceEquals(devs[i], device))
-                        return output;
-            }
-            return null;
-        }
-    }
-
-    public virtual IAudioOutput CreateOutput(params IAudioDevice[] devices)
-    {
-        if (devices == null || devices.Length == 0)
-            throw new ArgumentException("至少需要一个设备。", nameof(devices));
-
-        VirtualAudioDevice[] arr = new VirtualAudioDevice[devices.Length];
-        for (int i = 0; i < devices.Length; i++)
-        {
-            if (devices[i] is not VirtualAudioDevice d || d.System != this)
-                throw new ArgumentException("设备必须属于同一音频系统。", nameof(devices));
-            if (d.IsDisposed)
-                throw new ObjectDisposedException(nameof(IAudioDevice));
-            arr[i] = d;
-        }
-
-        if (arr.Length > 1)
-        {
-            if (!Capabilities.HasFlag(AudioCapabilities.MultiOutput))
-                throw new NotSupportedException("当前后端不支持多输出。");
-            for (int i = 1; i < arr.Length; i++)
-            {
-                if (arr[i].Channels != arr[0].Channels || arr[i].SampleRate != arr[0].SampleRate)
-                    throw new ArgumentException("多输出要求所有设备同声道数、同采样率。", nameof(devices));
-                if (Array.IndexOf(arr, arr[i], 0, i) >= 0)
-                    throw new ArgumentException("多输出不能重复传入同一个设备实例。", nameof(devices));
-            }
-        }
-
-        lock (Sync)
-        {
-            if (disposed)
-                throw new ObjectDisposedException(nameof(VirtualAudioSystem));
-            VirtualAudioOutput output = new(this, arr);
-            outputs.Add(output);
-            return output;
-        }
-    }
-
-    public void Post(Action action)
-    {
-        if (action == null || disposed)
+        if (resource == null)
             return;
-        try
+        lock (gate)
         {
-            postQueue.Add(action);
-        }
-        catch (InvalidOperationException)
-        {
-            // 队列已关闭（系统正在释放）
-        }
-    }
-
-    internal void RemoveOutput(VirtualAudioOutput output)
-    {
-        lock (Sync)
-            outputs.Remove(output);
-    }
-
-    internal void RemoveDevice(VirtualAudioDevice device)
-    {
-        lock (Sync)
-            devices.Remove(device);
-    }
-
-    public void RemoveChannel(IAudioChannel channel)
-    {
-        lock (Sync)
-            channels.Remove(channel);
-    }
-
-    /// <summary>
-    /// 供各 Channel 实现复用的播放实例创建：校验 Output/Group 归属并挂到树上。
-    /// 调用方需已持有 <see cref="Sync"/> 锁。
-    /// </summary>
-    public VirtualAudio CreateAudioCore(IPcmChannelSource channel, IAudioOutput output, IAudioGroup group)
-    {
-        if (output is not VirtualAudioOutput vOutput || vOutput.System != this)
-            throw new ArgumentException("Output 必须属于同一音频系统。", nameof(output));
-        if (vOutput.IsDisposed)
-            throw new ObjectDisposedException(nameof(IAudioOutput));
-
-        VirtualAudioGroup vGroup = null;
-        if (group != null)
-        {
-            if (group is not VirtualAudioGroup g || g.Output != output)
-                throw new ArgumentException("Group 必须属于同一个 Output。", nameof(group));
-            if (g.IsDisposed)
-                throw new ObjectDisposedException(nameof(IAudioGroup));
-            vGroup = g;
-        }
-
-        VirtualAudio audio = new(this, channel, vOutput, vGroup);
-        vGroup?.AddAudio(audio);
-        return audio;
-    }
-
-    private void MixLoop()
-    {
-        Stopwatch sw = Stopwatch.StartNew();
-        double last = sw.Elapsed.TotalSeconds;
-        while (!disposed)
-        {
-            Thread.Sleep(10);
-            double now = sw.Elapsed.TotalSeconds;
-            double dt = now - last;
-            last = now;
-            if (dt <= 0 || disposed)
-                continue;
-
-            lock (Sync)
+            if (disposed)
             {
-                if (disposed)
-                    break;
-                foreach (var output in outputs.ToArray())
-                    output.Mix(dt);
+                // 与创建竞态：已经释放就立即释放新对象
+                try { resource.Dispose(); } catch (Exception ex) { Log.Error($"[VirtualAudio] 释放对象异常：{ex}"); }
+                throw new ObjectDisposedException(nameof(VirtualAudioSystem));
             }
+            owned.Add(resource);
         }
     }
 
-    private void PostLoop()
+    private void ThrowIfDisposed()
     {
-        foreach (var action in postQueue.GetConsumingEnumerable())
-        {
-            try
-            {
-                action();
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"[VirtualAudio] 事件回调异常：{ex}");
-            }
-        }
+        if (Volatile.Read(ref disposed))
+            throw new ObjectDisposedException(nameof(VirtualAudioSystem));
     }
 
-    public virtual void Dispose()
+    public void Dispose()
     {
-        List<VirtualAudioOutput> outs;
-        List<IAudioChannel> chans;
-        List<VirtualAudioDevice> devs;
-        List<IAudioInput> ins;
-        lock (Sync)
+        List<IDisposable> snapshot;
+        lock (gate)
         {
             if (disposed)
                 return;
             disposed = true;
-            outs = new(outputs);
-            ins = new(inputs);
-            chans = new(channels);
-            devs = new(devices);
-            outputs.Clear();
-            inputs.Clear();
-            channels.Clear();
-            devices.Clear();
+            snapshot = new List<IDisposable>(owned);
+            snapshot.Reverse(); // 逆序释放（后建的先释放）
+            owned.Clear();
         }
 
-        postQueue.CompleteAdding();
+        // 先通知再下一层套壳（内层先释放），再回收自己的对象
+        Disposing?.Invoke(this);
 
-        foreach (var output in outs)
-        {
-            try { output.Dispose(); }
-            catch (Exception ex) { Log.Error($"[VirtualAudio] 释放 Output 异常：{ex}"); }
-        }
-        foreach (var input in ins)
-        {
-            try { input.Dispose(); }
-            catch (Exception ex) { Log.Error($"[VirtualAudio] 释放 Input 异常：{ex}"); }
-        }
-        foreach (var channel in chans)
-        {
-            try { channel.Dispose(); }
-            catch (Exception ex) { Log.Error($"[VirtualAudio] 释放 Channel 异常：{ex}"); }
-        }
-        foreach (var device in devs)
-        {
-            try { device.Dispose(); }
-            catch (Exception ex) { Log.Error($"[VirtualAudio] 释放 Device 异常：{ex}"); }
-        }
+        if (parent is IAudioSystemLifetime lifetime)
+            lifetime.Disposing -= parentDisposing;
 
-        if (mixThread != null && Thread.CurrentThread != mixThread)
-            mixThread.Join(1000);
-        if (Thread.CurrentThread != postThread)
-            postThread.Join(1000);
+        foreach (var resource in snapshot)
+        {
+            try
+            {
+                resource.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[VirtualAudio] 释放对象异常：{ex}");
+            }
+        }
 
         GC.SuppressFinalize(this);
     }

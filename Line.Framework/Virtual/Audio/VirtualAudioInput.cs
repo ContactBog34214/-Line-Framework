@@ -55,7 +55,7 @@ public class VirtualAudioInput : IAudioInput
 
     public int FramesAvailable => ring.FramesAvailable;
 
-    /// <summary>虚拟输入的测试音频率（Hz，0 = 静音）。仅 <see cref="VirtualAudioSystem"/> 用。</summary>
+    /// <summary>虚拟输入的测试音频率（Hz，0 = 静音）。仅 <see cref="SoftwareAudioSystem"/> 用。</summary>
     public float ToneFrequency { get; set; }
 
     /// <summary>测试音幅值（0~1）。</summary>
@@ -98,7 +98,7 @@ public class VirtualAudioInput : IAudioInput
     protected internal bool IsDisposed => disposed;
 
     protected internal VirtualAudioInput(
-        VirtualAudioSystem system,
+        SoftwareAudioSystem system,
         AudioDeviceInfo info,
         int channels,
         int sampleRate,
@@ -326,7 +326,7 @@ public class VirtualAudioInput : IAudioInput
             ring.Clear();
             Monitor.PulseAll(Gate);
         }
-        (System as VirtualAudioSystem)?.RemoveInput(this);
+        (System as SoftwareAudioSystem)?.RemoveInput(this);
         GC.SuppressFinalize(this);
     }
 

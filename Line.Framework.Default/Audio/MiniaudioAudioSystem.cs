@@ -25,7 +25,7 @@ public enum MiniaudioBackend
 /// miniaudio 音频系统（Default 自带后端）。
 /// <para>
 /// 薄后端：设备 I/O 与解码走 miniaudio，混音树 / 相对增益 / dB / 插件复用核心的
-/// <see cref="VirtualAudioSystem"/>（由设备回调驱动渲染，无静音混音线程）。
+/// <see cref="SoftwareAudioSystem"/>（由设备回调驱动渲染，无静音混音线程）。
 /// </para>
 /// <para>
 /// <b>多后端</b>：每个后端一个 <c>ma_context</c>，按构造时给定的顺序探测可用后端
@@ -38,7 +38,7 @@ public enum MiniaudioBackend
 /// </para>
 /// <para>能力：<see cref="AudioCapabilities.DspPlugins"/>；不支持多输出与 tempo。</para>
 /// </summary>
-public sealed class MiniaudioAudioSystem : VirtualAudioSystem
+public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
 {
     private static readonly object engineGate = new();
     private static readonly Dictionary<int, (IntPtr Context, int RefCount)> sharedContexts = new();

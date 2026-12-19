@@ -11,7 +11,7 @@ namespace Line.Framework.Virtual.Audio;
 /// </summary>
 public sealed class VirtualAudio : IAudio
 {
-    private readonly VirtualAudioSystem system;
+    private readonly SoftwareAudioSystem system;
     private readonly IPcmChannelSource channel;
     private readonly VirtualAudioOutput output;
     private VirtualAudioGroup group;
@@ -150,7 +150,7 @@ public sealed class VirtualAudio : IAudio
 
     internal bool IsDisposed => disposed;
 
-    internal VirtualAudio(VirtualAudioSystem system, IPcmChannelSource channel,
+    internal VirtualAudio(SoftwareAudioSystem system, IPcmChannelSource channel,
         VirtualAudioOutput output, VirtualAudioGroup group)
     {
         this.system = system;
@@ -262,7 +262,7 @@ public sealed class VirtualAudio : IAudio
     /// <summary>
     /// 推进一个混音时钟步：更新位置、渲染本步样本（经插件与自身音量），
     /// 计算自身电平并叠加到 <paramref name="target"/>。
-    /// 调用方必须持有 <see cref="VirtualAudioSystem.Sync"/>。
+    /// 调用方必须持有 <see cref="SoftwareAudioSystem.Sync"/>。
     /// </summary>
     internal void MixInto(float[] target, int frames, double outSampleRate, double rateScale = 1.0)
     {
