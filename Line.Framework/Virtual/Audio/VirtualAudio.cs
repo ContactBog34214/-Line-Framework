@@ -1,4 +1,6 @@
+using System.Runtime.InteropServices;
 using Line.Framework.Audio;
+using Line.Framework.Audio.Plugins;
 using Line.Framework.Types;
 
 namespace Line.Framework.Virtual.Audio;
@@ -92,6 +94,27 @@ public sealed class VirtualAudio : IAudio
     public DynamicValue<bool> Loop { get; } = new(false);
 
     public int ChannelCount => channel.ChannelCount;
+
+    private volatile Stream outputWriter;
+
+    /// <inheritdoc />
+    public Stream OutputWriter
+    {
+        get => outputWriter;
+        set
+        {
+            lock (system.Sync)
+            {
+                if (disposed)
+                {
+                    if (value == null)
+                        return;
+                    throw new ObjectDisposedException(nameof(IAudio));
+                }
+                outputWriter = value;
+            }
+        }
+    }
 
     public IReadOnlyList<float> LevelsDb
     {
@@ -224,6 +247,7 @@ public sealed class VirtualAudio : IAudio
                 return;
             disposed = true;
             state = PlayState.Stopped;
+            outputWriter = null;
             Array.Clear(peaks);
             group?.RemoveAudio(this);
             group = null;
@@ -240,7 +264,7 @@ public sealed class VirtualAudio : IAudio
     /// 计算自身电平并叠加到 <paramref name="target"/>。
     /// 调用方必须持有 <see cref="VirtualAudioSystem.Sync"/>。
     /// </summary>
-    internal void MixInto(float[] target, int frames, double outSampleRate)
+    internal void MixInto(float[] target, int frames, double outSampleRate, double rateScale = 1.0)
     {
         if (disposed || state != PlayState.Playing)
         {
@@ -261,9 +285,25 @@ public sealed class VirtualAudio : IAudio
             scratch = new float[needed];
         Array.Clear(scratch, 0, needed);
 
-        float speed = Math.Clamp(Speed.Value, 0.01f, 16f);
-        float pitch = Math.Clamp(Pitch.Value, -48f, 48f);
-        double rate = speed * Math.Pow(2.0, pitch / 12.0) * channel.SampleRate / outSampleRate;
+        float speedValue = Speed.Value;
+        if (float.IsNaN(speedValue) || speedValue <= 0f)
+            speedValue = 1f;
+        float pitchValue = Pitch.Value;
+        if (float.IsNaN(pitchValue))
+            pitchValue = 0f;
+        float speed = Math.Clamp(speedValue, 0.01f, 16f);
+        float pitch = Math.Clamp(pitchValue, -48f, 48f);
+
+        // 挂在 Audio 上的变速插件（SpeedPlugin）：与本实例 Speed、父 Group 传下来的 rateScale 叠乘
+        double pluginScale = rateScale;
+        var pluginSnapshot = plugins.ToArray();
+        for (int pi = 0; pi < pluginSnapshot.Length; pi++)
+        {
+            if (pluginSnapshot[pi] is SpeedPlugin sp && !sp.IsDisposed && sp.Enabled)
+                pluginScale *= sp.Speed;
+        }
+
+        double rate = speed * Math.Pow(2.0, pitch / 12.0) * pluginScale * channel.SampleRate / outSampleRate;
 
         bool loop = Loop.Value;
         bool ended = false;
@@ -345,6 +385,21 @@ public sealed class VirtualAudio : IAudio
                 float abs = MathF.Abs(v);
                 if (abs > peaks[c])
                     peaks[c] = abs;
+            }
+        }
+
+        // 输出录制：把最终输出（经插件与自身音量后、源声道/源采样率）写入传入的流
+        Stream writer = outputWriter;
+        if (writer != null)
+        {
+            try
+            {
+                writer.Write(MemoryMarshal.AsBytes(scratch.AsSpan(0, rendered * srcCh)));
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[VirtualAudio] 写入录制流失败：{ex}");
+                outputWriter = null;
             }
         }
 

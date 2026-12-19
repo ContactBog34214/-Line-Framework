@@ -243,7 +243,7 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
             Span<float> span = new((void*)output, needed);
             var outObj = sys.FindOutputForDevice(this);
             if (outObj != null)
-                outObj.Render(span, frameCount);
+                outObj.RenderFor(this, span, frameCount);
             else
                 span.Clear();
         }

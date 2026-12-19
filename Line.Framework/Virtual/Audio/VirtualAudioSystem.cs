@@ -269,6 +269,8 @@ public class VirtualAudioSystem : IAudioSystem
             {
                 if (arr[i].Channels != arr[0].Channels || arr[i].SampleRate != arr[0].SampleRate)
                     throw new ArgumentException("多输出要求所有设备同声道数、同采样率。", nameof(devices));
+                if (Array.IndexOf(arr, arr[i], 0, i) >= 0)
+                    throw new ArgumentException("多输出不能重复传入同一个设备实例。", nameof(devices));
             }
         }
 

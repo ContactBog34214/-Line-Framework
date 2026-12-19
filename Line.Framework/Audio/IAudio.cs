@@ -76,4 +76,14 @@ public interface IAudio : IDisposable
 
     /// <summary>摘除插件。</summary>
     bool RemovePlugin(IAudioPlugin plugin);
+
+    /// <summary>
+    /// 输出录制：设为一个流后，本实例的最终输出（经插件与自身音量之后；源声道数/源采样率、
+    /// 交错 float32 PCM）会在被渲染的同时写入该流；设为 null 停止。
+    /// <para>
+    /// 写入发生在混音线程（持有系统锁）——调用方提供的流需要能同步写，且不要写得太慢
+    /// （建议 FileStream 带缓冲，或包一层 <see cref="WavWriterStream"/> 产出 WAV）。
+    /// </para>
+    /// </summary>
+    Stream OutputWriter { get; set; }
 }

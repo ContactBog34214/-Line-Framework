@@ -1,4 +1,5 @@
 using Line.Framework.Audio;
+using Line.Framework.Audio.Plugins;
 using Line.Framework.Types;
 
 namespace Line.Framework.Virtual.Audio;
@@ -261,10 +262,19 @@ public sealed class VirtualAudioGroup : IAudioGroup
     /// 混音一个时钟步：汇总子 Group 与 Audio、过自身插件与增益、记录自身峰值，
     /// 再叠加进 <paramref name="target"/>。调用方必须持有系统锁。
     /// </summary>
-    internal void MixInto(float[] target, int frames, double outSampleRate)
+    internal void MixInto(float[] target, int frames, double outSampleRate, double rateScale = 1.0)
     {
         if (disposed)
             return;
+
+        // 挂在 Group 上的变速插件：整棵子树速率 × Speed（可嵌套叠乘）
+        var pluginSnapshot = plugins.ToArray();
+        double groupScale = rateScale;
+        for (int pi = 0; pi < pluginSnapshot.Length; pi++)
+        {
+            if (pluginSnapshot[pi] is SpeedPlugin sp && !sp.IsDisposed && sp.Enabled)
+                groupScale *= sp.Speed;
+        }
 
         int ch = ChannelCount;
         int needed = frames * ch;
@@ -273,12 +283,12 @@ public sealed class VirtualAudioGroup : IAudioGroup
         Array.Clear(scratch, 0, needed);
 
         foreach (var child in children.ToArray())
-            child.MixInto(scratch, frames, outSampleRate);
+            child.MixInto(scratch, frames, outSampleRate, groupScale);
 
         audios.RemoveAll(wr => !wr.TryGetTarget(out var a) || a.IsDisposed);
         foreach (var wr in audios.ToArray())
             if (wr.TryGetTarget(out var a))
-                a.MixInto(scratch, frames, outSampleRate);
+                a.MixInto(scratch, frames, outSampleRate, groupScale);
 
         foreach (var plugin in plugins.ToArray())
         {

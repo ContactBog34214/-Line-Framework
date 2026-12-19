@@ -53,7 +53,10 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
     public string BackendName => string.Join("+", backends.Select(DisplayName));
 
     public override AudioCapabilities Capabilities =>
-        AudioCapabilities.DspPlugins | AudioCapabilities.Capture | AudioCapabilities.Loopback;
+        AudioCapabilities.DspPlugins
+        | AudioCapabilities.Capture
+        | AudioCapabilities.Loopback
+        | AudioCapabilities.MultiOutput;
 
     public MiniaudioAudioSystem()
         : this(null) { }

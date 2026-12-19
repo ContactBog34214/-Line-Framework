@@ -11,6 +11,7 @@ public sealed class VirtualAudioOutput : IAudioOutput
     private readonly VirtualAudioSystem system;
     private readonly VirtualAudioDevice[] devices;
     private readonly List<VirtualAudioGroup> rootGroups = new();
+    private readonly InputRingBuffer[] followerQueues; // [0] = 主设备（null），其余为跟随设备的待播队列
     private readonly float[] peaks;
     private float[] scratch = [];
     private bool disposed;
@@ -55,6 +56,14 @@ public sealed class VirtualAudioOutput : IAudioOutput
         ChannelCount = devices[0].Channels;
         SampleRate = devices[0].SampleRate;
         peaks = new float[ChannelCount];
+
+        if (devices.Length > 1)
+        {
+            // 多输出：设备 0 当「时钟主设备」触发混音，其余设备回调从各自队列取同一份结果。
+            followerQueues = new InputRingBuffer[devices.Length];
+            for (int i = 1; i < devices.Length; i++)
+                followerQueues[i] = new InputRingBuffer(ChannelCount, SampleRate / 2);
+        }
     }
 
     public IAudioGroup CreateGroup(IAudioGroup parent = null)
@@ -110,12 +119,54 @@ public sealed class VirtualAudioOutput : IAudioOutput
 
     /// <summary>
     /// 渲染一个块并写入 <paramref name="buffer"/>（长度 ≥ frames * ChannelCount）。
-    /// 派生/薄后端的设备回调通过它拉取混音结果。
+    /// 单输出 / 静音时钟用。
     /// </summary>
     public void Render(Span<float> buffer, int frames)
     {
         lock (system.Sync)
             RenderInto(buffer, frames);
+    }
+
+    /// <summary>
+    /// 某个设备回调拉取一个块（多输出时按设备扇出）：
+    /// 设备 0（主设备）触发混音并把结果同时写入跟随设备的队列；
+    /// 跟随设备只从自己的队列取同一份数据，不会重复推进混音状态。
+    /// </summary>
+    public void RenderFor(IAudioDevice device, Span<float> buffer, int frames)
+    {
+        lock (system.Sync)
+        {
+            int needed = frames * ChannelCount;
+            if (buffer.Length < needed)
+                throw new ArgumentException("目标缓冲长度不足。", nameof(buffer));
+
+            if (followerQueues == null)
+            {
+                RenderInto(buffer, frames);
+                return;
+            }
+
+            int index = Array.IndexOf(devices, device);
+            if (index < 0)
+            {
+                buffer[..needed].Clear();
+                return;
+            }
+
+            if (index == 0)
+            {
+                RenderInto(buffer, frames);
+                for (int i = 1; i < followerQueues.Length; i++)
+                    followerQueues[i].Write(buffer[..needed]);
+            }
+            else
+            {
+                int framesRead = followerQueues[index].Read(buffer);
+                int consumed = framesRead * ChannelCount;
+                if (consumed < needed)
+                    buffer[consumed..needed].Clear();
+            }
+        }
     }
 
     private void RenderInto(Span<float> target, int frames)

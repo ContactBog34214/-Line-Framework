@@ -1057,8 +1057,36 @@ void main()
         LowPassPlugin inputLowPass = null;
         DelayPlugin inputDelay = null;
 
+        // 监听实例录制（OutputWriter → WavWriterStream → 文件）
+        WavWriterStream recordStream = null;
+        string recordPath = null;
+
+        // 停止录制并完成 WAV 头（须在 loopbackAudio 释放前调用）
+        void stopRecording()
+        {
+            if (recordStream == null)
+                return;
+            try
+            {
+                if (loopbackAudio != null)
+                    loopbackAudio.OutputWriter = null;
+                long bytes = recordStream.DataBytes;
+                double seconds = recordStream.Duration.TotalSeconds;
+                string path = recordPath;
+                recordStream.Dispose();
+                Log.Info($"[SimpleGame] 录制结束：{path}（{bytes / 1024.0:F1} KB, {seconds:F2}s）");
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[SimpleGame] 停止录制异常：{ex}");
+            }
+            recordStream = null;
+            recordPath = null;
+        }
+
         void StopLoopbackAudio()
         {
+            stopRecording();
             if (loopbackAudio != null)
             {
                 loopbackAudio.Stop();
@@ -1325,6 +1353,56 @@ void main()
             }
         );
         loopbackButton.color = idleBackendColor;
+
+        var recordButton = MakeAudioButton(
+            "录制开关",
+            224,
+            364,
+            () =>
+            {
+                if (recordStream != null)
+                {
+                    stopRecording();
+                    return;
+                }
+                if (loopbackAudio == null)
+                {
+                    Log.Warning("[SimpleGame] 录制需要先开启回环（监听实例）");
+                    return;
+                }
+                try
+                {
+                    string path = Path.Combine(
+                        Path.GetTempPath(),
+                        $"lf_audio_record_{DateTime.Now:yyyyMMdd_HHmmss}.wav"
+                    );
+                    var file = new FileStream(
+                        path,
+                        FileMode.Create,
+                        FileAccess.Write,
+                        FileShare.Read,
+                        64 * 1024
+                    );
+                    var wav = new WavWriterStream(
+                        file,
+                        loopbackAudio.ChannelCount,
+                        captureInput.SampleRate
+                    );
+                    loopbackAudio.OutputWriter = wav;
+                    recordStream = wav;
+                    recordPath = path;
+                    Log.Info(
+                        $"[SimpleGame] 开始录制监听实例输出：{path} "
+                            + $"({loopbackAudio.ChannelCount}ch/{captureInput.SampleRate}Hz, float32 WAV)"
+                    );
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"[SimpleGame] 开始录制失败：{ex.Message}");
+                }
+            }
+        );
+        recordButton.color = idleBackendColor;
 
         // 采集电平表（文本条）：输入未开启时显示 "未采集"
         var captureText = new UIText(res)
@@ -1633,6 +1711,7 @@ void main()
                     // 采集电平表（文本条）与开关按钮颜色
                     captureButton.color = captureInput != null ? activeBackendColor : idleBackendColor;
                     loopbackButton.color = loopbackWanted ? activeBackendColor : idleBackendColor;
+                    recordButton.color = recordStream != null ? activeBackendColor : idleBackendColor;
                     string captureInfo;
                     if (captureInput == null)
                     {
@@ -1656,7 +1735,8 @@ void main()
                         if (inPlugins.Length == 0)
                             inPlugins = " 无";
                         captureInfo =
-                            $"{captureInput.State}{(loopbackWanted ? "  回环:开" : "  回环:关")}  输入插件:{inPlugins}\n{lines}";
+                            $"{captureInput.State}{(loopbackWanted ? "  回环:开" : "  回环:关")}"
+                            + $"{(recordStream != null ? "  录制:开" : "")}  输入插件:{inPlugins}\n{lines}";
                     }
                     if (!string.Equals(captureText.Text.Value, captureInfo, StringComparison.Ordinal))
                         captureText.Text = captureInfo;

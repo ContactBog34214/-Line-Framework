@@ -119,6 +119,12 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   与后端无关——薄后端方案下的混音层直接调用它。
 - 核心自带基础 DSP（`Line.Framework/Audio/Plugins/`）：`GainPlugin`（增益）、`PanPlugin`（等功率声像）、
   `LowPassPlugin` / `HighPassPlugin`（一阶 RC，6dB/oct，每声道独立状态）、`DelayPlugin`（延迟线 + 反馈 + 干湿比）。
+- `SpeedPlugin`（变速插件，重采样实现、**变调**）：挂在 `IAudio` 上把该实例播放速率 × Speed，
+  挂在 `IAudioGroup` 上让整棵子树速率 × Speed（可嵌套叠乘，由软件混音层折算进重采样读取速率，
+  所以对文件/流都无爆音、无缓冲）；不实现 `IPcmAudioPlugin`（不是样本级处理），对输入无效。
+- 输入录制/输出录制：`IAudio.OutputWriter`（设为流后，实例最终输出——经插件与自身音量后、
+  源声道数/源采样率、交错 float32——会在渲染时同时写入该流，null 停止；写入发生在混音线程）。
+  配合 `WavWriterStream`（接收 float32 PCM，写出 32-bit float WAV，Dispose 时回填长度）即可落盘。
 - 后端原生效果（如某个库自带的混响）也可实现 `IAudioPlugin` 作为逃生口，但不承诺跨后端；
   能力位里声明。
 - tempo（变速不变调）不是普通 DSP，标为能力（`Capabilities`），本轮默认不支持。
@@ -195,7 +201,9 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   系统启动「静音时钟」按真实时间对丢失设备所属 Output 做静音混音（播放位置与 Ended 照常推进）；
   后台线程每 500ms 尝试 `ma_device_start`（失败则重开设备），成功后切回 `Active` 并发出 `Recovered`
   （逻辑位置已由静音时钟对齐）。`SimulateLost()` 会真的停掉原生设备，便于测试。
-- 能力：`DspPlugins`；不支持 `MultiOutput`（传入多设备抛 `NotSupportedException`）与 `Tempo`。
+- 能力：`DspPlugins | Capture | Loopback | MultiOutput`；不支持 `Tempo`。
+- 多输出（`CreateOutput(dev1, dev2, …)`，要求同声道数/同采样率）：设备 0 作为时钟主设备触发混音，
+  其余设备的回调从各自的跟随队列取同一份混音结果（不重复推进混音状态，带轻微队列缓冲吸收抖动）。
 - 资源接入：`ResourceManager/Audio.cs` 的 `TAudio : ResourceType` 产出 `RAudio : IResource`
   （包装 `IAudioChannel`，`CanBeFree = true`，Load 时解码）；`"Audio"` 类型由 `AudioModule` 注册
   （`ResourceModule` 不再注册它）。
