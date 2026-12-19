@@ -957,34 +957,31 @@ void main()
         };
         root.AddChild(title);
 
-        // ---- 音频演示：播放 / 暂停 / 停止 / 循环，显示状态与 dB 电平 ----
-        var audioChannel = res.GetResource<IAudioChannel>("Example").GetAwaiter().GetResult();
-        var audioDevice = audioModule.System.CreateDevice(new AudioDeviceCreateInfo());
-        var audioOutput = audioModule.System.CreateOutput(audioDevice);
-        audioOutput.Volume.SetValue(0.8f);
-        var audioGroup = audioOutput.CreateGroup();
-        var audio = audioChannel.CreateAudio(audioOutput, audioGroup);
+        // ---- 音频演示：播放控制 + 后端切换（自动 / PulseAudio / ALSA）----
+        byte[] audioBytes;
+        using (var audioStream = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("SimpleGame.assets.Example.mp3"))
+        using (var audioBuffer = new MemoryStream())
+        {
+            audioStream.CopyTo(audioBuffer);
+            audioBytes = audioBuffer.ToArray();
+        }
 
-        Log.Info(
-            $"[SimpleGame] 音频演示：设备={audioDevice.Info.Id} "
-                + $"{audioDevice.Channels}ch/{audioDevice.SampleRate}Hz, "
-                + $"时长={audioChannel.Length.TotalSeconds:0.00}s"
-        );
+        var audioSession = CreateAudioSession(audioBytes, null, false, false, TimeSpan.Zero);
 
         var audioPanel = new UIContainer
         {
             Name = "AudioPanel",
             Position = new Coord2(new Vector2(20, 190), Vector2.Zero),
-            Size = new Coord2(new Vector2(360, 180), Vector2.Zero),
+            Size = new Coord2(new Vector2(360, 230), Vector2.Zero),
         };
 
-        UIButton MakeAudioButton(string label, float x, Action onClick)
+        UIButton MakeAudioButton(string label, float x, float y, Action onClick)
         {
             var button = new UIButton
             {
                 Name = "AudioBtn_" + label,
                 color = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f),
-                Position = new Coord2(new Vector2(x, 0), Vector2.Zero),
+                Position = new Coord2(new Vector2(x, y), Vector2.Zero),
                 Size = new Coord2(new Vector2(104, 40), Vector2.Zero),
             };
             button.WhenClick += (_, _) => onClick();
@@ -999,7 +996,7 @@ void main()
                     XAlignment = Alignment.Center,
                     YAlignment = Alignment.Center,
                     Text = label,
-                    Position = new Coord2(new Vector2(x, 0), Vector2.Zero),
+                    Position = new Coord2(new Vector2(x, y), Vector2.Zero),
                     Size = new Coord2(new Vector2(104, 40), Vector2.Zero),
                     TouchMode = TouchMode.None,
                 }
@@ -1010,34 +1007,69 @@ void main()
         MakeAudioButton(
             "播放/暂停",
             0,
+            0,
             () =>
             {
-                if (audio.State == PlayState.Playing)
-                    audio.Pause();
+                if (audioSession.Audio.State == PlayState.Playing)
+                    audioSession.Audio.Pause();
                 else
-                    audio.Play();
+                    audioSession.Audio.Play();
             }
         );
-        MakeAudioButton("停止", 112, () => audio.Stop());
+        MakeAudioButton("停止", 112, 0, () => audioSession.Audio.Stop());
         MakeAudioButton(
             "循环",
             224,
+            0,
             () =>
             {
-                audio.Loop.SetValue(!audio.Loop.Value);
+                audioSession.Audio.Loop.SetValue(!audioSession.Audio.Loop.Value);
             }
         );
+
+        // ---- 后端切换器：自动（PulseAudio->ALSA）/ PulseAudio / ALSA ----
+        var activeBackendColor = new RgbaFloat(0.25f, 0.55f, 0.4f, 1f);
+        var idleBackendColor = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f);
+        var backendButtons = new List<(MiniaudioBackend? Key, UIButton Button)>();
+
+        void SwitchBackend(MiniaudioBackend? backend)
+        {
+            // 保留播放进度、循环与是否正在播放，重建会话后恢复。
+            var old = audioSession;
+            bool wasPlaying = old.Audio.State == PlayState.Playing;
+            bool loop = old.Audio.Loop.Value;
+            TimeSpan position = old.Audio.Position;
+
+            var next = CreateAudioSession(audioBytes, backend, wasPlaying, loop, position);
+            audioSession = next;
+            old.Dispose();
+
+            foreach (var (key, btn) in backendButtons)
+                btn.color = key == backend ? activeBackendColor : idleBackendColor;
+        }
+
+        UIButton MakeBackendButton(string label, MiniaudioBackend? backend, float x)
+        {
+            var btn = MakeAudioButton(label, x, 48, () => { });
+            btn.WhenClick += (_, _) => SwitchBackend(backend);
+            backendButtons.Add((backend, btn));
+            return btn;
+        }
+
+        MakeBackendButton("自动", null, 0).color = activeBackendColor;
+        MakeBackendButton("PulseAudio", MiniaudioBackend.PulseAudio, 112);
+        MakeBackendButton("ALSA", MiniaudioBackend.Alsa, 224);
 
         var audioText = new UIText(res)
         {
             Name = "AudioText",
             FontId = Fonts,
-            FontSize = 18,
+            FontSize = 17,
             color = new RgbaFloat(0.75f, 0.9f, 0.8f, 1f),
             XAlignment = Alignment.Left,
             YAlignment = Alignment.Left,
-            Position = new Coord2(new Vector2(0, 52), Vector2.Zero),
-            Size = new Coord2(new Vector2(360, 120), Vector2.Zero),
+            Position = new Coord2(new Vector2(0, 98), Vector2.Zero),
+            Size = new Coord2(new Vector2(360, 132), Vector2.Zero),
             TouchMode = TouchMode.None,
         };
         audioPanel.AddChild(audioText);
@@ -1253,13 +1285,16 @@ void main()
                     if (!string.Equals(perfText.Text.Value, text, StringComparison.Ordinal))
                         perfText.Text = text;
 
+                    var curAudio = audioSession.Audio;
+                    var curChannel = audioSession.Channel;
                     string fmt(Func<int, float> getter) =>
-                        string.Join("/", Enumerable.Range(0, audioChannel.ChannelCount).Select(c => $"{getter(c):0.0}"));
+                        string.Join("/", Enumerable.Range(0, curChannel.ChannelCount).Select(c => $"{getter(c):0.0}"));
                     string audioInfo =
-                        $"{audio.State}  {audio.Position.TotalSeconds:0.00}/{audio.Length.TotalSeconds:0.00}s  "
-                        + $"循环:{(audio.Loop.Value ? "开" : "关")}\n"
-                        + $"Audio dB: {fmt(c => audio.LevelsDb[c])}\n"
-                        + $"Out  dB: {fmt(c => audioOutput.LevelsDb[c])}";
+                        $"设备: {audioSession.Device.Info.Id}\n"
+                        + $"{curAudio.State}  {curAudio.Position.TotalSeconds:0.00}/{curAudio.Length.TotalSeconds:0.00}s  "
+                        + $"循环:{(curAudio.Loop.Value ? "开" : "关")}\n"
+                        + $"Audio dB: {fmt(c => curAudio.LevelsDb[c])}\n"
+                        + $"Out  dB: {fmt(c => audioSession.Output.LevelsDb[c])}";
                     if (!string.Equals(audioText.Text.Value, audioInfo, StringComparison.Ordinal))
                         audioText.Text = audioInfo;
                 }
@@ -1619,6 +1654,71 @@ void main()
     /// png → Image，ttf/otf → Font（登记「family name → 资源 id」别名），
     /// mp3/wav/ogg/flac → Audio。
     /// </summary>
+    /// <summary>音频演示会话：一套「系统 + 设备 + 输出 + 组 + 通道 + 播放实例」。</summary>
+    private sealed class AudioDemoSession : IDisposable
+    {
+        public MiniaudioAudioSystem System;
+        public IAudioDevice Device;
+        public IAudioOutput Output;
+        public IAudioGroup Group;
+        public IAudioChannel Channel;
+        public IAudio Audio;
+
+        public void Dispose()
+        {
+            Audio?.Dispose();
+            Output?.Dispose();
+            Device?.Dispose();
+            if (Channel != null)
+                Channel.Dispose();
+            System?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 按指定后端（null = 自动）建一套会话。
+    /// <paramref name="backend"/> 为 null 时用默认顺序（PulseAudio -> ALSA -> JACK）。
+    /// </summary>
+    private static AudioDemoSession CreateAudioSession(
+        byte[] audioBytes,
+        MiniaudioBackend? backend,
+        bool wasPlaying,
+        bool loop,
+        TimeSpan position
+    )
+    {
+        var system = backend.HasValue
+            ? new MiniaudioAudioSystem([backend.Value])
+            : new MiniaudioAudioSystem();
+        var device = system.CreateDevice(new AudioDeviceCreateInfo());
+        var output = system.CreateOutput(device);
+        output.Volume.SetValue(0.8f);
+        var group = output.CreateGroup();
+        var channel = system.CreateChannel(new MemoryStream(audioBytes));
+        var audio = channel.CreateAudio(output, group);
+        audio.Loop.SetValue(loop);
+        if (wasPlaying)
+        {
+            audio.Position = position;
+            audio.Play();
+        }
+
+        Log.Info(
+            $"[SimpleGame] 音频会话：后端={system.BackendName} 设备={device.Info.Id} "
+                + $"{device.Channels}ch/{device.SampleRate}Hz, 时长={channel.Length.TotalSeconds:0.00}s"
+        );
+
+        return new AudioDemoSession
+        {
+            System = system,
+            Device = device,
+            Output = output,
+            Group = group,
+            Channel = channel,
+            Audio = audio,
+        };
+    }
+
     private static void AutoLoadAssets(ResourceManager res, Assembly assembly)
     {
         var assets = assembly
