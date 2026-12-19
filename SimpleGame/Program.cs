@@ -1269,8 +1269,8 @@ void main()
             Name = "AudioDeviceInput",
             FontId = Fonts,
             FontSize = 16,
-            Text = audioSession.Device.Info.Id,
-            Hint = "设备 ID，如 PulseAudio:Default",
+            Text = audioSession.DeviceKey,
+            Hint = "设备 ID，多个用逗号分隔，如 PulseAudio:Default",
             CursorColor = new RgbaFloat(1f, 1f, 1f, 0.6f),
             Position = new Coord2(new Vector2(10, 154), Vector2.Zero),
             Size = new Coord2(new Vector2(300, 32), Vector2.Zero),
@@ -1305,7 +1305,7 @@ void main()
             audioSession = next;
             old.Dispose();
             deviceErrorText.Text = string.Empty;
-            deviceInput.Text = next.Device.Info.Id;
+            deviceInput.Text = next.DeviceKey;
         }
 
         var deviceSwitchButton = MakeAudioButton("切换设备", 306, 140, () => SwitchDevice(deviceInput.Text?.Trim() ?? string.Empty));
@@ -1700,7 +1700,7 @@ void main()
                     if (pluginState.Length == 0)
                         pluginState = "无";
                     string audioInfo =
-                        $"设备: {audioSession.Device.Info.Id}\n"
+                        $"设备: {audioSession.DeviceKey}\n"
                         + $"{curAudio.State}  {curAudio.Position.TotalSeconds:0.00}/{curAudio.Length.TotalSeconds:0.00}s  "
                         + $"循环:{(curAudio.Loop.Value ? "开" : "关")}  插件:{pluginState}\n"
                         + $"Audio dB: {fmt(c => curAudio.LevelsDb[c])}\n"
@@ -2101,17 +2101,22 @@ void main()
     private sealed class AudioDemoSession : IDisposable
     {
         public MiniaudioAudioSystem System;
-        public IAudioDevice Device;
+        public List<IAudioDevice> Devices = new();
         public IAudioOutput Output;
         public IAudioGroup Group;
         public IAudioChannel Channel;
         public IAudio Audio;
 
+        /// <summary>会话使用的设备 ID 串（多个以逗号分隔）。</summary>
+        public string DeviceKey => string.Join(",", Devices.Select(d => d.Info.Id));
+
         public void Dispose()
         {
             Audio?.Dispose();
             Output?.Dispose();
-            Device?.Dispose();
+            foreach (var d in Devices)
+                d?.Dispose();
+            Devices.Clear();
             if (Channel != null)
                 Channel.Dispose();
             System?.Dispose();
@@ -2125,7 +2130,7 @@ void main()
     private static AudioDemoSession CreateAudioSession(
         byte[] audioBytes,
         MiniaudioBackend? backend,
-        string deviceId,
+        string deviceIds,
         bool wasPlaying,
         bool loop,
         TimeSpan position
@@ -2134,42 +2139,59 @@ void main()
         var system = backend.HasValue
             ? new MiniaudioAudioSystem([backend.Value])
             : new MiniaudioAudioSystem();
-        // 固定 48kHz 立体声：与采集输入一致（避免 192kHz 默认采样率下混音开销/重采样），
-        // miniaudio 会在设备端做采样率转换。
-        var device = system.CreateDevice(
-            new AudioDeviceCreateInfo
+        var session = new AudioDemoSession { System = system };
+        try
+        {
+            // 设备 ID 可逗号分隔多个（多输出）；空 = 默认设备
+            var ids = (deviceIds ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (ids.Length == 0)
+                ids = [null];
+
+            // 固定 48kHz 立体声：与采集输入一致（避免 192kHz 默认采样率下混音开销/重采样），
+            // 多输出要求所有设备同声道数/同采样率；miniaudio 会在设备端做采样率转换。
+            foreach (var id in ids)
             {
-                DeviceId = deviceId,
-                Channels = 2,
-                SampleRate = 48000,
+                session.Devices.Add(
+                    system.CreateDevice(
+                        new AudioDeviceCreateInfo
+                        {
+                            DeviceId = id,
+                            Channels = 2,
+                            SampleRate = 48000,
+                        }
+                    )
+                );
             }
-        );
-        var output = system.CreateOutput(device);
-        output.Volume.SetValue(0.8f);
-        var group = output.CreateGroup();
-        var channel = system.CreateChannel(new MemoryStream(audioBytes));
-        var audio = channel.CreateAudio(output, group);
-        audio.Loop.SetValue(loop);
-        if (wasPlaying)
-        {
-            audio.Position = position;
-            audio.Play();
+
+            var output = system.CreateOutput(session.Devices.ToArray());
+            output.Volume.SetValue(0.8f);
+            var group = output.CreateGroup();
+            var channel = system.CreateChannel(new MemoryStream(audioBytes));
+            var audio = channel.CreateAudio(output, group);
+            audio.Loop.SetValue(loop);
+            if (wasPlaying)
+            {
+                audio.Position = position;
+                audio.Play();
+            }
+
+            Log.Info(
+                $"[SimpleGame] 音频会话：后端={system.BackendName} 设备={string.Join(",", session.Devices.Select(d => d.Info.Id))} "
+                    + $"{session.Devices[0].Channels}ch/{session.Devices[0].SampleRate}Hz, 时长={channel.Length.TotalSeconds:0.00}s"
+            );
+
+            session.Output = output;
+            session.Group = group;
+            session.Channel = channel;
+            session.Audio = audio;
+            return session;
         }
-
-        Log.Info(
-            $"[SimpleGame] 音频会话：后端={system.BackendName} 设备={device.Info.Id} "
-                + $"{device.Channels}ch/{device.SampleRate}Hz, 时长={channel.Length.TotalSeconds:0.00}s"
-        );
-
-        return new AudioDemoSession
+        catch
         {
-            System = system,
-            Device = device,
-            Output = output,
-            Group = group,
-            Channel = channel,
-            Audio = audio,
-        };
+            session.Dispose();
+            throw;
+        }
     }
 
     private static void AutoLoadAssets(ResourceManager res, Assembly assembly)
