@@ -67,15 +67,15 @@ public class VirtualAudioSystem : IAudioSystem
     {
         return new[]
         {
-            new AudioDeviceInfo { Id = 0, Name = "Virtual Audio Device", IsDefault = true, IsEnabled = true },
+            new AudioDeviceInfo { Id = "Virtual:Default", Name = "Virtual Audio Device", IsDefault = true, IsEnabled = true },
         };
     }
 
     public virtual IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null)
     {
-        int deviceId = info?.DeviceId ?? -1;
-        if (deviceId != -1 && deviceId != 0)
-            throw new ArgumentOutOfRangeException(nameof(info), $"不存在的设备编号：{deviceId}");
+        string deviceId = info?.DeviceId;
+        if (!string.IsNullOrEmpty(deviceId) && deviceId != "Virtual:Default")
+            throw new ArgumentOutOfRangeException(nameof(info), $"不存在的设备：{deviceId}");
 
         int channels = info?.Channels ?? -1;
         if (channels == -1)
@@ -96,7 +96,7 @@ public class VirtualAudioSystem : IAudioSystem
 
             VirtualAudioDevice device = new(this, new AudioDeviceInfo
             {
-                Id = 0,
+                Id = "Virtual:Default",
                 Name = "Virtual Audio Device",
                 IsDefault = true,
                 IsEnabled = true,

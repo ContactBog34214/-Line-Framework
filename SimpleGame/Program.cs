@@ -7,6 +7,7 @@ using Line.Framework;
 using Line.Framework.Default.App;
 using Line.Framework.Audio;
 using Line.Framework.Default.App.Modules.Audio;
+using Line.Framework.Default.Audio;
 using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Default.App.Modules.IO;
 using Line.Framework.Default.App.Modules.Resource;
@@ -313,7 +314,13 @@ void main()
         resourceModule = new ResourceModule();
 
         // ---- 7. 音频 ----
-        audioModule = new AudioModule();
+        // --audio-alsa：强制 miniaudio 走 ALSA 后端（默认 PulseAudio -> ALSA -> JACK）
+        audioModule = new AudioModule
+        {
+            CreateSystem = args.Contains("--audio-alsa")
+                ? () => new MiniaudioAudioSystem([MiniaudioBackend.Alsa])
+                : null,
+        };
 
         app.AddModule(windowModule);
         app.AddModule(gpuModule);
@@ -959,7 +966,7 @@ void main()
         var audio = audioChannel.CreateAudio(audioOutput, audioGroup);
 
         Log.Info(
-            $"[SimpleGame] 音频演示：设备={audioDevice.Info.Name} "
+            $"[SimpleGame] 音频演示：设备={audioDevice.Info.Id} "
                 + $"{audioDevice.Channels}ch/{audioDevice.SampleRate}Hz, "
                 + $"时长={audioChannel.Length.TotalSeconds:0.00}s"
         );

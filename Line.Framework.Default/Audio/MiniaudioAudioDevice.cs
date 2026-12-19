@@ -19,15 +19,18 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
     internal MiniaudioAudioDevice(
         MiniaudioAudioSystem system,
         IntPtr context,
+        int deviceIndex,
+        string resolvedId,
+        string resolvedName,
         AudioDeviceCreateInfo info
     )
         : base(
             system,
             new AudioDeviceInfo
             {
-                Id = info?.DeviceId ?? -1,
-                Name = "miniaudio",
-                IsDefault = (info?.DeviceId ?? -1) < 0,
+                Id = resolvedId,
+                Name = resolvedName,
+                IsDefault = deviceIndex < 0,
                 IsEnabled = true,
             },
             info?.Channels is > 0 ? info.Channels : 2,
@@ -36,9 +39,6 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
     {
         this.context = context;
 
-        int deviceIndex = info?.DeviceId ?? -1;
-        if (deviceIndex < -1)
-            deviceIndex = -1;
         int reqChannels = info?.Channels is > 0 ? info.Channels : 2;
         int reqSampleRate = info?.SampleRate is > 0 ? info.SampleRate : 0;
 
@@ -56,7 +56,9 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
         if (handle == IntPtr.Zero)
         {
             selfHandle.Free();
-            throw new InvalidOperationException("miniaudio 打开设备失败。");
+            throw new InvalidOperationException(
+                $"miniaudio 打开设备失败：{resolvedId}（后端可能不支持该设备或设备不可用）。"
+            );
         }
         nativeDevice = handle;
 
@@ -64,28 +66,6 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
             Channels = actualChannels;
         if (actualSampleRate > 0)
             SampleRate = actualSampleRate;
-
-        // 补全设备名与默认标记
-        string name = "miniaudio";
-        bool isDefault = deviceIndex < 0;
-        foreach (var d in system.GetDevices())
-        {
-            if (d.Id == deviceIndex || (deviceIndex < 0 && d.IsDefault))
-            {
-                name = d.Name;
-                isDefault = d.IsDefault;
-                if (deviceIndex >= 0)
-                    break;
-            }
-        }
-        Info = new AudioDeviceInfo
-        {
-            Id = deviceIndex,
-            Name = name,
-            IsDefault = isDefault,
-            IsEnabled = true,
-        };
-
     }
 
     /// <summary>

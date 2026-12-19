@@ -34,11 +34,13 @@ static void lf_data_proc(ma_device* pDevice, void* pOutput, const void* pInput, 
     }
 }
 
-void* lf_ma_context_create(void) {
+// 只初始化指定后端（ma_backend 枚举值）；失败返回 NULL。
+void* lf_ma_context_create_backend(int backend) {
     lf_context* c = (lf_context*)calloc(1, sizeof(lf_context));
     if (!c) return NULL;
+    ma_backend b = (ma_backend)backend;
     ma_context_config cfg = ma_context_config_init();
-    if (ma_context_init(NULL, 0, &cfg, &c->context) != MA_SUCCESS) {
+    if (ma_context_init(&b, 1, &cfg, &c->context) != MA_SUCCESS) {
         free(c);
         return NULL;
     }

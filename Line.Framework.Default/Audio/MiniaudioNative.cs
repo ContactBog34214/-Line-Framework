@@ -14,7 +14,7 @@ internal static class MiniaudioNative
     internal delegate void DataCallback(IntPtr userdata, IntPtr output, int frameCount);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern IntPtr lf_ma_context_create();
+    internal static extern IntPtr lf_ma_context_create_backend(int backend);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr lf_ma_context_backend_name(IntPtr context);

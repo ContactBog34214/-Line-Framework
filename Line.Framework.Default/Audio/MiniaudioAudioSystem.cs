@@ -6,89 +6,220 @@ using Line.Framework.Virtual.Audio;
 namespace Line.Framework.Default.Audio;
 
 /// <summary>
+/// miniaudio 可选的输出后端（数值与 miniaudio 的 ma_backend 枚举一致）。
+/// </summary>
+public enum MiniaudioBackend
+{
+    /// <summary>PulseAudio（兼容 pipewire-pulse）。</summary>
+    PulseAudio = 7,
+
+    /// <summary>ALSA。</summary>
+    Alsa = 8,
+
+    /// <summary>JACK。</summary>
+    Jack = 9,
+}
+
+/// <summary>
 /// miniaudio 音频系统（Default 自带后端）。
 /// <para>
 /// 薄后端：设备 I/O 与解码走 miniaudio，混音树 / 相对增益 / dB / 插件复用核心的
 /// <see cref="VirtualAudioSystem"/>（由设备回调驱动渲染，无静音混音线程）。
 /// </para>
 /// <para>
-/// <b>进程级引擎共享</b>：miniaudio 的 context 是进程级资源，用静态引用计数管理——
-/// 第一个系统创建时初始化，最后一个释放时销毁。
+/// <b>多后端</b>：每个后端一个 <c>ma_context</c>，按构造时给定的顺序探测可用后端
+///（默认 PulseAudio → ALSA → JACK，可用环境变量 <c>LF_AUDIO_BACKEND</c> 或构造参数改）。
+/// 设备标识是 <c>后端:设备名</c>（如 <c>PulseAudio:Default</c>、<c>ALSA:Default</c>）。
+/// </para>
+/// <para>
+/// <b>进程级引擎共享</b>：每个后端的 context 用静态引用计数管理——第一个用到它的系统
+/// 创建时初始化，最后一个释放时销毁。
 /// </para>
 /// <para>能力：<see cref="AudioCapabilities.DspPlugins"/>；不支持多输出与 tempo。</para>
 /// </summary>
 public sealed class MiniaudioAudioSystem : VirtualAudioSystem
 {
     private static readonly object engineGate = new();
-    private static IntPtr sharedContext;
-    private static int engineRefCount;
+    private static readonly Dictionary<int, (IntPtr Context, int RefCount)> sharedContexts = new();
 
-    private readonly IntPtr context;
+    private readonly List<IntPtr> contexts = new();
+    private readonly List<MiniaudioBackend> backends = new();
     private bool disposed;
 
-    public MiniaudioAudioSystem()
-        : base(autoClock: false)
-    {
-        lock (engineGate)
-        {
-            if (engineRefCount == 0)
-            {
-                IntPtr ctx = MiniaudioNative.lf_ma_context_create();
-                if (ctx == IntPtr.Zero)
-                    throw new InvalidOperationException("miniaudio 上下文初始化失败。");
-                sharedContext = ctx;
-            }
-            engineRefCount++;
-            context = sharedContext;
-        }
-    }
+    /// <summary>本系统可用的后端名（按优先级，如 "PulseAudio" / "PulseAudio+ALSA"）。</summary>
+    public string BackendName => string.Join("+", backends.Select(DisplayName));
 
     public override AudioCapabilities Capabilities => AudioCapabilities.DspPlugins;
 
-    /// <summary>miniaudio 实际选中的后端名（"PulseAudio" / "ALSA" / "JACK" …）。</summary>
-    public string BackendName
+    public MiniaudioAudioSystem()
+        : this(null) { }
+
+    /// <summary>
+    /// 用指定的后端列表创建系统（按顺序探测，不可用的跳过）。
+    /// <paramref name="backends"/> 为 null 时读环境变量 <c>LF_AUDIO_BACKEND</c>
+    ///（逗号分隔，如 <c>alsa</c> 或 <c>alsa,pulseaudio</c>），再否则默认
+    /// PulseAudio → ALSA → JACK。
+    /// </summary>
+    public MiniaudioAudioSystem(IEnumerable<MiniaudioBackend> backends)
+        : base(autoClock: false)
     {
-        get
+        List<MiniaudioBackend> wanted = backends?.Distinct().ToList() ?? ResolveDefaultBackends();
+        if (wanted.Count == 0)
+            wanted = [MiniaudioBackend.PulseAudio, MiniaudioBackend.Alsa, MiniaudioBackend.Jack];
+
+        lock (engineGate)
         {
-            IntPtr ptr = MiniaudioNative.lf_ma_context_backend_name(context);
-            return ptr == IntPtr.Zero ? "none" : Marshal.PtrToStringUTF8(ptr) ?? "none";
+            foreach (var b in wanted)
+            {
+                int key = (int)b;
+                if (sharedContexts.TryGetValue(key, out var entry))
+                {
+                    sharedContexts[key] = (entry.Context, entry.RefCount + 1);
+                    contexts.Add(entry.Context);
+                    this.backends.Add(b);
+                    continue;
+                }
+
+                IntPtr ctx = MiniaudioNative.lf_ma_context_create_backend(key);
+                if (ctx == IntPtr.Zero)
+                    continue;
+
+                sharedContexts[key] = (ctx, 1);
+                contexts.Add(ctx);
+                this.backends.Add(b);
+            }
         }
+
+        if (contexts.Count == 0)
+        {
+            base.Dispose();
+            throw new InvalidOperationException("没有可用的 miniaudio 后端。");
+        }
+    }
+
+    private static List<MiniaudioBackend> ResolveDefaultBackends()
+    {
+        string env = Environment.GetEnvironmentVariable("LF_AUDIO_BACKEND");
+        if (!string.IsNullOrWhiteSpace(env))
+        {
+            List<MiniaudioBackend> list = [];
+            foreach (var part in env.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (TryParseBackend(part, out var b))
+                    list.Add(b);
+                else
+                    throw new ArgumentException($"LF_AUDIO_BACKEND 里有不认识的后端：{part}");
+            }
+            if (list.Count > 0)
+                return list;
+        }
+        return [MiniaudioBackend.PulseAudio, MiniaudioBackend.Alsa, MiniaudioBackend.Jack];
+    }
+
+    private static bool TryParseBackend(string text, out MiniaudioBackend backend)
+    {
+        switch (text.Trim().ToLowerInvariant())
+        {
+            case "pulse":
+            case "pulseaudio":
+                backend = MiniaudioBackend.PulseAudio;
+                return true;
+            case "alsa":
+                backend = MiniaudioBackend.Alsa;
+                return true;
+            case "jack":
+                backend = MiniaudioBackend.Jack;
+                return true;
+            default:
+                backend = default;
+                return false;
+        }
+    }
+
+    private static string DisplayName(MiniaudioBackend backend) =>
+        backend switch
+        {
+            MiniaudioBackend.PulseAudio => "PulseAudio",
+            MiniaudioBackend.Alsa => "ALSA",
+            MiniaudioBackend.Jack => "JACK",
+            _ => backend.ToString(),
+        };
+
+    private static bool TryParseDisplayName(string text, out MiniaudioBackend backend)
+    {
+        foreach (MiniaudioBackend b in Enum.GetValues<MiniaudioBackend>())
+        {
+            if (string.Equals(DisplayName(b), text, StringComparison.OrdinalIgnoreCase))
+            {
+                backend = b;
+                return true;
+            }
+        }
+        return TryParseBackend(text, out backend);
     }
 
     public override IReadOnlyList<AudioDeviceInfo> GetDevices()
     {
-        int count = MiniaudioNative.lf_ma_device_count(context);
-        List<AudioDeviceInfo> result = new(Math.Max(0, count));
+        List<AudioDeviceInfo> result = [];
         byte[] nameBuf = new byte[256];
-        for (int i = 0; i < count; i++)
+
+        for (int c = 0; c < contexts.Count; c++)
         {
-            if (MiniaudioNative.lf_ma_device_info(context, i, nameBuf, nameBuf.Length, out int isDefault) == 0)
-                continue;
-            int len = Array.IndexOf(nameBuf, (byte)0);
-            if (len < 0)
-                len = nameBuf.Length;
+            IntPtr ctx = contexts[c];
+            string backendName = DisplayName(backends[c]);
+
+            // 每个后端首先提供一个「默认设备」入口。
             result.Add(
                 new AudioDeviceInfo
                 {
-                    Id = i,
-                    Name = Encoding.UTF8.GetString(nameBuf, 0, len),
-                    IsDefault = isDefault != 0,
+                    Id = $"{backendName}:Default",
+                    Name = "Default",
+                    IsDefault = true,
                     IsEnabled = true,
                 }
             );
+
+            int count = MiniaudioNative.lf_ma_device_count(ctx);
+            for (int i = 0; i < count; i++)
+            {
+                if (MiniaudioNative.lf_ma_device_info(ctx, i, nameBuf, nameBuf.Length, out int isDefault) == 0)
+                    continue;
+                string name = ReadName(nameBuf);
+                if (string.IsNullOrEmpty(name) || name == "Default")
+                    continue;
+                result.Add(
+                    new AudioDeviceInfo
+                    {
+                        Id = $"{backendName}:{name}",
+                        Name = name,
+                        IsDefault = isDefault != 0,
+                        IsEnabled = true,
+                    }
+                );
+            }
         }
         return result;
     }
 
+    private static string ReadName(byte[] buf)
+    {
+        int len = Array.IndexOf(buf, (byte)0);
+        if (len < 0)
+            len = buf.Length;
+        return Encoding.UTF8.GetString(buf, 0, len);
+    }
+
     public override IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null)
     {
+        ResolveDevice(info?.DeviceId, out IntPtr context, out int backendIndex, out int deviceIndex, out string id, out string name);
+
         MiniaudioAudioDevice device;
         lock (Sync)
         {
             if (IsDisposed)
                 throw new ObjectDisposedException(nameof(MiniaudioAudioSystem));
 
-            device = new MiniaudioAudioDevice(this, context, info);
+            device = new MiniaudioAudioDevice(this, context, deviceIndex, id, name, info);
             devices.Add(device);
         }
 
@@ -103,6 +234,68 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
             throw;
         }
         return device;
+    }
+
+    /// <summary>把 "Backend:设备名" 解析成 context 与后端内下标（-1 = 默认设备）。</summary>
+    private void ResolveDevice(
+        string deviceId,
+        out IntPtr context,
+        out int backendIndex,
+        out int deviceIndex,
+        out string resolvedId,
+        out string name
+    )
+    {
+        string backendPart = null;
+        string devicePart = null;
+        if (!string.IsNullOrWhiteSpace(deviceId))
+        {
+            int colon = deviceId.IndexOf(':');
+            if (colon <= 0)
+                throw new ArgumentException($"设备标识格式应为 后端:设备名，如 PulseAudio:Default（收到 {deviceId}）。", nameof(deviceId));
+            backendPart = deviceId[..colon].Trim();
+            devicePart = deviceId[(colon + 1)..].Trim();
+        }
+
+        if (backendPart == null)
+        {
+            backendIndex = 0;
+        }
+        else
+        {
+            if (!TryParseDisplayName(backendPart, out var backend) || !backends.Contains(backend))
+                throw new ArgumentException($"本系统未启用后端 {backendPart}（可用：{BackendName}）。", nameof(deviceId));
+            backendIndex = backends.IndexOf(backend);
+        }
+
+        context = contexts[backendIndex];
+        string backendName = DisplayName(backends[backendIndex]);
+
+        if (string.IsNullOrEmpty(devicePart) || string.Equals(devicePart, "Default", StringComparison.OrdinalIgnoreCase))
+        {
+            deviceIndex = -1;
+            resolvedId = $"{backendName}:Default";
+            name = "Default";
+            return;
+        }
+
+        // 在该后端枚举出的设备里按名字找下标。
+        byte[] nameBuf = new byte[256];
+        int count = MiniaudioNative.lf_ma_device_count(context);
+        for (int i = 0; i < count; i++)
+        {
+            if (MiniaudioNative.lf_ma_device_info(context, i, nameBuf, nameBuf.Length, out _) == 0)
+                continue;
+            string candidate = ReadName(nameBuf);
+            if (string.Equals(candidate, devicePart, StringComparison.Ordinal))
+            {
+                deviceIndex = i;
+                resolvedId = $"{backendName}:{candidate}";
+                name = candidate;
+                return;
+            }
+        }
+        throw new ArgumentException($"后端 {backendName} 下找不到设备 {devicePart}。", nameof(deviceId));
     }
 
     public override IAudioChannel CreateChannel(string path)
@@ -132,13 +325,24 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
 
         lock (engineGate)
         {
-            if (engineRefCount > 0)
-                engineRefCount--;
-            if (engineRefCount == 0 && sharedContext != IntPtr.Zero)
+            foreach (var ctx in contexts)
             {
-                MiniaudioNative.lf_ma_context_destroy(sharedContext);
-                sharedContext = IntPtr.Zero;
+                foreach (var key in sharedContexts.Keys.ToList())
+                {
+                    var entry = sharedContexts[key];
+                    if (entry.Context != ctx)
+                        continue;
+                    if (entry.RefCount > 1)
+                        sharedContexts[key] = (entry.Context, entry.RefCount - 1);
+                    else
+                    {
+                        sharedContexts.Remove(key);
+                        MiniaudioNative.lf_ma_context_destroy(entry.Context);
+                    }
+                }
             }
+            contexts.Clear();
+            backends.Clear();
         }
     }
 }

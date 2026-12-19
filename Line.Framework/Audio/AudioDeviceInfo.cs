@@ -5,8 +5,11 @@ namespace Line.Framework.Audio;
 /// </summary>
 public sealed class AudioDeviceInfo
 {
-    /// <summary>后端设备编号，作为 <see cref="AudioDeviceCreateInfo.DeviceId"/> 传入。</summary>
-    public int Id { get; init; }
+    /// <summary>
+    /// 设备标识（字符串，形如 <c>PulseAudio:Default</c>、<c>PulseAudio:内置声卡</c>、
+    /// <c>ALSA:Default</c>），作为 <see cref="AudioDeviceCreateInfo.DeviceId"/> 传入。
+    /// </summary>
+    public string Id { get; init; } = string.Empty;
 
     /// <summary>设备名称。</summary>
     public string Name { get; init; } = string.Empty;

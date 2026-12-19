@@ -5,8 +5,10 @@ namespace Line.Framework.Audio;
 /// </summary>
 public sealed class AudioDeviceCreateInfo
 {
-    /// <summary>设备编号；-1 = 系统默认设备。</summary>
-    public int DeviceId { get; init; } = -1;
+    /// <summary>
+    /// 设备标识（如 <c>PulseAudio:Default</c>）；null / 空 = 系统默认设备。
+    /// </summary>
+    public string DeviceId { get; init; }
 
     /// <summary>输出声道数；-1 = 设备默认。</summary>
     public int Channels { get; init; } = -1;
