@@ -1,8 +1,12 @@
-# 音频系统重构规划
+# 音频系统重构
 
-状态：已实施（第 1~5 期完成，见 §5）。
-目标：替换 `Line.Framework.Default/ResourceManager/Audio.cs`（ManagedBass/BASS，741 行），
-改为「以 `IAudioSystem` 为根的节点树」抽象，核心不依赖任何原生库，默认后端改用 miniaudio。
+状态：**主体已完成并收尾**（2026-12-19，分支 `ref.重构音频系统`，共 26 个提交）。
+本文档同时是设计定稿与实现说明：§1–§4 是架构与语义约定，§5 是实施分期（全部打勾），
+§6 是已知未做项，§7 是文件清单与旧→新迁移对照。
+
+背景：替换旧的 `Line.Framework.Default/ResourceManager/Audio.cs`（ManagedBass/BASS，741 行），
+改为「以 `IAudioSystem` 为根的节点树」抽象：核心不依赖任何原生库，默认后端改用 miniaudio
+（MIT-0，随 Default 默认赠送），第三方也可以只依赖核心抽象自己写后端包。
 
 ## 1. 总览
 
@@ -64,8 +68,10 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 
 统一规则：**释放父 = 级联释放子；普通子不级联释放父**。
 
-- `System.Dispose` → 全部 Device / Output / Channel / Plugin。
+- `System.Dispose` → 全部 Device / Output / Channel / Input（插件由开发者自己 Dispose，不随系统）。
 - `Output.Dispose` → 树内 Group、Audio、插件挂载全部释放；不碰 Device。
+- `VirtualAudioSystem`（套壳）Dispose → 只释放通过它创建、登记在它名下的 Device / Output / Channel / Input，
+  不影响父系统；父系统释放前会先触发 `Disposing` 让套壳先释放（见 §4.2）。
 - `Group.Dispose` → 子树 Group、其下 Audio、插件挂载全部释放，并把自己从父 Children 中移除。
 - `Audio.Dispose` → 不级联。
 - 释放对象后对它的调用按 `IDisposable` 惯例报错。
@@ -188,9 +194,12 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 - 原生库：`Audio/Native/miniaudio.h`（v0.11.22 单头文件）+ `Audio/Native/lf_audio_native.c`（扁平的 C 薄封装，
   只暴露指针/标量接口，避免跨 P/Invoke 传 miniaudio 大结构体）；`scripts/build-miniaudio.sh` 编译出
   `liblf_audio.so`，`shell.nix` 首次进入时自动编译，csproj 以 Content 随输出传递复制（`.so` 不入库）。
-- C# 侧：`MiniaudioNative`（P/Invoke）、`MiniaudioDecoder`（整段解码为交错浮点 PCM）、
+- C# 侧：`MiniaudioNative`（P/Invoke）、`MiniaudioDecodeStream`（增量解码会话：按需解一块并追加进
+  `MemoryStream`，对应 `CreateChannel(path/Stream/byte[])` 返回的 `MiniaudioFileChannel`）、
+  `MiniaudioChannel`（普通 PCM 流 Channel，直接实现 `IAudioChannel` + `IPcmChannelSource`）、
   `MiniaudioAudioSystem`（继承 `SoftwareAudioSystem`，设备回调驱动渲染）、
-  `MiniaudioAudioDevice`（打开原生 `ma_device`，f32 交错输出）。
+  `MiniaudioAudioDevice`（打开原生 `ma_device`，f32 交错输出，`RenderNative` → `Output.RenderFor`）、
+  `MiniaudioAudioInput`（capture 设备 + 回调推帧）。
 - 多后端：每个后端一个 `ma_context`（`lf_ma_context_create_backend(int)`）；`MiniaudioAudioSystem()`
   按默认顺序 PulseAudio → ALSA → JACK 探测可用后端（可用构造参数 `IEnumerable<MiniaudioBackend>` 或环境变量
   `LF_AUDIO_BACKEND` 指定），`BackendName` 给出实际启用的组合。设备标识为 `后端:设备名`
@@ -222,16 +231,18 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   父系统实现 `IAudioSystemLifetime` 时会在回收自己对象<b>之前</b>触发 `Disposing`，套壳订阅后自动先释放
   （否则构造时告警）；套壳可再套套壳，最内层先释放。嵌套时内层创建的对象同时登记在内层与外层名下。
 
-### 4.2b VirtualAudioKit（核心自带的虚拟实现，先做）
+### 4.3 VirtualAudioKit（核心自带的纯托管实现）
 
 - 放在核心 `Line.Framework/Virtual/` 下，命名空间 `Line.Framework.Virtual.Audio`；
   虚拟 GPU 设备一并从 `Line.Framework/Graphics/Virtual/` 迁来（`Line.Framework.Virtual.Graphics`），
   GPU / Audio 的虚拟实现统一归口到 `Line.Framework.Virtual`。
-- `VirtualAudioKit` 是核心内置的纯托管音频实现（不依赖任何原生库）：软件混音 + 无声时钟 + 虚拟设备，
+- 引擎类 `SoftwareAudioSystem` + `VirtualAudioOutput/Group/Audio/Channel/Device/Input`、
+  `VirtualWavDecoder`（仅 WAV）、`PcmFloatStream`、`PcmStreamBuffer`、`InputRingBuffer`：
+  纯托管、不依赖原生库：软件混音 + 静音时钟 + 虚拟设备/输入（输入可按真实时钟产静音/测试音），
   完整实现核心语义（相对增益继承、级联释放、待释放态、dB、插件 PCM 回调、多输出、丢设备模拟）。
-- 作用：无头/测试环境可用；验证核心抽象与语义；同时就是**薄后端的参考实现**——
-  miniaudio 后端多半可直接复用它的混音层，只替换设备 I/O 与解码。
-- 第三方也可不依赖 Default，直接基于 `Line.Framework` 的抽象写自己的后端包。
+- 作用：无头/测试环境可用；验证核心抽象与语义；也是**薄后端的参考实现**——
+  `MiniaudioAudioSystem` 直接继承 `SoftwareAudioSystem`，只替换设备 I/O 与解码。
+- 第三方可不依赖 Default，直接基于 `Line.Framework` 的抽象写自己的后端包。
 
 ### 4.3 文件布局
 
@@ -242,6 +253,32 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 - 模块（后续）：`Line.Framework.Default/App/Modules/Audio/AudioModule.cs`（照 `InputModule` 的写法）。
 - 旧 `Line.Framework.Default/ResourceManager/Audio.cs` 的 ManagedBass 内容与 `ManagedBass*` 包引用删除。
 - 旧分支 `ref.重构音频系统`（2026-09-24）废弃，不基于它开发。
+
+## 5. 实施分期（全部完成）
+
+1. ✅ 核心抽象（`Line.Framework/Audio/`）+ 纯托管实现（`Line.Framework/Virtual/Audio/`，
+   `VirtualGPUDevice` 等已迁到 `Line.Framework/Virtual/Graphics/`）：接口、软件混音、WAV 解码、
+   相对增益继承、dB、插件挂载、级联释放、待释放态、设备丢失模拟。
+2. ✅ Default miniaudio 后端：miniaudio v0.11.22 单头文件 + C 薄封装 `lf_audio_native.c` +
+   `scripts/build-miniaudio.sh`；`MiniaudioAudioSystem/Device/Decoder`；混音层复用 `SoftwareAudioSystem`
+   （设备回调驱动）；`TAudio/RAudio` + `AudioModule`；移除 ManagedBass / ManagedBass.Fx 依赖。
+3. ✅ 播放控制完整化：Play/Pause/Stop/Seek/Loop/Ended、Speed/Pitch（重采样，含 NaN 兜底）、
+   设备丢失检测与恢复（miniaudio 通知回调 + 静音时钟 + 500ms 恢复探测）、多后端选择
+   （PulseAudio/ALSA/JACK，`LF_AUDIO_BACKEND`）与 `后端:设备名` 设备标识（`PulseAudio:Default` …）。
+4. ✅ 插件：核心 PCM DSP 挂载点 + 基础插件（`GainPlugin` / `PanPlugin` / `LowPassPlugin` /
+   `HighPassPlugin` / `DelayPlugin`），`SpeedPlugin`（变速变调插件，挂在 Audio / Group），
+   插件 Dispose 自动摘除；输入也能挂同一套 `IPcmAudioPlugin`。
+5. ✅ `AudioModule` + `TAudio/RAudio` 接入；SimpleGame 演示（播放控制 / 后端切换器 /
+   设备 ID 输入（逗号分隔多设备）/ 插件开关 / 采集电平表 + 回环 / 录制 / 折叠面板）。
+6. ✅ 音频输入：`IAudioInput`、`InputRingBuffer`、`VirtualAudioInput`、`MiniaudioAudioInput`（capture）、
+   `OpenStream()` 把输入串进 `CreateChannel` → 回环监听；`AudioCapabilities.Capture/Loopback`。
+7. ✅ Channel 数据模型：`IAudioChannel` = PCM `Stream` + `AudioFormat`（u8/s16/s24/s32/f32/f64）；
+   文件 Channel（`MiniaudioFileChannel : MiniaudioChannel`）渐进解码写 `MemoryStream`、可 seek/循环、
+   `DecodeFormat` 可空属性；普通 PCM Channel 只包流；`Length` 未知时返回 `-1s`（`AudioMath.UnknownLength`）。
+8. ✅ 低延迟与录制/多输出：miniaudio 设备 10ms × 2 段周期；`IPollablePcmStream` 让回环欠载不阻塞混音线程；
+   `IAudio.OutputWriter` + `WavWriterStream`（float32 WAV）；miniaudio `MultiOutput`（设备 0 主时钟 + 跟随队列）。
+9. ✅ 生命周期整理：托管引擎改名 `SoftwareAudioSystem`，`VirtualAudioSystem` 改为套壳
+   （对照 `VirtualGPUDevice`），`IAudioSystemLifetime.Disposing`。
 
 ## 5. 实施分期
 
@@ -257,8 +294,64 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 5. ✅ `AudioModule` + `TAudio/RAudio` 接入、SimpleGame 演示（播放控制、后端切换器、插件开关）、
    readme roadmap 打勾。
 
-## 6. 暂不做 / 以后
+## 6. 暂不做 / 已知未完成项
 
-- tempo（变速不变调）——能力位先标不支持，需要时在混音层做或接第三方。
-- 总线分组之外的复杂发送路由（多输出扇出已在 Output 层提供）。
-- 原生插件跨后端统一（以可移植 PCM 插件为主）。
+- **tempo（变速不变调）**：`AudioCapabilities.Tempo` 仍未实现，当前变速只有重采样（会变调）。
+  需要时在混音层写 WSOLA/相位声码器或接第三方。
+- **流式 Channel 的缓冲只增不减**：不可定位流 Channel（回环输入）的 `PcmStreamBuffer` 保留全部历史帧
+  （`Position`/`GetSample` 依赖源时间轴），长时间回环内存线性增长（2ch/48k ≈ 384 KB/s），
+  需要「已消费帧裁剪/环形」策略（与 `Position`/`Length` 语义耦合）。
+- **设备热插拔枚举刷新**：`GetDevices/GetInputDevices` 是快照，新插设备不会自动出现；
+  设备丢失恢复依赖 miniaudio 通知回调（已做）。
+- **插件层**：缺混响/压缩限幅/淡入淡出/EQ；「同一插件实例挂多节点」未强制（有状态插件会串音，
+  只在文档提示各节点各建一份）；没有原生效果逃生口示例。
+- **录制格式**：`WavWriterStream` 只写 float32 WAV；`OutputWriter` 在混音线程同步写，慢流会拖音频回调。
+- **SimpleGame 演示**：倍速/音高没有 UI；采集输入固定默认设备（没有输入设备选择/输入 ID 输入）；
+  录制文件固定写临时目录（日志有路径/大小/时长）。
+- **自动化测试工程**：目前靠临时控制台验证，未固化进仓库。
+- **流程收尾**：分支 `ref.重构音频系统` 未 push / 未提 PR；`shell.nix` 被 `.git/info/exclude` 排除（本地文件）；
+  早期 `stash@{0}`（`wip-simplegame-title-size`）还留着。
+- 复杂发送路由（多输出扇出已在 Output 层提供）、原生插件跨后端统一（以可移植 PCM 插件为主）。
+
+## 7. 文件清单与迁移对照
+
+**核心 `Line.Framework/Audio/`（抽象，零原生依赖）**
+- 系统/设备：`IAudioSystem`、`IAudioSystemLifetime`、`IAudioDevice`、`AudioDeviceInfo`、
+  `AudioDeviceCreateInfo`、`AudioDeviceState`、`AudioCapabilities`
+- 混音树：`IAudioOutput`、`IAudioGroup`、`IAudio`、`IAudioChannel`、`PlayState`
+- 插件：`IAudioPlugin`、`IPcmAudioPlugin`、`AudioPlugin`、`Plugins/{Gain,Pan,LowPass,HighPass,Delay,Speed}Plugin`
+- 输入：`IAudioInput`
+- 工具：`AudioFormat`（样本格式枚举 + `BytesPerSample`）、`AudioMath`（dB 换算、`UnknownLength`）、
+  `WavWriterStream`
+
+**虚拟/软件 `Line.Framework/Virtual/Audio/`（纯托管实现）**
+- `SoftwareAudioSystem`（引擎，也实现 `IAudioSystemLifetime`）、`VirtualAudioOutput`、`VirtualAudioGroup`、
+  `VirtualAudio`、`VirtualAudioChannel`、`VirtualAudioDevice`、`VirtualAudioInput`、`VirtualWavDecoder`
+- 复用件：`VirtualAudioSystem`（**套壳**，对照 `VirtualGPUDevice`）、`IPcmChannelSource`、
+  `PcmStreamBuffer`、`PcmFloatStream`、`InputRingBuffer`、`IPollablePcmStream`
+
+**Default `Line.Framework.Default/`（miniaudio 默认后端）**
+- `Audio/MiniaudioAudioSystem`、`MiniaudioAudioDevice`、`MiniaudioAudioInput`、`MiniaudioChannel`、
+  `MiniaudioFileChannel`、`MiniaudioDecodeStream`、`MiniaudioNative`
+- `Audio/Native/miniaudio.h` + `lf_audio_native.c` + `scripts/build-miniaudio.sh`（编译 `liblf_audio.so`）
+- `App/Modules/Audio/AudioModule.cs`（默认 miniaudio，可注入工厂）；`ResourceManager/Audio.cs`（`TAudio`/`RAudio`）
+
+**SimpleGame**：`BuildUI` 里的音频面板（左下角「音频测试」展开）、`AudioDemoSession` / `CreateAudioSession`、
+`AutoLoadAssets` 支持 mp3/wav/ogg/flac → `"Audio"` 资源、`assets/Example.mp3`。
+
+**旧 → 新对照**
+| 旧（ManagedBass） | 新 |
+|---|---|
+| `TAudio : ResourceType`（混管资源 + 设备 + 主音量） | `AudioModule` 持有 `IAudioSystem`；`TAudio` 只产出 `RAudio : IResource`（包装 `IAudioChannel`） |
+| `AudioResource`（资源+控制器合一） | `IAudioChannel`（数据）+ `IAudio.CreateAudio(output, group)`（播放实例） |
+| `MasterVolume` / `Volume` | `IAudioOutput.Volume`（根）/ `IAudioGroup.Volume`（相对继承）/ `IAudio.Volume` |
+| `MasterSpeed` / `Speed` / `Pitch` | `IAudio.Speed` / `IAudio.Pitch` + `SpeedPlugin` |
+| `TAudio.Device` / `DeviceIndex` / `ApplyDevice` | `IAudioDevice` + 系统 `CreateDevice`；多后端 `后端:设备名` |
+| `BassManager`（静态全局初始化/弱引用表） | 每个 `IAudioSystem` 实例独立根 + 进程级 `ma_context` 静态引用计数（实现侧） |
+| `GetAudioController(id)` | `ResourceManager.GetResource<IAudioChannel>(id)` + `channel.CreateAudio(...)` |
+
+**构建/运行提示**
+- `nix-shell --run 'dotnet build LineFramework.sln'`；首次进 shell 会调 `scripts/build-miniaudio.sh` 编译 `liblf_audio.so`
+  （在其它目录可用 `scripts/build-miniaudio.sh` 手动编译；`.so` 被 gitignore，csproj 用 Content 随输出复制）。
+- 端到端演示：`nix-shell --run 'dotnet run --project SimpleGame.Desktop -- --sdl3gpu'`，左下角「音频测试」展开面板；
+  后端可用 `--audio-alsa` 或环境变量 `LF_AUDIO_BACKEND=alsa` 切换。
