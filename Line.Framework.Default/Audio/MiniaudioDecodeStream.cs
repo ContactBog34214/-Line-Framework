@@ -27,7 +27,7 @@ internal sealed class MiniaudioDecoderSession : IDisposable
         TotalFrames = totalFrames;
     }
 
-    public static MiniaudioDecoderSession OpenFile(string path, AudioFileFormat? format)
+    public static MiniaudioDecoderSession OpenFile(string path)
     {
         if (string.IsNullOrEmpty(path))
             throw new ArgumentException("路径不能为空。", nameof(path));
@@ -36,7 +36,6 @@ internal sealed class MiniaudioDecoderSession : IDisposable
 
         IntPtr handle = MiniaudioNative.lf_ma_decoder_open_file(
             path,
-            (int)(format ?? 0),
             out int channels,
             out int sampleRate,
             out long frames
@@ -46,7 +45,7 @@ internal sealed class MiniaudioDecoderSession : IDisposable
         return new MiniaudioDecoderSession(handle, channels, sampleRate, frames);
     }
 
-    public static MiniaudioDecoderSession OpenMemory(byte[] data, AudioFileFormat? format)
+    public static MiniaudioDecoderSession OpenMemory(byte[] data)
     {
         if (data == null)
             throw new ArgumentNullException(nameof(data));
@@ -56,7 +55,6 @@ internal sealed class MiniaudioDecoderSession : IDisposable
         IntPtr handle = MiniaudioNative.lf_ma_decoder_open_memory(
             data,
             data.Length,
-            (int)(format ?? 0),
             out int channels,
             out int sampleRate,
             out long frames
@@ -124,24 +122,20 @@ public sealed class MiniaudioDecodeStream : Stream
     /// <summary>解码器报告的总帧数（不可知为 -1）。</summary>
     public long TotalFrames => session.TotalFrames;
 
-    /// <summary>指定的文件编码格式；null = 自动识别。</summary>
-    public AudioFileFormat? FileFormat { get; }
-
     /// <summary>当前已解码写入内存的字节数。</summary>
     public long DecodedBytes => buffer.Length;
 
-    private MiniaudioDecodeStream(MiniaudioDecoderSession session, AudioFileFormat? format)
+    private MiniaudioDecodeStream(MiniaudioDecoderSession session)
     {
         this.session = session;
-        FileFormat = format;
         chunkBuffer = new float[ChunkFrames * session.Channels];
     }
 
-    public static MiniaudioDecodeStream OpenFile(string path, AudioFileFormat? format = null) =>
-        new(MiniaudioDecoderSession.OpenFile(path, format), format);
+    public static MiniaudioDecodeStream OpenFile(string path) =>
+        new(MiniaudioDecoderSession.OpenFile(path));
 
-    public static MiniaudioDecodeStream OpenMemory(byte[] data, AudioFileFormat? format = null) =>
-        new(MiniaudioDecoderSession.OpenMemory(data, format), format);
+    public static MiniaudioDecodeStream OpenMemory(byte[] data) =>
+        new(MiniaudioDecoderSession.OpenMemory(data));
 
     public override bool CanRead => !disposed;
 

@@ -373,22 +373,22 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
         return CreateFileChannel(MiniaudioDecodeStream.OpenFile(path));
     }
 
-    public override IAudioChannel CreateChannel(Stream stream, AudioFileFormat? format = null)
+    public override IAudioChannel CreateChannel(Stream stream)
     {
         if (stream == null)
             throw new ArgumentNullException(nameof(stream));
 
         using var ms = new MemoryStream();
         stream.CopyTo(ms);
-        return CreateChannel(ms.ToArray(), format);
+        return CreateChannel(ms.ToArray());
     }
 
-    public override IAudioChannel CreateChannel(byte[] data, AudioFileFormat? format = null)
+    public override IAudioChannel CreateChannel(byte[] data)
     {
         if (data == null)
             throw new ArgumentNullException(nameof(data));
 
-        return CreateFileChannel(MiniaudioDecodeStream.OpenMemory(data, format));
+        return CreateFileChannel(MiniaudioDecodeStream.OpenMemory(data));
     }
 
     public override IAudioChannel CreateChannel(Stream pcm, AudioFormat format, int channels, int sampleRate)

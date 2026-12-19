@@ -116,22 +116,20 @@ public class VirtualAudioSystem : IAudioSystem
         return CreateChannel(fs);
     }
 
-    public virtual IAudioChannel CreateChannel(Stream stream, AudioFileFormat? format = null)
+    public virtual IAudioChannel CreateChannel(Stream stream)
     {
         if (stream == null)
             throw new ArgumentNullException(nameof(stream));
-        if (format != null && format != AudioFileFormat.Wav)
-            throw new NotSupportedException($"虚拟音频系统仅支持 WAV 解码（收到 {format}）。");
 
         var decoded = VirtualWavDecoder.Decode(stream);
         return RegisterChannel(decoded.Samples, decoded.Channels, decoded.SampleRate);
     }
 
-    public virtual IAudioChannel CreateChannel(byte[] data, AudioFileFormat? format = null)
+    public virtual IAudioChannel CreateChannel(byte[] data)
     {
         if (data == null)
             throw new ArgumentNullException(nameof(data));
-        return CreateChannel(new MemoryStream(data, writable: false), format);
+        return CreateChannel(new MemoryStream(data, writable: false));
     }
 
     public virtual IAudioChannel CreateChannel(Stream pcm, AudioFormat format, int channels, int sampleRate)

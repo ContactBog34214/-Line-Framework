@@ -94,9 +94,6 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   - **虚拟后端的普通 Channel**（`VirtualAudioChannel`）：`VirtualAudioSystem.CreateChannel(Stream pcm, …)` 返回，
     只负责**指定格式的 PCM 流**（流式；所有权交给 Channel）；WAV 解码也用这一类（`PcmFloatStream` 承载 float[]）。
   - 混音层通过公开的 `IPcmChannelSource`（内部数据源协议）读取 Channel，`PcmStreamBuffer` 是可复用的增量缓冲助手。
-- **编码格式**：`MiniaudioFileChannel.FileFormat`（nullable `AudioFileFormat`：Wav / Flac / Mp3）可指定
-  源文件编码格式，null = 自动识别；通过 `CreateChannel(Stream/byte[], AudioFileFormat? format)` 传入，
-  解码器按它初始化（对应 miniaudio 的 `ma_encoding_format` 提示，失败会回退到自动探测）。
 - **时长**：`Length` 落在 Channel 上——可定位数据（文件/字节/可定位流）返回实际 `TimeSpan`；
   不可定位且尚未读完的流返回**负值**（miniaudio 后端约定 `-1s`，`AudioMath.UnknownLength`），
   流读完后返回实际时长。`IAudio.Length` 直接取 `Channel.Length`。

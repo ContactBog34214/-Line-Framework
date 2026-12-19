@@ -69,7 +69,6 @@ internal static class MiniaudioNative
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr lf_ma_decoder_open_file(
         string path,
-        int encodingFormat,
         out int channels,
         out int sampleRate,
         out long frames
@@ -79,7 +78,6 @@ internal static class MiniaudioNative
     internal static extern IntPtr lf_ma_decoder_open_memory(
         byte[] data,
         int len,
-        int encodingFormat,
         out int channels,
         out int sampleRate,
         out long frames

@@ -33,11 +33,4 @@ public sealed class MiniaudioFileChannel : MiniaudioChannel
 
     /// <summary>底层渐进解码流（<see cref="MiniaudioDecodeStream.DecodedBytes"/> 可观察解码进展）。</summary>
     public new MiniaudioDecodeStream Stream => (MiniaudioDecodeStream)base.Stream;
-
-    /// <summary>
-    /// 源文件编码格式（WAV / FLAC / MP3）；null = 自动识别。
-    /// <para>解码器在创建 Channel 时就按它打开，因此通过 <c>CreateChannel</c> 的
-    /// format 参数指定；这里只读。</para>
-    /// </summary>
-    public AudioFileFormat? FileFormat => Stream.FileFormat;
 }

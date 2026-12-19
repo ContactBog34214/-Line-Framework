@@ -34,17 +34,11 @@ public interface IAudioSystem : IDisposable
     /// <summary>从文件路径创建音频数据（Channel）：解码为内存 PCM 流。</summary>
     IAudioChannel CreateChannel(string path);
 
-    /// <summary>
-    /// 从（编码过的）音频流创建 Channel：解码为内存 PCM 流。
-    /// <paramref name="format"/> 可指定文件编码格式（null = 自动识别）。
-    /// </summary>
-    IAudioChannel CreateChannel(Stream stream, AudioFileFormat? format = null);
+    /// <summary>从（编码过的）音频流创建 Channel：解码为内存 PCM 流。</summary>
+    IAudioChannel CreateChannel(Stream stream);
 
-    /// <summary>
-    /// 从（编码过的）音频字节创建 Channel：解码为内存 PCM 流。
-    /// <paramref name="format"/> 可指定文件编码格式（null = 自动识别）。
-    /// </summary>
-    IAudioChannel CreateChannel(byte[] data, AudioFileFormat? format = null);
+    /// <summary>从（编码过的）音频字节创建 Channel：解码为内存 PCM 流。</summary>
+    IAudioChannel CreateChannel(byte[] data);
 
     /// <summary>
     /// 从调用方提供的 <b>PCM 流</b>创建 Channel（流式；不可定位的流长度未知）。
