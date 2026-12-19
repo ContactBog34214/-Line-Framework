@@ -31,11 +31,24 @@ public interface IAudioSystem : IDisposable
     /// </summary>
     IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null);
 
-    /// <summary>从文件路径创建音频数据（Channel）。</summary>
+    /// <summary>从文件路径创建音频数据（Channel）：解码为内存 PCM 流。</summary>
     IAudioChannel CreateChannel(string path);
 
-    /// <summary>从流创建音频数据（Channel）。</summary>
+    /// <summary>从（编码过的）音频流创建 Channel：解码为内存 PCM 流。</summary>
     IAudioChannel CreateChannel(Stream stream);
+
+    /// <summary>从（编码过的）音频字节创建 Channel：解码为内存 PCM 流。</summary>
+    IAudioChannel CreateChannel(byte[] data);
+
+    /// <summary>
+    /// 从调用方提供的 <b>PCM 流</b>创建 Channel（流式；不可定位的流长度未知）。
+    /// <paramref name="pcm"/> 的所有权交给 Channel（Dispose 时释放）。
+    /// </summary>
+    /// <param name="pcm">PCM 数据流（<paramref name="format"/> 描述样本编码）。</param>
+    IAudioChannel CreateChannel(Stream pcm, AudioFormat format, int channels, int sampleRate);
+
+    /// <summary>从调用方提供的 PCM 字节创建 Channel。</summary>
+    IAudioChannel CreateChannel(byte[] pcm, AudioFormat format, int channels, int sampleRate);
 
     /// <summary>
     /// 创建一个混音输出端。传入多个设备时表示多输出（同一份混音扇出），

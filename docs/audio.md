@@ -78,11 +78,23 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   周期性清理已死弱引用（释放动作不能放在 GC finalizer 线程直接调后端 API，应封送到安全线程）。
 - 核心契约只要求显式 `Dispose` 的语义；该优化做不做由后端决定。
 
-### 2.7 Channel 生命周期
+### 2.7 Channel 生命周期与数据源
 
-- `IAudioChannel` 由 `IAudioSystem` 创建，**不自动清理**，需要显式 `Dispose()`。
+- `IAudioChannel` = 一段 **PCM 流**（`Stream`）+ 格式描述（`Format`，目前统一交错 `AudioFormat.Float32`，
+  样本 [-1,1]）+ 声道数 / 采样率。由 `IAudioSystem` 创建，**不自动清理**，需要显式 `Dispose()`。
+- 创建入口：
+  - `CreateChannel(string path)` / `CreateChannel(Stream)` / `CreateChannel(byte[])` —— 编码音频
+    （mp3/wav/flac…）解码为内存 PCM 流；
+  - `CreateChannel(Stream pcm, AudioFormat, channels, sampleRate)` / `CreateChannel(byte[] pcm, …)` ——
+    直接接收调用方的 PCM 流/字节（流式；所有权交给 Channel），用于把输入采集流直接串进播放。
+- **时长**：`Length` 落在 Channel 上——可定位数据（文件/字节/可定位流）返回实际 `TimeSpan`；
+  不可定位且尚未读完的流返回**负值**（miniaudio 后端约定 `-1s`，`AudioMath.UnknownLength`），
+  流读完后返回实际时长。`IAudio.Length` 直接取 `Channel.Length`。
+  `AudioMath.IsLengthKnown(length)` 判断是否可知。
+- 可定位流在创建时读入全部 PCM（解码结果走 `PcmFloatStream` 零拷贝）；不可定位流按需增量读取，
+  `Read` 返回 0 视为流结束；非对齐字节分片通过内部尾字节缓冲拼帧。
 - `Dispose()` 后进入「待释放」态：若仍有存活的 Audio 用着它，则**保活**到最后一个
-  Audio 被 Dispose 时才真正释放底层数据；此期间 `CreateAudio` 抛 `ObjectDisposedException`。
+  Audio 被 Dispose 时才真正释放底层数据（并释放流）；此期间 `CreateAudio` 抛 `ObjectDisposedException`。
 - 无存活 Audio 时立即释放。
 
 ### 2.8 插件（IAudioPlugin）
@@ -123,11 +135,11 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 
 | 接口 | 成员 |
 |---|---|
-| `IAudioSystem : IDisposable` | 设备枚举、`CreateDevice(id, channels, sampleRate, …)`、`CreateChannel(file/Stream/byte[])`、`CreateOutput(IAudioDevice[])`、`CreatePlugin(...)`、插件挂载追踪、`Capabilities`、`MinDb`、事件封送 |
+| `IAudioSystem : IDisposable` | 设备枚举、`CreateDevice(id, channels, sampleRate, …)`、`CreateChannel(path/Stream/byte[])` 与 PCM 流重载、`CreateOutput(IAudioDevice[])`、插件挂载追踪、`Capabilities`、`MinDb`、事件封送 |
 | `IAudioDevice` | 实际生效 id/声道数/采样率、`State`(Active/Lost)、`Volume`(DynamicValue)、`Lost`/`Recovered`、`Dispose` |
 | `IAudioOutput` | `Devices`(只读)、`Volume`(根增益)、`CreateGroup(parent?)`、`LevelsDb`、`GetLevels(Span<float>)`、`Dispose`（级联树，不碰 Device） |
 | `IAudioGroup` | `Output`(只读)、`Parent`（同 Output 内可改）、`Children`、`Volume`(DynamicValue<float?>)、`EffectiveVolume`、`Audios`（弱集合）、`LevelsDb`、`AddPlugin/RemovePlugin`、`Dispose` |
-| `IAudioChannel` | 数据源、`CreateAudio(output, group = null)`、`Dispose`（待释放语义） |
+| `IAudioChannel` | `Stream`、`Format`、`ChannelCount`、`SampleRate`、`Length`（未知为负值）、`CreateAudio(output, group = null)`、`Dispose`（待释放语义） |
 | `IAudio` | `Channel`、`Output`(只读)、`Group`（同 Output 内可改绑）、`State`、`Position`、`Length`、`Volume/Speed/Pitch/Loop`、`LevelsDb`、`Play/Pause/Stop/Seek`、`OnEnded`、`AddPlugin/RemovePlugin`、`Dispose` |
 | `IAudioPlugin` | `Enabled`、参数、PCM 处理回调（可移植形态）、`Dispose`（自动摘除） |
 

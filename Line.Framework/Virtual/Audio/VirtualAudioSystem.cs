@@ -125,6 +125,37 @@ public class VirtualAudioSystem : IAudioSystem
         return RegisterChannel(decoded.Samples, decoded.Channels, decoded.SampleRate);
     }
 
+    public virtual IAudioChannel CreateChannel(byte[] data)
+    {
+        if (data == null)
+            throw new ArgumentNullException(nameof(data));
+        return CreateChannel(new MemoryStream(data, writable: false));
+    }
+
+    public virtual IAudioChannel CreateChannel(Stream pcm, AudioFormat format, int channels, int sampleRate)
+    {
+        if (pcm == null)
+            throw new ArgumentNullException(nameof(pcm));
+        if (format != AudioFormat.Float32)
+            throw new NotSupportedException($"不支持的音频格式：{format}（当前仅支持 {AudioFormat.Float32}）。");
+
+        lock (Sync)
+        {
+            if (disposed)
+                throw new ObjectDisposedException(nameof(VirtualAudioSystem));
+            VirtualAudioChannel channel = new(this, pcm, format, channels, sampleRate);
+            this.channels.Add(channel);
+            return channel;
+        }
+    }
+
+    public virtual IAudioChannel CreateChannel(byte[] pcm, AudioFormat format, int channels, int sampleRate)
+    {
+        if (pcm == null)
+            throw new ArgumentNullException(nameof(pcm));
+        return CreateChannel(new MemoryStream(pcm, writable: false), format, channels, sampleRate);
+    }
+
     /// <summary>把解码好的 PCM 登记成一个 Channel（供派生后端复用软件混音层）。</summary>
     protected IAudioChannel RegisterChannel(float[] samples, int channels, int sampleRate)
     {
@@ -132,7 +163,14 @@ public class VirtualAudioSystem : IAudioSystem
         {
             if (disposed)
                 throw new ObjectDisposedException(nameof(VirtualAudioSystem));
-            VirtualAudioChannel channel = new(this, samples, channels, sampleRate);
+            VirtualAudioChannel channel = new(
+                this,
+                new PcmFloatStream(samples),
+                AudioFormat.Float32,
+                channels,
+                sampleRate,
+                ownsStream: false
+            );
             this.channels.Add(channel);
             return channel;
         }

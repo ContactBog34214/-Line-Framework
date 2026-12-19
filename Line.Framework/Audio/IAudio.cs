@@ -28,7 +28,11 @@ public interface IAudio : IDisposable
     /// <summary>当前播放位置（可 seek）。</summary>
     TimeSpan Position { get; set; }
 
-    /// <summary>总时长（受 Speed/Pitch 影响的是播放速率，不改 Length）。</summary>
+    /// <summary>
+    /// 总时长，直接取 <see cref="Channel"/> 的 <see cref="IAudioChannel.Length"/>：
+    /// 长度未知的流返回负值（miniaudio 后端为 -1 秒）。
+    /// （受 Speed/Pitch 影响的是播放速率，不改 Length。）
+    /// </summary>
     TimeSpan Length { get; }
 
     /// <summary>自身音量（0~1）。</summary>

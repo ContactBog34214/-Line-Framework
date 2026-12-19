@@ -381,7 +381,15 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
 
         using var ms = new MemoryStream();
         stream.CopyTo(ms);
-        var decoded = MiniaudioDecoder.DecodeMemory(ms.ToArray());
+        return CreateChannel(ms.ToArray());
+    }
+
+    public override IAudioChannel CreateChannel(byte[] data)
+    {
+        if (data == null)
+            throw new ArgumentNullException(nameof(data));
+
+        var decoded = MiniaudioDecoder.DecodeMemory(data);
         return RegisterChannel(decoded.Samples, decoded.Channels, decoded.SampleRate);
     }
 

@@ -65,7 +65,18 @@ public sealed class VirtualAudio : IAudio
                 if (disposed)
                     throw new ObjectDisposedException(nameof(IAudio));
                 double frames = value.TotalSeconds * channel.SampleRate;
-                positionFrames = Math.Clamp(frames, 0, channel.TotalFrames);
+                if (channel.IsSeekable)
+                {
+                    positionFrames = Math.Clamp(frames, 0, channel.BufferedFrames);
+                }
+                else
+                {
+                    if (frames < 0)
+                        frames = 0;
+                    if (frames > channel.BufferedFrames)
+                        throw new NotSupportedException("流式 Channel 只能定位到已缓冲的位置。");
+                    positionFrames = frames;
+                }
             }
         }
     }
@@ -133,8 +144,10 @@ public sealed class VirtualAudio : IAudio
             if (disposed)
                 throw new ObjectDisposedException(nameof(IAudio));
 
-            int total = channel.TotalFrames;
-            if (restart || (!Loop.Value && positionFrames >= total))
+            int total = channel.BufferedFrames;
+            if (restart)
+                positionFrames = 0;
+            else if (!Loop.Value && channel.IsComplete && total > 0 && positionFrames >= total)
                 positionFrames = 0;
 
             state = PlayState.Playing;
@@ -235,10 +248,8 @@ public sealed class VirtualAudio : IAudio
             return;
         }
 
-        float[] src = channel.Samples;
         int srcCh = channel.ChannelCount;
-        int srcFrames = channel.TotalFrames;
-        if (src == null || srcFrames <= 0)
+        if (srcCh <= 0)
         {
             Array.Clear(peaks);
             return;
@@ -260,30 +271,41 @@ public sealed class VirtualAudio : IAudio
         int i = 0;
         while (i < frames)
         {
-            if (positionFrames >= srcFrames)
+            int idx = (int)Math.Floor(positionFrames);
+            // 需要第 idx 帧及（插值用的）下一帧；流式数据不够时按需从流里读。
+            bool hasFrame = channel.EnsureFrame(idx);
+            if (!hasFrame)
             {
-                if (loop)
+                if (!channel.IsComplete)
+                    break; // 流暂时没有数据（欠载）：剩余帧保持静音
+
+                int total = channel.BufferedFrames;
+                if (loop && channel.IsSeekable && total > 0)
                 {
-                    positionFrames %= srcFrames;
+                    positionFrames %= total;
+                    continue;
                 }
-                else
-                {
-                    positionFrames = srcFrames;
-                    ended = true;
-                    break;
-                }
+
+                positionFrames = total;
+                ended = true;
+                break;
             }
 
-            int idx = (int)positionFrames;
             double frac = positionFrames - idx;
-            int idx2 = idx + 1 < srcFrames ? idx + 1 : (loop ? 0 : idx);
-            int baseA = idx * srcCh;
-            int baseB = idx2 * srcCh;
+            int idx2 = idx + 1;
+            if (!channel.EnsureFrame(idx2))
+            {
+                if (loop && channel.IsSeekable && channel.IsComplete && channel.BufferedFrames > 0)
+                    idx2 = 0;
+                else
+                    idx2 = idx; // 最后一帧或下一帧还没到：不插值
+            }
+
             int dst = i * srcCh;
             for (int c = 0; c < srcCh; c++)
             {
-                float a = src[baseA + c];
-                float b = src[baseB + c];
+                float a = channel.GetSample(idx, c);
+                float b = channel.GetSample(idx2, c);
                 scratch[dst + c] = a + (float)((b - a) * frac);
             }
 
