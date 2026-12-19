@@ -1,0 +1,76 @@
+using Line.Framework.Audio;
+using Line.Framework.Types;
+
+namespace Line.Framework.Virtual.Audio;
+
+/// <summary>
+/// 虚拟音频设备：不出声，只承载设备参数、状态与音量；
+/// 可通过 <see cref="SimulateLost"/> / <see cref="SimulateRecovered"/> 模拟设备丢失与恢复。
+/// </summary>
+public sealed class VirtualAudioDevice : IAudioDevice
+{
+    private readonly VirtualAudioSystem system;
+    private bool disposed;
+
+    public AudioDeviceInfo Info { get; }
+
+    public int Channels { get; }
+
+    public int SampleRate { get; }
+
+    public AudioDeviceState State { get; private set; } = AudioDeviceState.Active;
+
+    public DynamicValue<float> Volume { get; } = new(1f);
+
+    public event Action<IAudioDevice> Lost;
+
+    public event Action<IAudioDevice> Recovered;
+
+    internal VirtualAudioSystem System => system;
+
+    internal bool IsDisposed => disposed;
+
+    internal VirtualAudioDevice(VirtualAudioSystem system, AudioDeviceInfo info, int channels, int sampleRate)
+    {
+        this.system = system;
+        Info = info;
+        Channels = channels;
+        SampleRate = sampleRate;
+    }
+
+    /// <summary>模拟设备丢失（测试用）：状态变为 <see cref="AudioDeviceState.Lost"/>。</summary>
+    public void SimulateLost()
+    {
+        lock (system.Sync)
+        {
+            if (disposed || State == AudioDeviceState.Lost)
+                return;
+            State = AudioDeviceState.Lost;
+        }
+        system.Post(() => Lost?.Invoke(this));
+    }
+
+    /// <summary>模拟设备恢复（测试用）：状态回到 <see cref="AudioDeviceState.Active"/>。</summary>
+    public void SimulateRecovered()
+    {
+        lock (system.Sync)
+        {
+            if (disposed || State == AudioDeviceState.Active)
+                return;
+            State = AudioDeviceState.Active;
+        }
+        system.Post(() => Recovered?.Invoke(this));
+    }
+
+    public void Dispose()
+    {
+        lock (system.Sync)
+        {
+            if (disposed)
+                return;
+            disposed = true;
+            system.RemoveDevice(this);
+        }
+        GC.SuppressFinalize(this);
+    }
+}

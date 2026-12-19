@@ -2,7 +2,7 @@ using Line.Framework;
 using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Default.Graphics.SDL3;
 using Line.Framework.Graphics;
-using Line.Framework.Graphics.Virtual;
+using Line.Framework.Virtual.Graphics;
 
 namespace SimpleGame;
 

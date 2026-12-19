@@ -1,0 +1,182 @@
+# 音频系统重构规划
+
+状态：设计定稿，待实施。
+目标：替换 `Line.Framework.Default/ResourceManager/Audio.cs`（ManagedBass/BASS，741 行），
+改为「以 `IAudioSystem` 为根的节点树」抽象，核心不依赖任何原生库，默认后端改用 miniaudio。
+
+## 1. 总览
+
+音频系统的格局对齐图形层（`IGraphicsDevice` / `VeldridDevice` / `SDL3Device` / `VirtualGPUDevice`）：
+**每个 `IAudioSystem` 实现就是一个独立的根**，多个实例（多后端、多系统）可共存，核心层不持有任何静态状态。
+
+```
+IAudioSystem（根：相当于 IGraphicsDevice）
+ ├─ IAudioDevice     打开的硬件设备（初始化参数、状态、设备级音量）
+ ├─ IAudioOutput     混音输出端：一棵混音树的根（设备数组、根增益、电平表）
+ │   └─ IAudioGroup  总线节点（可嵌套父子，相对增益继承，可挂插件）
+ │       └─ IAudioGroup …
+ │       └─ IAudio   播放实例（必须绑在一个 Group 上才出声）
+ ├─ IAudioChannel    音频数据（数据源，不含播放状态）
+ └─ IAudioPlugin     效果器（挂在 Group 或 Audio 上）
+```
+
+- `IAudioChannel` 是**数据**，由 `IAudioSystem` 创建，可被多个 `IAudio` 复用（每个 `IAudio` 各自开播放流）。
+- `IAudio` 是**播放实例**，由 `IAudioChannel` 创建，**从创建起全程绑定一个 `IAudioOutput`**。
+- `IAudioGroup` 创建时归属某个 `IAudioOutput`，`Output` 只读；改父只能在同一个 Output 内。
+- 这套「树」的语义全部属于核心契约，**不依赖具体后端**；后端只负责设备 I/O、解码与（若愿意）混音。
+
+## 2. 语义约定
+
+### 2.1 音量继承（相对增益）
+
+- `IAudioGroup.Volume` 类型 `DynamicValue<float?>`，`null` = 1.0 透传（相对继承），`0` = 静音。
+- `EffectiveVolume(node) = EffectiveVolume(parent) * (node.Volume ?? 1.0f)`。
+- 任一节点音量变化沿子树重算，把新的有效增益下发给后端/混音层（`OnChange` 负责下发）。
+- `IAudioOutput.Volume` 是树根的增益；不再单设 `RootGroup`，Group 直接挂在 Output 下。
+
+### 2.2 输出路由
+
+- Output 由设备数组定义：`system.CreateOutput(IAudioDevice[] devices)`，数组长度 1 为单输出。
+- Output 支持多输出（同一份混音扇出到多个设备）；后端可在 `Capabilities` 声明不支持——
+  传入 `length > 1` 且不支持时创建失败（抛 `NotSupportedException`）。
+- 多输出要求所有设备同声道数/同采样率，否则创建失败（电平数组与混音格式才能统一）。
+- Audio 创建时钉死 Output：`channel.CreateAudio(output, group = null)`；
+  `group` 非空时必须属于同一 Output，否则抛异常；`Audio.Output` 只读；`Audio.Group` 可在同 Output 内改绑或置 null（静音）。
+- Output.Dispose 只拆自己的树，不释放 Device（Device 由创建者显式 Dispose）。
+
+### 2.3 电平（dB）
+
+- 范围 `[MinDb, 0]`，`MinDb` 默认 `-120f`，可在 `IAudioSystem` 上调整，所有表统一跟随。
+- **始终是处理链末端的最终输出电平**：音量、插件、静音都会反映在数值上。
+  - `IAudio.LevelsDb`：该音频自身最终输出（经自身插件与自身音量，进父 Group 之前），**不叠加父级音量**。
+  - `IAudioOutput.LevelsDb`：设备最终混音输出。
+  - 数组长度 = 该节点/输出格式的声道数。
+- 静音/无信号钳到 `MinDb`，不返回 `-∞`。
+
+### 2.4 设备丢失与恢复
+
+- `IAudioDevice.State`：`Active` / `Lost`。
+- 丢失期间保持全部状态（树、播放位置、音量、循环、插件）；不能保持时**用无声时钟模拟继续推进**，
+  该播完的照常触发结束；重新拿到设备后按逻辑位置恢复。
+- 事件：`Lost` / `Recovered`；由后端检测（设备变更/拔出），核心契约只规定行为语义。
+
+### 2.5 生命周期与释放
+
+统一规则：**释放父 = 级联释放子；普通子不级联释放父**。
+
+- `System.Dispose` → 全部 Device / Output / Channel / Plugin。
+- `Output.Dispose` → 树内 Group、Audio、插件挂载全部释放；不碰 Device。
+- `Group.Dispose` → 子树 Group、其下 Audio、插件挂载全部释放，并把自己从父 Children 中移除。
+- `Audio.Dispose` → 不级联。
+- 释放对象后对它的调用按 `IDisposable` 惯例报错。
+
+### 2.6 Audio 的自动清理与弱集合（实现侧优化，不进契约）
+
+- `Group.Audios` 是**弱引用集合**；正在播放/循环的 `IAudio` 由后端自己钉住（在播即有根），
+  播完/停止后放根，若调用方再无强引用则由 GC 回收。
+- 具体实现可以在 Group 里维护 `ConcurrentDictionary<WeakReference<IAudio>, 待销毁的非托管数据>`，
+  周期性清理已死弱引用（释放动作不能放在 GC finalizer 线程直接调后端 API，应封送到安全线程）。
+- 核心契约只要求显式 `Dispose` 的语义；该优化做不做由后端决定。
+
+### 2.7 Channel 生命周期
+
+- `IAudioChannel` 由 `IAudioSystem` 创建，**不自动清理**，需要显式 `Dispose()`。
+- `Dispose()` 后进入「待释放」态：若仍有存活的 Audio 用着它，则**保活**到最后一个
+  Audio 被 Dispose 时才真正释放底层数据；此期间 `CreateAudio` 抛 `ObjectDisposedException`。
+- 无存活 Audio 时立即释放。
+
+### 2.8 插件（IAudioPlugin）
+
+- 插件是独立对象（核心提供 `AudioPlugin` 基类和 `IPcmAudioPlugin` PCM 形态），不经 `IAudioSystem` 创建；
+  可挂到 `IAudioGroup` 或 `IAudio`（链序即挂载顺序）。
+- **不自动 Dispose**，由开发者控制释放时机；`Dispose` 时自动从所有挂载点摘除（System 侧记录挂载关系，
+  不是引用计数）。
+- 参数 `DynamicValue<...>`；`Enabled` 支持旁路。
+- 可移植形态：核心定义 PCM 处理接口（在混音回调里 in-place 处理浮点帧，带声道数/采样率），
+  核心自带基础 DSP（增益/滤波/延迟等），与后端无关——薄后端方案下的混音层直接调用它。
+- 后端原生效果（如某个库自带的混响）也可实现 `IAudioPlugin` 作为逃生口，但不承诺跨后端；
+  能力位里声明。
+- tempo（变速不变调）不是普通 DSP，标为能力（`Capabilities`），本轮默认不支持。
+
+### 2.9 Speed / Pitch
+
+- `Speed`：播放速率倍率（>0，1 = 正常）；`Pitch`：音高偏移（半音）。
+- 两者按重采样实现（读样本速率 = Speed × 2^(Pitch/12)），速度变化自然带变调；
+  改了播放时长，但 `Length` 仍返回源时长。
+- 变速不变调（tempo）是单独的能力位 `AudioCapabilities.Tempo`，本轮不支持。
+
+### 2.10 DynamicValue 的使用范围
+
+- 用：`Group.Volume`、`Audio.Volume/Speed/Pitch/Loop`、`Output.Volume`、`Device.Volume`、插件参数。
+- 不用：`State`、`Position`、`Length`、`LevelsDb`（只读/高频，直接读或轮询）。
+
+### 2.11 线程与事件
+
+- 后端回调（解码/播放结束/设备变化）来自后端自己的线程，`OnEnded`、设备事件等必须经
+  System 提供的事件封送入口转到逻辑线程（类似 `ResourceManager.Dispatcher`）。
+- 音频处理热路径读增益应读缓存标量，不要读穿 DynamicValue 事件链。
+- `LevelsDb` 属性每帧返回新数组会有分配，提供 `GetLevels(Span<float>)` 填充重载。
+
+## 3. 接口清单（职责级）
+
+| 接口 | 成员 |
+|---|---|
+| `IAudioSystem : IDisposable` | 设备枚举、`CreateDevice(id, channels, sampleRate, …)`、`CreateChannel(file/Stream/byte[])`、`CreateOutput(IAudioDevice[])`、`CreatePlugin(...)`、插件挂载追踪、`Capabilities`、`MinDb`、事件封送 |
+| `IAudioDevice` | 实际生效 id/声道数/采样率、`State`(Active/Lost)、`Volume`(DynamicValue)、`Lost`/`Recovered`、`Dispose` |
+| `IAudioOutput` | `Devices`(只读)、`Volume`(根增益)、`CreateGroup(parent?)`、`LevelsDb`、`GetLevels(Span<float>)`、`Dispose`（级联树，不碰 Device） |
+| `IAudioGroup` | `Output`(只读)、`Parent`（同 Output 内可改）、`Children`、`Volume`(DynamicValue<float?>)、`EffectiveVolume`、`Audios`（弱集合）、`LevelsDb`、`AddPlugin/RemovePlugin`、`Dispose` |
+| `IAudioChannel` | 数据源、`CreateAudio(output, group = null)`、`Dispose`（待释放语义） |
+| `IAudio` | `Channel`、`Output`(只读)、`Group`（同 Output 内可改绑）、`State`、`Position`、`Length`、`Volume/Speed/Pitch/Loop`、`LevelsDb`、`Play/Pause/Stop/Seek`、`OnEnded`、`AddPlugin/RemovePlugin`、`Dispose` |
+| `IAudioPlugin` | `Enabled`、参数、PCM 处理回调（可移植形态）、`Dispose`（自动摘除） |
+
+`CreateDevice` 参数（DeviceID、声道数、采样率等）`-1` 表示后端自动决定。
+
+## 4. 后端实现
+
+### 4.1 默认后端：miniaudio
+
+- 选型理由：MIT-0/public domain，可商用无费用；单文件 C；自带解码器；可跨平台（PulseAudio/ALSA/JACK 等）；
+  可接 PipeWire（pulse 兼容）。BASS/ManagedBass 彻底移除。
+- Nix / 构建：miniaudio 是单头文件 C 库，需要编译原生库（Nix shell/派生 或 csproj 前置编译），
+  C# 侧用最小的 P/Invoke 包装（自写，不引第三方绑定）。
+- 进程级共享状态由实现方管理：静态引用计数，第一个 System 创建时初始化引擎，最后一个 Dispose 时释放。
+- 后端「厚/薄」由实现者决定；本项目倾向**薄后端**（框架风格是「小件拼大件」，不像 osu.framework 全自带）：
+  后端只做设备 I/O + 解码，混音树/插件/dB/多输出在核心混音层用 PCM 实现。
+  `Capabilities` 如实声明能力；tempo 本轮标不支持。
+
+### 4.2 VirtualAudioKit（核心自带的虚拟实现，先做）
+
+- 放在核心 `Line.Framework/Virtual/` 下，命名空间 `Line.Framework.Virtual.Audio`；
+  虚拟 GPU 设备一并从 `Line.Framework/Graphics/Virtual/` 迁来（`Line.Framework.Virtual.Graphics`），
+  GPU / Audio 的虚拟实现统一归口到 `Line.Framework.Virtual`。
+- `VirtualAudioKit` 是核心内置的纯托管音频实现（不依赖任何原生库）：软件混音 + 无声时钟 + 虚拟设备，
+  完整实现核心语义（相对增益继承、级联释放、待释放态、dB、插件 PCM 回调、多输出、丢设备模拟）。
+- 作用：无头/测试环境可用；验证核心抽象与语义；同时就是**薄后端的参考实现**——
+  miniaudio 后端多半可直接复用它的混音层，只替换设备 I/O 与解码。
+- 第三方也可不依赖 Default，直接基于 `Line.Framework` 的抽象写自己的后端包。
+
+### 4.3 文件布局
+
+- 核心：`Line.Framework/Audio/`（抽象类型、枚举、事件参数）、
+  `Line.Framework/Virtual/`（`Graphics/`、`Audio/` 两个虚拟实现目录，命名空间 `Line.Framework.Virtual` 下）。
+- Default：`Line.Framework.Default/Audio/`（miniaudio 后端，**随 Default 默认赠送**）、
+  `Line.Framework.Default/ResourceManager/Audio.cs`（`TAudio : ResourceType`，产出 `IAudioChannel`）。
+- 模块（后续）：`Line.Framework.Default/App/Modules/Audio/AudioModule.cs`（照 `InputModule` 的写法）。
+- 旧 `Line.Framework.Default/ResourceManager/Audio.cs` 的 ManagedBass 内容与 `ManagedBass*` 包引用删除。
+- 旧分支 `ref.重构音频系统`（2026-09-24）废弃，不基于它开发。
+
+## 5. 实施分期
+
+1. ✅ 核心抽象（`Line.Framework/Audio/`）+ `VirtualAudioKit`（`Line.Framework/Virtual/Audio/`，
+   `VirtualGPUDevice` 等已迁到 `Line.Framework/Virtual/Graphics/`）：接口、纯托管混音、WAV 解码、
+   音量继承、dB、插件挂载、dispose 级联、设备丢失模拟。
+2. Default miniaudio 后端：设备 I/O 与解码；混音层复用核心/`VirtualAudioKit` 的 PCM 路径；删旧 `Audio.cs`。
+3. 播放控制完整化：Play/Pause/Stop/Seek/Loop/OnEnded、Speed/Pitch（重采样）、设备切换与丢设备模拟。
+4. 插件：核心 PCM DSP 挂载点 + 基础插件（增益/滤波/延迟）；能力位与原生逃生口。
+5. `AudioModule` + `TAudio` 资源类型接入、SimpleGame 演示、readme roadmap 打勾。
+
+## 6. 暂不做 / 以后
+
+- tempo（变速不变调）——能力位先标不支持，需要时在混音层做或接第三方。
+- 总线分组之外的复杂发送路由（多输出扇出已在 Output 层提供）。
+- 原生插件跨后端统一（以可移植 PCM 插件为主）。

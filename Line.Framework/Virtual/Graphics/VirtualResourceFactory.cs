@@ -1,4 +1,5 @@
-namespace Line.Framework.Graphics.Virtual;
+using Line.Framework.Graphics;
+namespace Line.Framework.Virtual.Graphics;
 
 /// <summary>
 /// 虚拟设备的资源工厂：所有创建都转发给父设备，并登记到当前虚拟设备的资源表。
