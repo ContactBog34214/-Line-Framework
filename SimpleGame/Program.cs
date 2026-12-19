@@ -967,13 +967,13 @@ void main()
             audioBytes = audioBuffer.ToArray();
         }
 
-        var audioSession = CreateAudioSession(audioBytes, null, false, false, TimeSpan.Zero);
+        var audioSession = CreateAudioSession(audioBytes, null, null, false, false, TimeSpan.Zero);
 
         var audioPanel = new UIContainer
         {
             Name = "AudioPanel",
             Position = new Coord2(new Vector2(20, 190), Vector2.Zero),
-            Size = new Coord2(new Vector2(360, 290), Vector2.Zero),
+            Size = new Coord2(new Vector2(420, 420), Vector2.Zero),
         };
 
         UIButton MakeAudioButton(string label, float x, float y, Action onClick)
@@ -1036,6 +1036,7 @@ void main()
         // 插件实例（切换后端时由 SwitchBackend 重新挂到新会话的 Audio 上）
         LowPassPlugin lowPass = null;
         DelayPlugin delayPlugin = null;
+        MiniaudioBackend? currentBackend = null;
 
         void SwitchBackend(MiniaudioBackend? backend)
         {
@@ -1045,7 +1046,8 @@ void main()
             bool loop = old.Audio.Loop.Value;
             TimeSpan position = old.Audio.Position;
 
-            var next = CreateAudioSession(audioBytes, backend, wasPlaying, loop, position);
+            var next = CreateAudioSession(audioBytes, backend, null, wasPlaying, loop, position);
+            currentBackend = backend;
             // 插件实例跟着会话走：旧 Audio Dispose 时已自动摘除，这里挂到新实例上。
             if (lowPass != null)
                 next.Audio.AddPlugin(lowPass);
@@ -1109,6 +1111,71 @@ void main()
             }
         };
 
+        // ---- 设备列表（Log.Info 输出）与按设备 ID 切换 ----
+        Log.Info($"[SimpleGame] 音频设备列表（后端：{audioSession.System.BackendName}）：");
+        foreach (var info in audioModule.System.GetDevices())
+            Log.Info($"[SimpleGame]   设备 ID = {info.Id}    名称 = {info.Name}    默认 = {info.IsDefault}");
+
+        var deviceErrorText = new UIText(res)
+        {
+            Name = "AudioDeviceError",
+            FontId = Fonts,
+            FontSize = 14,
+            color = new RgbaFloat(1f, 0.55f, 0.5f, 1f),
+            XAlignment = Alignment.Left,
+            YAlignment = Alignment.Left,
+            Position = new Coord2(new Vector2(0, 182), Vector2.Zero),
+            Size = new Coord2(new Vector2(420, 24), Vector2.Zero),
+            TouchMode = TouchMode.None,
+        };
+        audioPanel.AddChild(deviceErrorText);
+
+        var deviceInput = new UIInput(res)
+        {
+            Name = "AudioDeviceInput",
+            FontId = Fonts,
+            FontSize = 16,
+            Text = audioSession.Device.Info.Id,
+            Hint = "设备 ID，如 PulseAudio:Default",
+            CursorColor = new RgbaFloat(1f, 1f, 1f, 0.6f),
+            Position = new Coord2(new Vector2(0, 144), Vector2.Zero),
+            Size = new Coord2(new Vector2(300, 32), Vector2.Zero),
+        };
+        audioPanel.AddChild(deviceInput);
+
+        // 按设备 ID 重建会话（保留循环 / 是否在播 / 播放位置与已挂插件）
+        void SwitchDevice(string deviceId)
+        {
+            var old = audioSession;
+            bool wasPlaying = old.Audio.State == PlayState.Playing;
+            bool loop = old.Audio.Loop.Value;
+            TimeSpan position = old.Audio.Position;
+
+            AudioDemoSession next;
+            try
+            {
+                next = CreateAudioSession(audioBytes, currentBackend, deviceId, wasPlaying, loop, position);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[SimpleGame] 切换设备失败（{deviceId}）：{ex.Message}");
+                deviceErrorText.Text = $"设备切换失败：{ex.Message}";
+                return;
+            }
+
+            if (lowPass != null)
+                next.Audio.AddPlugin(lowPass);
+            if (delayPlugin != null)
+                next.Audio.AddPlugin(delayPlugin);
+            audioSession = next;
+            old.Dispose();
+            deviceErrorText.Text = string.Empty;
+            deviceInput.Text = next.Device.Info.Id;
+        }
+
+        var deviceSwitchButton = MakeAudioButton("切换设备", 306, 140, () => SwitchDevice(deviceInput.Text?.Trim() ?? string.Empty));
+        deviceSwitchButton.Size = new Coord2(new Vector2(100, 40), Vector2.Zero);
+
         var audioText = new UIText(res)
         {
             Name = "AudioText",
@@ -1117,8 +1184,8 @@ void main()
             color = new RgbaFloat(0.75f, 0.9f, 0.8f, 1f),
             XAlignment = Alignment.Left,
             YAlignment = Alignment.Left,
-            Position = new Coord2(new Vector2(0, 144), Vector2.Zero),
-            Size = new Coord2(new Vector2(360, 140), Vector2.Zero),
+            Position = new Coord2(new Vector2(0, 208), Vector2.Zero),
+            Size = new Coord2(new Vector2(420, 140), Vector2.Zero),
             TouchMode = TouchMode.None,
         };
         audioPanel.AddChild(audioText);
@@ -1735,6 +1802,7 @@ void main()
     private static AudioDemoSession CreateAudioSession(
         byte[] audioBytes,
         MiniaudioBackend? backend,
+        string deviceId,
         bool wasPlaying,
         bool loop,
         TimeSpan position
@@ -1743,7 +1811,7 @@ void main()
         var system = backend.HasValue
             ? new MiniaudioAudioSystem([backend.Value])
             : new MiniaudioAudioSystem();
-        var device = system.CreateDevice(new AudioDeviceCreateInfo());
+        var device = system.CreateDevice(new AudioDeviceCreateInfo { DeviceId = deviceId });
         var output = system.CreateOutput(device);
         output.Volume.SetValue(0.8f);
         var group = output.CreateGroup();
