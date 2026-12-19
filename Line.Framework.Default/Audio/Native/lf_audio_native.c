@@ -45,6 +45,12 @@ void* lf_ma_context_create(void) {
     return c;
 }
 
+const char* lf_ma_context_backend_name(void* handle) {
+    if (!handle) return "none";
+    lf_context* c = (lf_context*)handle;
+    return ma_get_backend_name(c->context.backend);
+}
+
 void lf_ma_context_destroy(void* handle) {
     if (!handle) return;
     lf_context* c = (lf_context*)handle;

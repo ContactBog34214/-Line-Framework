@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Line.Framework.Audio;
 using Line.Framework.Virtual.Audio;
@@ -43,6 +44,16 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
     }
 
     public override AudioCapabilities Capabilities => AudioCapabilities.DspPlugins;
+
+    /// <summary>miniaudio 实际选中的后端名（"PulseAudio" / "ALSA" / "JACK" …）。</summary>
+    public string BackendName
+    {
+        get
+        {
+            IntPtr ptr = MiniaudioNative.lf_ma_context_backend_name(context);
+            return ptr == IntPtr.Zero ? "none" : Marshal.PtrToStringUTF8(ptr) ?? "none";
+        }
+    }
 
     public override IReadOnlyList<AudioDeviceInfo> GetDevices()
     {

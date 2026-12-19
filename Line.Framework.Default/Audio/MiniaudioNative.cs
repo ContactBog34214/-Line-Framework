@@ -17,6 +17,9 @@ internal static class MiniaudioNative
     internal static extern IntPtr lf_ma_context_create();
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr lf_ma_context_backend_name(IntPtr context);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern void lf_ma_context_destroy(IntPtr context);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
