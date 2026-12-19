@@ -5,6 +5,8 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Line.Framework;
 using Line.Framework.Default.App;
+using Line.Framework.Audio;
+using Line.Framework.Default.App.Modules.Audio;
 using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Default.App.Modules.IO;
 using Line.Framework.Default.App.Modules.Resource;
@@ -73,6 +75,7 @@ public static class SimpleGameMain
     static UIModule ui;
     static UIRendererModule rendererModule;
     static ResourceModule resourceModule;
+    static AudioModule audioModule;
 
     static readonly Stopwatch sw = new();
     static readonly float SpinnerBoxSpeed = 3.5f;
@@ -309,12 +312,16 @@ void main()
         // ---- 6. 资产 ----
         resourceModule = new ResourceModule();
 
+        // ---- 7. 音频 ----
+        audioModule = new AudioModule();
+
         app.AddModule(windowModule);
         app.AddModule(gpuModule);
         app.AddModule(inputModule);
         app.AddModule(ui);
         app.AddModule(rendererModule);
         app.AddModule(resourceModule);
+        app.AddModule(audioModule);
 
         app.Invoke(
             () =>
@@ -334,7 +341,7 @@ void main()
         var res = resourceModule.Resource;
         app.Invoke(() => AutoLoadAssets(res, assembly), "load assets");
 
-        Log.Debug("Loaded Font / Image");
+        Log.Debug("Loaded Font / Image / Audio");
 
         // ⚠️ UI 树的所有权属于**渲染线程**：Compose（布局 + 取顶点）跑在那里，
         // 应用线程上改 _children 会让渲染线程的 foreach 直接炸
@@ -943,6 +950,92 @@ void main()
         };
         root.AddChild(title);
 
+        // ---- 音频演示：播放 / 暂停 / 停止 / 循环，显示状态与 dB 电平 ----
+        var audioChannel = res.GetResource<IAudioChannel>("Example").GetAwaiter().GetResult();
+        var audioDevice = audioModule.System.CreateDevice(new AudioDeviceCreateInfo());
+        var audioOutput = audioModule.System.CreateOutput(audioDevice);
+        audioOutput.Volume.SetValue(0.8f);
+        var audioGroup = audioOutput.CreateGroup();
+        var audio = audioChannel.CreateAudio(audioOutput, audioGroup);
+
+        Log.Info(
+            $"[SimpleGame] 音频演示：设备={audioDevice.Info.Name} "
+                + $"{audioDevice.Channels}ch/{audioDevice.SampleRate}Hz, "
+                + $"时长={audioChannel.Length.TotalSeconds:0.00}s"
+        );
+
+        var audioPanel = new UIContainer
+        {
+            Name = "AudioPanel",
+            Position = new Coord2(new Vector2(20, 190), Vector2.Zero),
+            Size = new Coord2(new Vector2(360, 180), Vector2.Zero),
+        };
+
+        UIButton MakeAudioButton(string label, float x, Action onClick)
+        {
+            var button = new UIButton
+            {
+                Name = "AudioBtn_" + label,
+                color = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f),
+                Position = new Coord2(new Vector2(x, 0), Vector2.Zero),
+                Size = new Coord2(new Vector2(104, 40), Vector2.Zero),
+            };
+            button.WhenClick += (_, _) => onClick();
+            audioPanel.AddChild(button);
+            audioPanel.AddChild(
+                new UIText(res)
+                {
+                    Name = "AudioBtnText_" + label,
+                    FontId = Fonts,
+                    FontSize = 20,
+                    color = new RgbaFloat(0.95f, 0.95f, 1f, 1f),
+                    XAlignment = Alignment.Center,
+                    YAlignment = Alignment.Center,
+                    Text = label,
+                    Position = new Coord2(new Vector2(x, 0), Vector2.Zero),
+                    Size = new Coord2(new Vector2(104, 40), Vector2.Zero),
+                    TouchMode = TouchMode.None,
+                }
+            );
+            return button;
+        }
+
+        MakeAudioButton(
+            "播放/暂停",
+            0,
+            () =>
+            {
+                if (audio.State == PlayState.Playing)
+                    audio.Pause();
+                else
+                    audio.Play();
+            }
+        );
+        MakeAudioButton("停止", 112, () => audio.Stop());
+        MakeAudioButton(
+            "循环",
+            224,
+            () =>
+            {
+                audio.Loop.SetValue(!audio.Loop.Value);
+            }
+        );
+
+        var audioText = new UIText(res)
+        {
+            Name = "AudioText",
+            FontId = Fonts,
+            FontSize = 18,
+            color = new RgbaFloat(0.75f, 0.9f, 0.8f, 1f),
+            XAlignment = Alignment.Left,
+            YAlignment = Alignment.Left,
+            Position = new Coord2(new Vector2(0, 52), Vector2.Zero),
+            Size = new Coord2(new Vector2(360, 120), Vector2.Zero),
+            TouchMode = TouchMode.None,
+        };
+        audioPanel.AddChild(audioText);
+        root.AddChild(audioPanel);
+
         // ---- 输入框：底部、略偏左，给右侧图表让出位置 ----
         var input = new UIInput(res)
         {
@@ -1152,6 +1245,16 @@ void main()
                         + $"{displayedUpdateMs:0.000}/{updateTargetText}Ms";
                     if (!string.Equals(perfText.Text.Value, text, StringComparison.Ordinal))
                         perfText.Text = text;
+
+                    string fmt(Func<int, float> getter) =>
+                        string.Join("/", Enumerable.Range(0, audioChannel.ChannelCount).Select(c => $"{getter(c):0.0}"));
+                    string audioInfo =
+                        $"{audio.State}  {audio.Position.TotalSeconds:0.00}/{audio.Length.TotalSeconds:0.00}s  "
+                        + $"循环:{(audio.Loop.Value ? "开" : "关")}\n"
+                        + $"Audio dB: {fmt(c => audio.LevelsDb[c])}\n"
+                        + $"Out  dB: {fmt(c => audioOutput.LevelsDb[c])}";
+                    if (!string.Equals(audioText.Text.Value, audioInfo, StringComparison.Ordinal))
+                        audioText.Text = audioInfo;
                 }
 
                 // 一帧一个样本：渲染帧号变了才把上一帧期间的最大单拍耗时推入。
@@ -1505,8 +1608,9 @@ void main()
     }
 
     /// <summary>
-    /// 扫描程序集里的 <c>assets/*.png</c> 和 <c>assets/*.ttf</c>：
-    /// png → Image，ttf/otf → Font；字体同时登记「family name → 资源 id」别名。
+    /// 扫描程序集里的 <c>assets/*</c> 资产：
+    /// png → Image，ttf/otf → Font（登记「family name → 资源 id」别名），
+    /// mp3/wav/ogg/flac → Audio。
     /// </summary>
     private static void AutoLoadAssets(ResourceManager res, Assembly assembly)
     {
@@ -1523,7 +1627,7 @@ void main()
             const string prefix = "SimpleGame.assets.";
             string file = asset[prefix.Length..];
             string ext = Path.GetExtension(file).ToLowerInvariant();
-            if (ext is not ".png" and not ".ttf" and not ".otf")
+            if (ext is not ".png" and not ".ttf" and not ".otf" and not ".mp3" and not ".wav" and not ".ogg" and not ".flac")
                 continue;
 
             string id = Path.GetFileNameWithoutExtension(file);
@@ -1531,6 +1635,14 @@ void main()
             using var raw = assembly.GetManifestResourceStream(asset);
             if (raw == null)
                 continue;
+
+            if (ext is ".mp3" or ".wav" or ".ogg" or ".flac")
+            {
+                res.Create("Audio", id, raw).GetAwaiter().GetResult();
+                res.GetResource<IAudioChannel>(id).GetAwaiter().GetResult();
+                Log.Debug($"[Assets] audio '{id}' <- {asset}");
+                continue;
+            }
 
             if (ext == ".png")
             {
