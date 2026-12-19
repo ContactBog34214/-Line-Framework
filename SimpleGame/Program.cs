@@ -1053,6 +1053,10 @@ void main()
         IAudioChannel loopbackChannel = null;
         bool loopbackWanted = false;
 
+        // 输入侧的插件实例（与输出侧同类型效果器；有状态插件不能跨节点共用，单独创建）
+        LowPassPlugin inputLowPass = null;
+        DelayPlugin inputDelay = null;
+
         void StopLoopbackAudio()
         {
             if (loopbackAudio != null)
@@ -1085,6 +1089,11 @@ void main()
             if (captureInput == null)
             {
                 captureInput = audioSession.System.CreateInput();
+                // 输入也能挂输出侧那套效果器（IPcmAudioPlugin）：当前已开启的直接挂上
+                if (inputLowPass != null)
+                    captureInput.AddPlugin(inputLowPass);
+                if (inputDelay != null)
+                    captureInput.AddPlugin(inputDelay);
                 captureInput.Start();
                 Log.Info(
                     $"[SimpleGame] 开始采集：{captureInput.Info.Id} "
@@ -1155,7 +1164,7 @@ void main()
         MakeBackendButton("PulseAudio", MiniaudioBackend.PulseAudio, 112);
         MakeBackendButton("ALSA", MiniaudioBackend.Alsa, 224);
 
-        // ---- 插件开关：低通 / 延迟（挂在播放实例上，切换后端时跟着新会话重挂）----
+        // ---- 插件开关：低通 / 延迟（同时挂到播放实例与采集输入；切换后端时输出侧跟着新会话重挂）----
         var lowPassButton = MakeAudioButton("低通插件", 0, 96, () => { });
         lowPassButton.color = idleBackendColor;
         lowPassButton.WhenClick += (_, _) =>
@@ -1164,6 +1173,8 @@ void main()
             {
                 lowPass = new LowPassPlugin(600f);
                 audioSession.Audio.AddPlugin(lowPass);
+                inputLowPass = new LowPassPlugin(600f);
+                captureInput?.AddPlugin(inputLowPass);
                 lowPassButton.color = activeBackendColor;
             }
             else
@@ -1171,6 +1182,9 @@ void main()
                 audioSession.Audio.RemovePlugin(lowPass);
                 lowPass.Dispose();
                 lowPass = null;
+                captureInput?.RemovePlugin(inputLowPass);
+                inputLowPass?.Dispose();
+                inputLowPass = null;
                 lowPassButton.color = idleBackendColor;
             }
         };
@@ -1183,6 +1197,8 @@ void main()
             {
                 delayPlugin = new DelayPlugin(220f, 0.35f, 0.35f);
                 audioSession.Audio.AddPlugin(delayPlugin);
+                inputDelay = new DelayPlugin(220f, 0.35f, 0.35f);
+                captureInput?.AddPlugin(inputDelay);
                 delayButton.color = activeBackendColor;
             }
             else
@@ -1190,6 +1206,9 @@ void main()
                 audioSession.Audio.RemovePlugin(delayPlugin);
                 delayPlugin.Dispose();
                 delayPlugin = null;
+                captureInput?.RemovePlugin(inputDelay);
+                inputDelay?.Dispose();
+                inputDelay = null;
                 delayButton.color = idleBackendColor;
             }
         };
@@ -1632,7 +1651,12 @@ void main()
                             "\n",
                             Enumerable.Range(0, lv.Count).Select(c => $"CH{c} {MeterBar(lv[c])} {lv[c]:0.0}dB")
                         );
-                        captureInfo = $"{captureInput.State}{(loopbackWanted ? "  回环:开" : "  回环:关")}\n{lines}";
+                        string inPlugins =
+                            (inputLowPass != null ? " 低通" : "") + (inputDelay != null ? " 延迟" : "");
+                        if (inPlugins.Length == 0)
+                            inPlugins = " 无";
+                        captureInfo =
+                            $"{captureInput.State}{(loopbackWanted ? "  回环:开" : "  回环:关")}  输入插件:{inPlugins}\n{lines}";
                     }
                     if (!string.Equals(captureText.Text.Value, captureInfo, StringComparison.Ordinal))
                         captureText.Text = captureInfo;

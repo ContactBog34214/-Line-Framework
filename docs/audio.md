@@ -141,7 +141,9 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   `CreateInput(AudioDeviceCreateInfo info = null)` 打开输入。
 - `IAudioInput`：`Start()` / `Stop()` 控制是否接收帧；数据是交错 float32；
   `FramesAvailable` + `Read(Span<float>)` 拉取（有界环形缓冲 `InputRingBuffer`，满时丢最旧）；
-  `LevelsDb` 为输入插件后的每声道峰值 dB；`AddPlugin/RemovePlugin` 同输出侧（`IPcmAudioPlugin` 直接复用）。
+  `LevelsDb` 为输入插件后的每声道峰值 dB；`AddPlugin/RemovePlugin` 同输出侧——输入能挂同一套
+  `IPcmAudioPlugin` 效果器（`GainPlugin` / `PanPlugin` / `LowPassPlugin` / `HighPassPlugin` / `DelayPlugin` 等，
+  插件在 `PushFrames` 里对捕获帧做就地处理）。注意有状态插件实例不要跨节点共用，每个节点各建一个。
 - `OpenStream()` 把输入暴露成 float32 PCM 字节流，可直接
   `system.CreateChannel(input.OpenStream(), AudioFormat.Float32, input.ChannelCount, input.SampleRate)`
   ——流长度未知（-1s），输入停止/释放后流结束（Read 返回 0）。
