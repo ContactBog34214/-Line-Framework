@@ -7,16 +7,16 @@ namespace Line.Framework.Virtual.Audio;
 /// 虚拟音频设备：不出声，只承载设备参数、状态与音量；
 /// 可通过 <see cref="SimulateLost"/> / <see cref="SimulateRecovered"/> 模拟设备丢失与恢复。
 /// </summary>
-public sealed class VirtualAudioDevice : IAudioDevice
+public class VirtualAudioDevice : IAudioDevice
 {
     private readonly VirtualAudioSystem system;
     private bool disposed;
 
-    public AudioDeviceInfo Info { get; }
+    public AudioDeviceInfo Info { get; protected set; }
 
-    public int Channels { get; }
+    public int Channels { get; protected set; }
 
-    public int SampleRate { get; }
+    public int SampleRate { get; protected set; }
 
     public AudioDeviceState State { get; private set; } = AudioDeviceState.Active;
 
@@ -26,11 +26,11 @@ public sealed class VirtualAudioDevice : IAudioDevice
 
     public event Action<IAudioDevice> Recovered;
 
-    internal VirtualAudioSystem System => system;
+    protected internal VirtualAudioSystem System => system;
 
-    internal bool IsDisposed => disposed;
+    protected internal bool IsDisposed => disposed;
 
-    internal VirtualAudioDevice(VirtualAudioSystem system, AudioDeviceInfo info, int channels, int sampleRate)
+    protected internal VirtualAudioDevice(VirtualAudioSystem system, AudioDeviceInfo info, int channels, int sampleRate)
     {
         this.system = system;
         Info = info;
@@ -62,7 +62,7 @@ public sealed class VirtualAudioDevice : IAudioDevice
         system.Post(() => Recovered?.Invoke(this));
     }
 
-    public void Dispose()
+    public virtual void Dispose()
     {
         lock (system.Sync)
         {

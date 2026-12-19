@@ -15,14 +15,14 @@ namespace Line.Framework.Virtual.Audio;
 /// 不支持 <see cref="AudioCapabilities.Tempo"/>。
 /// </para>
 /// </summary>
-public sealed class VirtualAudioSystem : IAudioSystem
+public class VirtualAudioSystem : IAudioSystem
 {
     /// <summary>系统内部同步锁（混音线程与所有公共操作共用）。</summary>
-    internal readonly object Sync = new();
+    protected internal readonly object Sync = new();
 
-    private readonly List<VirtualAudioDevice> devices = new();
-    private readonly List<VirtualAudioOutput> outputs = new();
-    private readonly List<VirtualAudioChannel> channels = new();
+    protected readonly List<VirtualAudioDevice> devices = new();
+    protected readonly List<VirtualAudioOutput> outputs = new();
+    protected readonly List<VirtualAudioChannel> channels = new();
     private readonly BlockingCollection<Action> postQueue = new();
     private readonly Thread mixThread;
     private readonly Thread postThread;
@@ -33,8 +33,14 @@ public sealed class VirtualAudioSystem : IAudioSystem
     private const int DefaultChannels = 2;
     private const int DefaultSampleRate = 48000;
 
-    public AudioCapabilities Capabilities =>
+    public virtual AudioCapabilities Capabilities =>
         AudioCapabilities.MultiOutput | AudioCapabilities.DspPlugins;
+
+    /// <summary>是否已释放。</summary>
+    protected bool IsDisposed => disposed;
+
+    /// <summary>跨程序集派生后端用的同步根（lock 它即可与混音树互斥）。</summary>
+    public object SyncRoot => Sync;
 
     public float MinDb
     {
@@ -42,15 +48,22 @@ public sealed class VirtualAudioSystem : IAudioSystem
         set => minDb = float.IsNaN(value) ? AudioMath.DefaultMinDb : Math.Min(0f, value);
     }
 
-    public VirtualAudioSystem()
+    /// <summary>
+    /// 纯托管系统带静音混音时钟；薄后端（如 miniaudio）可传
+    /// <paramref name="autoClock"/> = false，由设备回调驱动混音。
+    /// </summary>
+    public VirtualAudioSystem(bool autoClock = true)
     {
-        mixThread = new Thread(MixLoop) { IsBackground = true, Name = "VirtualAudio.Mix" };
+        if (autoClock)
+        {
+            mixThread = new Thread(MixLoop) { IsBackground = true, Name = "VirtualAudio.Mix" };
+            mixThread.Start();
+        }
         postThread = new Thread(PostLoop) { IsBackground = true, Name = "VirtualAudio.Post" };
-        mixThread.Start();
         postThread.Start();
     }
 
-    public IReadOnlyList<AudioDeviceInfo> GetDevices()
+    public virtual IReadOnlyList<AudioDeviceInfo> GetDevices()
     {
         return new[]
         {
@@ -58,7 +71,7 @@ public sealed class VirtualAudioSystem : IAudioSystem
         };
     }
 
-    public IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null)
+    public virtual IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null)
     {
         int deviceId = info?.DeviceId ?? -1;
         if (deviceId != -1 && deviceId != 0)
@@ -93,7 +106,7 @@ public sealed class VirtualAudioSystem : IAudioSystem
         }
     }
 
-    public IAudioChannel CreateChannel(string path)
+    public virtual IAudioChannel CreateChannel(string path)
     {
         if (string.IsNullOrEmpty(path))
             throw new ArgumentException("路径不能为空。", nameof(path));
@@ -103,23 +116,45 @@ public sealed class VirtualAudioSystem : IAudioSystem
         return CreateChannel(fs);
     }
 
-    public IAudioChannel CreateChannel(Stream stream)
+    public virtual IAudioChannel CreateChannel(Stream stream)
     {
         if (stream == null)
             throw new ArgumentNullException(nameof(stream));
 
         var decoded = VirtualWavDecoder.Decode(stream);
+        return RegisterChannel(decoded.Samples, decoded.Channels, decoded.SampleRate);
+    }
+
+    /// <summary>把解码好的 PCM 登记成一个 Channel（供派生后端复用软件混音层）。</summary>
+    protected IAudioChannel RegisterChannel(float[] samples, int channels, int sampleRate)
+    {
         lock (Sync)
         {
             if (disposed)
                 throw new ObjectDisposedException(nameof(VirtualAudioSystem));
-            VirtualAudioChannel channel = new(this, decoded.Samples, decoded.Channels, decoded.SampleRate);
-            channels.Add(channel);
+            VirtualAudioChannel channel = new(this, samples, channels, sampleRate);
+            this.channels.Add(channel);
             return channel;
         }
     }
 
-    public IAudioOutput CreateOutput(params IAudioDevice[] devices)
+    /// <summary>查找正在使用指定设备的 Output（派生后端的设备回调据此取混音树根）。</summary>
+    public VirtualAudioOutput FindOutputForDevice(VirtualAudioDevice device)
+    {
+        lock (Sync)
+        {
+            foreach (var output in outputs)
+            {
+                var devs = output.Devices;
+                for (int i = 0; i < devs.Count; i++)
+                    if (ReferenceEquals(devs[i], device))
+                        return output;
+            }
+            return null;
+        }
+    }
+
+    public virtual IAudioOutput CreateOutput(params IAudioDevice[] devices)
     {
         if (devices == null || devices.Length == 0)
             throw new ArgumentException("至少需要一个设备。", nameof(devices));
@@ -225,7 +260,7 @@ public sealed class VirtualAudioSystem : IAudioSystem
         }
     }
 
-    public void Dispose()
+    public virtual void Dispose()
     {
         List<VirtualAudioOutput> outs;
         List<VirtualAudioChannel> chans;
@@ -261,7 +296,7 @@ public sealed class VirtualAudioSystem : IAudioSystem
             catch (Exception ex) { Log.Error($"[VirtualAudio] 释放 Device 异常：{ex}"); }
         }
 
-        if (Thread.CurrentThread != mixThread)
+        if (mixThread != null && Thread.CurrentThread != mixThread)
             mixThread.Join(1000);
         if (Thread.CurrentThread != postThread)
             postThread.Join(1000);

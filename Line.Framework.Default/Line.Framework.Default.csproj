@@ -37,10 +37,11 @@
     <PackageReference Include="SkiaSharp.NativeAssets.Win32" Version="4.159.0" />
     <PackageReference Include="SkiaSharp.NativeAssets.macOS" Version="4.159.0" />
 
-    <!-- 音频从 Core 移出：ManagedBass + 原生库只在默认桌面后端需要。 -->
-    <PackageReference Include="ManagedBass" Version="4.0.2" />
-    <PackageReference Include="ManagedBass.Fx" Version="4.0.2" />
-    <PackageReference Include="ppy.osu.Framework.NativeLibs" Version="2026.1029.0" />
+    <!--
+      音频后端改用 miniaudio（MIT-0，随 Default 默认赠送）。
+      原生库由 scripts/build-miniaudio.sh 编译，存在时随输出复制；
+      托管层只通过 Line.Framework.Audio 的抽象交互，第三方可自行实现后端。
+    -->
 
     <!--
       Veldrid → NativeLibraryLoader → Microsoft.Extensions.DependencyModel 2.0.3
@@ -76,4 +77,9 @@
 
     补齐方法见 IO/SDL2Window.cs 里 BuildSource 的注释。
   -->
+
+  <ItemGroup Condition="Exists('Audio/Native/liblf_audio.so')">
+    <None Remove="Audio/Native/liblf_audio.so" />
+    <Content Include="Audio/Native/liblf_audio.so" Link="liblf_audio.so" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

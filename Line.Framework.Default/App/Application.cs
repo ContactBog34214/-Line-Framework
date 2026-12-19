@@ -92,7 +92,7 @@ namespace Line.Framework.Default.App
         /// <see cref="Invoke"/> 的心跳日志间隔。
         /// <para>
         /// 每这么久往日志写一条「还在等」，用来区分「卡死」与「只是慢」。
-        /// 装配期加载 CJK 字体、初始化 Bass 都可能要好几秒，
+        /// 装配期加载 CJK 字体、初始化音频后端都可能要好几秒，
         /// 静默等待会让人以为是死锁。
         /// </para>
         /// </summary>

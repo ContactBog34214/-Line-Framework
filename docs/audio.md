@@ -137,9 +137,18 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 
 - 选型理由：MIT-0/public domain，可商用无费用；单文件 C；自带解码器；可跨平台（PulseAudio/ALSA/JACK 等）；
   可接 PipeWire（pulse 兼容）。BASS/ManagedBass 彻底移除。
-- Nix / 构建：miniaudio 是单头文件 C 库，需要编译原生库（Nix shell/派生 或 csproj 前置编译），
-  C# 侧用最小的 P/Invoke 包装（自写，不引第三方绑定）。
-- 进程级共享状态由实现方管理：静态引用计数，第一个 System 创建时初始化引擎，最后一个 Dispose 时释放。
+- 原生库：`Audio/Native/miniaudio.h`（v0.11.22 单头文件）+ `Audio/Native/lf_audio_native.c`（扁平的 C 薄封装，
+  只暴露指针/标量接口，避免跨 P/Invoke 传 miniaudio 大结构体）；`scripts/build-miniaudio.sh` 编译出
+  `liblf_audio.so`，`shell.nix` 首次进入时自动编译，csproj 以 Content 随输出传递复制（`.so` 不入库）。
+- C# 侧：`MiniaudioNative`（P/Invoke）、`MiniaudioDecoder`（整段解码为交错浮点 PCM）、
+  `MiniaudioAudioSystem`（继承 `VirtualAudioSystem`，设备回调驱动渲染，无静音时钟）、
+  `MiniaudioAudioDevice`（打开原生 `ma_device`，f32 交错输出）。
+- 进程级共享状态由实现方管理：`MiniaudioAudioSystem` 静态引用计数持有 `ma_context`，第一个 System
+  创建时初始化引擎，最后一个 Dispose 时销毁。
+- 能力：`DspPlugins`；不支持 `MultiOutput`（传入多设备抛 `NotSupportedException`）与 `Tempo`。
+- 资源接入：`ResourceManager/Audio.cs` 的 `TAudio : ResourceType` 产出 `RAudio : IResource`
+  （包装 `IAudioChannel`，`CanBeFree = true`，Load 时解码）；`"Audio"` 类型由 `AudioModule` 注册
+  （`ResourceModule` 不再注册它）。
 - 后端「厚/薄」由实现者决定；本项目倾向**薄后端**（框架风格是「小件拼大件」，不像 osu.framework 全自带）：
   后端只做设备 I/O + 解码，混音树/插件/dB/多输出在核心混音层用 PCM 实现。
   `Capabilities` 如实声明能力；tempo 本轮标不支持。
@@ -170,7 +179,8 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 1. ✅ 核心抽象（`Line.Framework/Audio/`）+ `VirtualAudioKit`（`Line.Framework/Virtual/Audio/`，
    `VirtualGPUDevice` 等已迁到 `Line.Framework/Virtual/Graphics/`）：接口、纯托管混音、WAV 解码、
    音量继承、dB、插件挂载、dispose 级联、设备丢失模拟。
-2. Default miniaudio 后端：设备 I/O 与解码；混音层复用核心/`VirtualAudioKit` 的 PCM 路径；删旧 `Audio.cs`。
+2. ✅ Default miniaudio 后端：C 薄封装 + `MiniaudioAudioSystem/Device/Decoder`；混音层复用
+   `VirtualAudioSystem`（设备回调驱动）；`TAudio/RAudio` + `AudioModule`；移除 ManagedBass 依赖。
 3. 播放控制完整化：Play/Pause/Stop/Seek/Loop/OnEnded、Speed/Pitch（重采样）、设备切换与丢设备模拟。
 4. 插件：核心 PCM DSP 挂载点 + 基础插件（增益/滤波/延迟）；能力位与原生逃生口。
 5. `AudioModule` + `TAudio` 资源类型接入、SimpleGame 演示、readme roadmap 打勾。

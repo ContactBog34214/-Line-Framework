@@ -1,0 +1,203 @@
+// Line.Framework.Default 的 miniaudio 薄封装：
+// 对托管侧只暴露扁平的指针/标量接口，避免跨 P/Invoke 传 miniaudio 的大型结构体。
+// miniaudio.h 为 MIT-0 / public domain，见文件尾部许可声明。
+
+#define MA_NO_ENCODING
+#define MA_NO_GENERATION
+#define MA_NO_RESOURCE_MANAGER
+#define MA_NO_NODE_GRAPH
+#define MA_NO_ENGINE
+#define MINIAUDIO_IMPLEMENTATION
+#include "miniaudio.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+typedef void (*lf_data_callback)(void* userdata, float* output, int frame_count);
+
+typedef struct lf_device {
+    ma_device device;
+    lf_data_callback callback;
+    void* userdata;
+    ma_uint32 channels;
+} lf_device;
+
+typedef struct lf_context {
+    ma_context context;
+} lf_context;
+
+static void lf_data_proc(ma_device* pDevice, void* pOutput, const void* pInput, ma_uint32 frameCount) {
+    (void)pInput;
+    lf_device* d = (lf_device*)pDevice->pUserData;
+    if (d && d->callback) {
+        d->callback(d->userdata, (float*)pOutput, (int)frameCount);
+    }
+}
+
+void* lf_ma_context_create(void) {
+    lf_context* c = (lf_context*)calloc(1, sizeof(lf_context));
+    if (!c) return NULL;
+    ma_context_config cfg = ma_context_config_init();
+    if (ma_context_init(NULL, 0, &cfg, &c->context) != MA_SUCCESS) {
+        free(c);
+        return NULL;
+    }
+    return c;
+}
+
+void lf_ma_context_destroy(void* handle) {
+    if (!handle) return;
+    lf_context* c = (lf_context*)handle;
+    ma_context_uninit(&c->context);
+    free(c);
+}
+
+int lf_ma_device_count(void* handle) {
+    if (!handle) return 0;
+    lf_context* c = (lf_context*)handle;
+    ma_device_info* playback = NULL;
+    ma_uint32 count = 0;
+    if (ma_context_get_devices(&c->context, &playback, &count, NULL, NULL) != MA_SUCCESS) return 0;
+    return (int)count;
+}
+
+int lf_ma_device_info(void* handle, int index, char* name, int name_len, int* is_default) {
+    if (!handle) return 0;
+    lf_context* c = (lf_context*)handle;
+    ma_device_info* playback = NULL;
+    ma_uint32 count = 0;
+    if (ma_context_get_devices(&c->context, &playback, &count, NULL, NULL) != MA_SUCCESS) return 0;
+    if (index < 0 || index >= (int)count) return 0;
+    if (name && name_len > 0) {
+        strncpy(name, playback[index].name, (size_t)name_len - 1);
+        name[name_len - 1] = 0;
+    }
+    if (is_default) *is_default = playback[index].isDefault ? 1 : 0;
+    return 1;
+}
+
+// device_index: -1 = 系统默认设备；channels/sample_rate <= 0 = 自动决定。
+// 返回的句柄同时是数据回调的 userdata（lf_device 里保存了托管传入的 callback/userdata）。
+void* lf_ma_device_open(void* handle, int device_index, int channels, int sample_rate,
+    lf_data_callback callback, void* userdata, int* out_channels, int* out_sample_rate) {
+    if (!handle) return NULL;
+    lf_context* c = (lf_context*)handle;
+
+    ma_device_info* playback = NULL;
+    ma_uint32 count = 0;
+    ma_context_get_devices(&c->context, &playback, &count, NULL, NULL);
+    if (device_index >= (int)count) return NULL;
+
+    lf_device* d = (lf_device*)calloc(1, sizeof(lf_device));
+    if (!d) return NULL;
+
+    ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
+    cfg.playback.format = ma_format_f32;
+    cfg.playback.channels = channels > 0 ? (ma_uint32)channels : 2;
+    cfg.sampleRate = sample_rate > 0 ? (ma_uint32)sample_rate : 0;
+    cfg.dataCallback = lf_data_proc;
+    cfg.pUserData = d;
+    if (device_index >= 0) cfg.playback.pDeviceID = &playback[device_index].id;
+
+    d->callback = callback;
+    d->userdata = userdata;
+    if (ma_device_init(&c->context, &cfg, &d->device) != MA_SUCCESS) {
+        free(d);
+        return NULL;
+    }
+
+    d->channels = d->device.playback.channels;
+    if (out_channels) *out_channels = (int)d->device.playback.channels;
+    if (out_sample_rate) *out_sample_rate = (int)d->device.sampleRate;
+    return d;
+}
+
+int lf_ma_device_start(void* device_handle) {
+    if (!device_handle) return -1;
+    lf_device* d = (lf_device*)device_handle;
+    return ma_device_start(&d->device) == MA_SUCCESS ? 0 : -1;
+}
+
+void lf_ma_device_stop(void* device_handle) {
+    if (!device_handle) return;
+    lf_device* d = (lf_device*)device_handle;
+    ma_device_stop(&d->device);
+}
+
+void lf_ma_device_close(void* device_handle) {
+    if (!device_handle) return;
+    lf_device* d = (lf_device*)device_handle;
+    ma_device_uninit(&d->device);
+    free(d);
+}
+
+static int lf_decode_common(ma_decoder* dec, float** out_data, int* out_channels,
+    int* out_sample_rate, long long* out_frames) {
+    ma_uint32 channels = dec->outputChannels;
+    ma_uint32 sample_rate = dec->outputSampleRate;
+    if (channels == 0 || sample_rate == 0) return -2;
+
+    const ma_uint64 chunk_frames = 4096;
+    size_t cap = (size_t)chunk_frames * channels;
+    size_t len = 0;
+    float* buf = (float*)malloc(cap * sizeof(float));
+    float* chunk = (float*)malloc(cap * sizeof(float));
+    if (!buf || !chunk) {
+        free(buf);
+        free(chunk);
+        return -3;
+    }
+
+    ma_uint64 total = 0;
+    for (;;) {
+        ma_uint64 read = 0;
+        ma_decoder_read_pcm_frames(dec, chunk, chunk_frames, &read);
+        if (read == 0) break;
+
+        size_t add = (size_t)read * channels;
+        if (len + add > cap) {
+            while (cap < len + add) cap *= 2;
+            float* nb = (float*)realloc(buf, cap * sizeof(float));
+            if (!nb) {
+                free(buf);
+                free(chunk);
+                return -3;
+            }
+            buf = nb;
+        }
+        memcpy(buf + len, chunk, add * sizeof(float));
+        len += add;
+        total += read;
+    }
+
+    free(chunk);
+    *out_data = buf;
+    *out_channels = (int)channels;
+    *out_sample_rate = (int)sample_rate;
+    *out_frames = (long long)total;
+    return 0;
+}
+
+int lf_ma_decode_file(const char* path, float** out_data, int* out_channels,
+    int* out_sample_rate, long long* out_frames) {
+    ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 0, 0);
+    ma_decoder dec;
+    if (ma_decoder_init_file(path, &cfg, &dec) != MA_SUCCESS) return -1;
+    int r = lf_decode_common(&dec, out_data, out_channels, out_sample_rate, out_frames);
+    ma_decoder_uninit(&dec);
+    return r;
+}
+
+int lf_ma_decode_memory(const void* data, int len, float** out_data, int* out_channels,
+    int* out_sample_rate, long long* out_frames) {
+    ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 0, 0);
+    ma_decoder dec;
+    if (ma_decoder_init_memory(data, (size_t)len, &cfg, &dec) != MA_SUCCESS) return -1;
+    int r = lf_decode_common(&dec, out_data, out_channels, out_sample_rate, out_frames);
+    ma_decoder_uninit(&dec);
+    return r;
+}
+
+void lf_ma_free(void* ptr) {
+    free(ptr);
+}

@@ -98,17 +98,39 @@ public sealed class VirtualAudioOutput : IAudioOutput
     /// <summary>混音一个时钟步（系统混音线程调用，已持锁）。</summary>
     internal void Mix(double dt)
     {
-        if (disposed)
-            return;
-
         int frames = (int)Math.Round(dt * SampleRate);
         if (frames < 1)
             frames = 1;
         if (frames > SampleRate) // 最多一次补 1 秒，避免卡顿时巨量分配
             frames = SampleRate;
+        if (scratch.Length < frames * ChannelCount)
+            scratch = new float[frames * ChannelCount];
+        RenderInto(scratch.AsSpan(), frames);
+    }
 
+    /// <summary>
+    /// 渲染一个块并写入 <paramref name="buffer"/>（长度 ≥ frames * ChannelCount）。
+    /// 派生/薄后端的设备回调通过它拉取混音结果。
+    /// </summary>
+    public void Render(Span<float> buffer, int frames)
+    {
+        lock (system.Sync)
+            RenderInto(buffer, frames);
+    }
+
+    private void RenderInto(Span<float> target, int frames)
+    {
         int ch = ChannelCount;
         int needed = frames * ch;
+        if (target.Length < needed)
+            throw new ArgumentException("目标缓冲长度不足。", nameof(target));
+
+        if (disposed)
+        {
+            target[..needed].Clear();
+            return;
+        }
+
         if (scratch.Length < needed)
             scratch = new float[needed];
         Array.Clear(scratch, 0, needed);
@@ -124,7 +146,7 @@ public sealed class VirtualAudioOutput : IAudioOutput
             for (int c = 0; c < ch; c++)
             {
                 float v = scratch[b + c] * gain;
-                scratch[b + c] = v;
+                target[b + c] = v;
                 float abs = MathF.Abs(v);
                 if (abs > peaks[c])
                     peaks[c] = abs;

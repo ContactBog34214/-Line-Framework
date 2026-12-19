@@ -1,6 +1,5 @@
 using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Resource;
-using Line.Framework.Resource.Audio;
 using Line.Framework.Resource.Graphic;
 
 namespace Line.Framework.Default.App.Modules.Resource
@@ -28,10 +27,10 @@ namespace Line.Framework.Default.App.Modules.Resource
         public ResourceManager Resource { get; private set; }
 
         /// <summary>
-        /// 是否自动注册内置构建器（Audio / Image / Font）。
+        /// 是否自动注册内置构建器（Image / Font）。
         /// <para>
-        /// 关掉后调用方自己 <see cref="ResourceManager.AddType"/> —— 用于
-        /// 只想要资源管理器、不想要某个构建器的场景（例如不链接 ManagedBass）。
+        /// 音频（"Audio"）由 <c>AudioModule</c> 注册，不在这里：音频系统是独立模块，
+        /// 不强依赖 GPU。
         /// </para>
         /// </summary>
         public bool RegisterDefaultTypes { get; init; } = true;
@@ -84,7 +83,6 @@ namespace Line.Framework.Default.App.Modules.Resource
             if (!RegisterDefaultTypes)
                 return;
 
-            Resource.AddType("Audio", new TAudio(Resource));
             Resource.AddType("Image", new TResourceSet(gpu.Device, renderer.ResourceLayout));
             Resource.AddType("Font", new TFont(gpu.Device, renderer.ResourceLayout));
         }
