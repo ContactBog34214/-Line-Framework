@@ -257,7 +257,7 @@ namespace Line.Framework.Default.App.Modules.Graphics
         /// 呈现目标。传 <c>null</c> 时用本模块的 <see cref="Swapchain"/>，
         /// 并在绘制完成后自动 <c>Swap()</c>；传具体目标则完全由调用方负责呈现。
         /// </param>
-        public void Render(ReadOnlySpan<Vertex> vertices, IRenderTarget target = null)
+        public virtual void Render(ReadOnlySpan<Vertex> vertices, IRenderTarget target = null)
         {
             var renderClock = System.Diagnostics.Stopwatch.StartNew();
 
