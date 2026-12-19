@@ -21,4 +21,10 @@ public enum AudioCapabilities
 
     /// <summary>支持变速不变调（tempo）。</summary>
     Tempo = 1 << 2,
+
+    /// <summary>支持音频输入（采集）。</summary>
+    Capture = 1 << 3,
+
+    /// <summary>支持系统回环输入（如 PulseAudio 的 monitor 源）。</summary>
+    Loopback = 1 << 4,
 }

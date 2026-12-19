@@ -22,6 +22,7 @@ typedef struct lf_device {
     lf_notify_callback notify;
     void* userdata;
     ma_uint32 channels;
+    int is_capture;
 } lf_device;
 
 typedef struct lf_context {
@@ -29,9 +30,11 @@ typedef struct lf_context {
 } lf_context;
 
 static void lf_data_proc(ma_device* pDevice, void* pOutput, const void* pInput, ma_uint32 frameCount) {
-    (void)pInput;
     lf_device* d = (lf_device*)pDevice->pUserData;
-    if (d && d->callback) {
+    if (!d || !d->callback) return;
+    if (d->is_capture) {
+        d->callback(d->userdata, (float*)pInput, (int)frameCount);
+    } else {
         d->callback(d->userdata, (float*)pOutput, (int)frameCount);
     }
 }
@@ -69,65 +72,89 @@ void lf_ma_context_destroy(void* handle) {
     free(c);
 }
 
-int lf_ma_device_count(void* handle) {
-    if (!handle) return 0;
-    lf_context* c = (lf_context*)handle;
+// 按方向取设备表：is_capture = 0 → 输出设备，1 → 输入设备。
+static unsigned long lf_list_devices(lf_context* c, int is_capture, ma_device_info** out_infos) {
     ma_device_info* playback = NULL;
-    ma_uint32 count = 0;
-    if (ma_context_get_devices(&c->context, &playback, &count, NULL, NULL) != MA_SUCCESS) return 0;
-    return (int)count;
+    ma_device_info* capture = NULL;
+    ma_uint32 pcount = 0, ccount = 0;
+    if (ma_context_get_devices(&c->context, &playback, &pcount, &capture, &ccount) != MA_SUCCESS) {
+        *out_infos = NULL;
+        return 0;
+    }
+    if (is_capture) {
+        *out_infos = capture;
+        return (unsigned long)ccount;
+    }
+    *out_infos = playback;
+    return (unsigned long)pcount;
 }
 
-int lf_ma_device_info(void* handle, int index, char* name, int name_len, int* is_default) {
+int lf_ma_device_count(void* handle, int is_capture) {
     if (!handle) return 0;
     lf_context* c = (lf_context*)handle;
-    ma_device_info* playback = NULL;
-    ma_uint32 count = 0;
-    if (ma_context_get_devices(&c->context, &playback, &count, NULL, NULL) != MA_SUCCESS) return 0;
+    ma_device_info* infos = NULL;
+    return (int)lf_list_devices(c, is_capture, &infos);
+}
+
+int lf_ma_device_info(void* handle, int is_capture, int index, char* name, int name_len, int* is_default) {
+    if (!handle) return 0;
+    lf_context* c = (lf_context*)handle;
+    ma_device_info* infos = NULL;
+    unsigned long count = lf_list_devices(c, is_capture, &infos);
     if (index < 0 || index >= (int)count) return 0;
     if (name && name_len > 0) {
-        strncpy(name, playback[index].name, (size_t)name_len - 1);
+        strncpy(name, infos[index].name, (size_t)name_len - 1);
         name[name_len - 1] = 0;
     }
-    if (is_default) *is_default = playback[index].isDefault ? 1 : 0;
+    if (is_default) *is_default = infos[index].isDefault ? 1 : 0;
     return 1;
 }
 
 // device_index: -1 = 系统默认设备；channels/sample_rate <= 0 = 自动决定。
+// is_capture = 0 输出设备（数据回调负责填 output），1 输入设备（数据回调从 input 取数据）。
 // 返回的句柄同时是数据回调的 userdata（lf_device 里保存了托管传入的 callback/userdata）。
-void* lf_ma_device_open(void* handle, int device_index, int channels, int sample_rate,
+void* lf_ma_device_open(void* handle, int device_index, int is_capture, int channels, int sample_rate,
     lf_data_callback callback, lf_notify_callback notify, void* userdata,
     int* out_channels, int* out_sample_rate) {
     if (!handle) return NULL;
     lf_context* c = (lf_context*)handle;
 
-    ma_device_info* playback = NULL;
-    ma_uint32 count = 0;
-    ma_context_get_devices(&c->context, &playback, &count, NULL, NULL);
+    ma_device_info* infos = NULL;
+    unsigned long count = lf_list_devices(c, is_capture, &infos);
     if (device_index >= (int)count) return NULL;
 
     lf_device* d = (lf_device*)calloc(1, sizeof(lf_device));
     if (!d) return NULL;
 
-    ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
-    cfg.playback.format = ma_format_f32;
-    cfg.playback.channels = channels > 0 ? (ma_uint32)channels : 2;
-    cfg.sampleRate = sample_rate > 0 ? (ma_uint32)sample_rate : 0;
+    ma_device_config cfg = ma_device_config_init(is_capture ? ma_device_type_capture : ma_device_type_playback);
+    ma_format format = ma_format_f32;
+    ma_uint32 ch = channels > 0 ? (ma_uint32)channels : 2;
+    if (is_capture) {
+        cfg.capture.format = format;
+        cfg.capture.channels = ch;
+        cfg.sampleRate = sample_rate > 0 ? (ma_uint32)sample_rate : 0;
+        if (device_index >= 0) cfg.capture.pDeviceID = &infos[device_index].id;
+    } else {
+        cfg.playback.format = format;
+        cfg.playback.channels = ch;
+        cfg.sampleRate = sample_rate > 0 ? (ma_uint32)sample_rate : 0;
+        if (device_index >= 0) cfg.playback.pDeviceID = &infos[device_index].id;
+    }
     cfg.dataCallback = lf_data_proc;
     cfg.notificationCallback = lf_notify_proc;
     cfg.pUserData = d;
-    if (device_index >= 0) cfg.playback.pDeviceID = &playback[device_index].id;
 
     d->callback = callback;
     d->notify = notify;
     d->userdata = userdata;
+    d->is_capture = is_capture;
     if (ma_device_init(&c->context, &cfg, &d->device) != MA_SUCCESS) {
         free(d);
         return NULL;
     }
 
-    d->channels = d->device.playback.channels;
-    if (out_channels) *out_channels = (int)d->device.playback.channels;
+    d->channels = is_capture ? d->device.capture.channels : d->device.playback.channels;
+    if (out_channels) *out_channels = (int)d->channels;
     if (out_sample_rate) *out_sample_rate = (int)d->device.sampleRate;
     return d;
 }

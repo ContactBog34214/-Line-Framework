@@ -135,7 +135,21 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 - 用：`Group.Volume`、`Audio.Volume/Speed/Pitch/Loop`、`Output.Volume`、`Device.Volume`、插件参数。
 - 不用：`State`、`Position`、`Length`、`LevelsDb`（只读/高频，直接读或轮询）。
 
-### 2.11 线程与事件
+### 2.11 音频输入（采集）
+
+- `IAudioSystem.GetInputDevices()` 枚举输入设备（标识同样是 `后端:设备名`，与输出设备列表分开）；
+  `CreateInput(AudioDeviceCreateInfo info = null)` 打开输入。
+- `IAudioInput`：`Start()` / `Stop()` 控制是否接收帧；数据是交错 float32；
+  `FramesAvailable` + `Read(Span<float>)` 拉取（有界环形缓冲 `InputRingBuffer`，满时丢最旧）；
+  `LevelsDb` 为输入插件后的每声道峰值 dB；`AddPlugin/RemovePlugin` 同输出侧（`IPcmAudioPlugin` 直接复用）。
+- `OpenStream()` 把输入暴露成 float32 PCM 字节流，可直接
+  `system.CreateChannel(input.OpenStream(), AudioFormat.Float32, input.ChannelCount, input.SampleRate)`
+  ——流长度未知（-1s），输入停止/释放后流结束（Read 返回 0）。
+- 虚拟实现 `VirtualAudioInput`：按真实时钟产出静音/测试音帧（`ToneFrequency`/`ToneAmplitude`），
+  miniaudio 实现 `MiniaudioAudioInput` 在其上接 capture 回调（`PushFrames`）+ 设备丢失恢复探测。
+- 能力位：`AudioCapabilities.Capture` / `Loopback`。
+
+### 2.12 线程与事件
 
 - 后端回调（解码/播放结束/设备变化）来自后端自己的线程，`OnEnded`、设备事件等必须经
   System 提供的事件封送入口转到逻辑线程（类似 `ResourceManager.Dispatcher`）。
@@ -153,6 +167,7 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 | `IAudioChannel` | `Stream`、`Format`、`ChannelCount`、`SampleRate`、`Length`（未知为负值）、`CreateAudio(output, group = null)`、`Dispose`（待释放语义） |
 | `IAudio` | `Channel`、`Output`(只读)、`Group`（同 Output 内可改绑）、`State`、`Position`、`Length`、`Volume/Speed/Pitch/Loop`、`LevelsDb`、`Play/Pause/Stop/Seek`、`OnEnded`、`AddPlugin/RemovePlugin`、`Dispose` |
 | `IAudioPlugin` | `Enabled`、参数、PCM 处理回调（可移植形态）、`Dispose`（自动摘除） |
+| `IAudioInput` | `Info`、`ChannelCount`、`SampleRate`、`State`、`IsRunning`、`FramesAvailable`、`Start/Stop`、`Read(Span<float>)`、`LevelsDb`、`OpenStream()`（PCM 流，可交给 `CreateChannel`）、`AddPlugin/RemovePlugin`、`Lost/Recovered`、`Dispose` |
 
 `CreateDevice` 参数（DeviceID、声道数、采样率等）`-1` 表示后端自动决定。
 

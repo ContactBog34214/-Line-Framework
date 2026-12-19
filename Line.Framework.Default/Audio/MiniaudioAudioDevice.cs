@@ -82,6 +82,7 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
         IntPtr handle = MiniaudioNative.lf_ma_device_open(
             context,
             deviceIndex,
+            0, // 输出设备
             requestChannels,
             requestSampleRate,
             dataCallback,

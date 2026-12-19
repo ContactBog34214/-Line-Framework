@@ -22,14 +22,23 @@ public interface IAudioSystem : IDisposable
     /// </summary>
     float MinDb { get; set; }
 
-    /// <summary>枚举当前系统可用的音频设备。</summary>
+    /// <summary>枚举当前系统可用的输出设备。</summary>
     IReadOnlyList<AudioDeviceInfo> GetDevices();
+
+    /// <summary>枚举当前系统可用的输入设备（采集）。</summary>
+    IReadOnlyList<AudioDeviceInfo> GetInputDevices();
 
     /// <summary>
     /// 打开一个音频设备。参数为 null 时全部自动决定；
     /// 各项 <c>-1</c> 表示该项由后端自动决定。
     /// </summary>
     IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null);
+
+    /// <summary>
+    /// 打开一个音频输入（采集）。参数为 null 时全部自动决定；
+    /// <see cref="AudioDeviceCreateInfo.DeviceId"/> 取 <see cref="GetInputDevices"/> 里的标识。
+    /// </summary>
+    IAudioInput CreateInput(AudioDeviceCreateInfo info = null);
 
     /// <summary>从文件路径创建音频数据（Channel）：解码为内存 PCM 流。</summary>
     IAudioChannel CreateChannel(string path);

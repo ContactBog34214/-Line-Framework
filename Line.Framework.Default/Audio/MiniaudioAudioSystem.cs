@@ -52,7 +52,8 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
     /// <summary>本系统可用的后端名（按优先级，如 "PulseAudio" / "PulseAudio+ALSA"）。</summary>
     public string BackendName => string.Join("+", backends.Select(DisplayName));
 
-    public override AudioCapabilities Capabilities => AudioCapabilities.DspPlugins;
+    public override AudioCapabilities Capabilities =>
+        AudioCapabilities.DspPlugins | AudioCapabilities.Capture | AudioCapabilities.Loopback;
 
     public MiniaudioAudioSystem()
         : this(null) { }
@@ -161,10 +162,15 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
         return TryParseBackend(text, out backend);
     }
 
-    public override IReadOnlyList<AudioDeviceInfo> GetDevices()
+    public override IReadOnlyList<AudioDeviceInfo> GetDevices() => EnumerateDevices(capture: false);
+
+    public override IReadOnlyList<AudioDeviceInfo> GetInputDevices() => EnumerateDevices(capture: true);
+
+    private List<AudioDeviceInfo> EnumerateDevices(bool capture)
     {
         List<AudioDeviceInfo> result = [];
         byte[] nameBuf = new byte[256];
+        int dir = capture ? 1 : 0;
 
         for (int c = 0; c < contexts.Count; c++)
         {
@@ -182,10 +188,10 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
                 }
             );
 
-            int count = MiniaudioNative.lf_ma_device_count(ctx);
+            int count = MiniaudioNative.lf_ma_device_count(ctx, dir);
             for (int i = 0; i < count; i++)
             {
-                if (MiniaudioNative.lf_ma_device_info(ctx, i, nameBuf, nameBuf.Length, out int isDefault) == 0)
+                if (MiniaudioNative.lf_ma_device_info(ctx, dir, i, nameBuf, nameBuf.Length, out int isDefault) == 0)
                     continue;
                 string name = ReadName(nameBuf);
                 if (string.IsNullOrEmpty(name) || name == "Default")
@@ -214,7 +220,7 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
 
     public override IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null)
     {
-        ResolveDevice(info?.DeviceId, out IntPtr context, out int backendIndex, out int deviceIndex, out string id, out string name);
+        ResolveDevice(info?.DeviceId, false, out IntPtr context, out int backendIndex, out int deviceIndex, out string id, out string name);
 
         MiniaudioAudioDevice device;
         lock (Sync)
@@ -239,9 +245,26 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
         return device;
     }
 
+    public override IAudioInput CreateInput(AudioDeviceCreateInfo info = null)
+    {
+        ResolveDevice(info?.DeviceId, true, out IntPtr context, out _, out int deviceIndex, out string id, out string name);
+
+        MiniaudioAudioInput input;
+        lock (Sync)
+        {
+            if (IsDisposed)
+                throw new ObjectDisposedException(nameof(MiniaudioAudioSystem));
+
+            input = new MiniaudioAudioInput(this, context, deviceIndex, id, name, info);
+            inputs.Add(input);
+        }
+        return input;
+    }
+
     /// <summary>把 "Backend:设备名" 解析成 context 与后端内下标（-1 = 默认设备）。</summary>
     private void ResolveDevice(
         string deviceId,
+        bool capture,
         out IntPtr context,
         out int backendIndex,
         out int deviceIndex,
@@ -284,10 +307,11 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
 
         // 在该后端枚举出的设备里按名字找下标。
         byte[] nameBuf = new byte[256];
-        int count = MiniaudioNative.lf_ma_device_count(context);
+        int dir = capture ? 1 : 0;
+        int count = MiniaudioNative.lf_ma_device_count(context, dir);
         for (int i = 0; i < count; i++)
         {
-            if (MiniaudioNative.lf_ma_device_info(context, i, nameBuf, nameBuf.Length, out _) == 0)
+            if (MiniaudioNative.lf_ma_device_info(context, dir, i, nameBuf, nameBuf.Length, out _) == 0)
                 continue;
             string candidate = ReadName(nameBuf);
             if (string.Equals(candidate, devicePart, StringComparison.Ordinal))

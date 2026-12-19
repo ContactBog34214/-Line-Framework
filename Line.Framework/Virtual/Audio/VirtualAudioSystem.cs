@@ -21,6 +21,7 @@ public class VirtualAudioSystem : IAudioSystem
     protected internal readonly object Sync = new();
 
     protected readonly List<VirtualAudioDevice> devices = new();
+    protected readonly List<IAudioInput> inputs = new();
     protected readonly List<VirtualAudioOutput> outputs = new();
     protected readonly List<IAudioChannel> channels = new();
     private readonly BlockingCollection<Action> postQueue = new();
@@ -34,7 +35,7 @@ public class VirtualAudioSystem : IAudioSystem
     private const int DefaultSampleRate = 48000;
 
     public virtual AudioCapabilities Capabilities =>
-        AudioCapabilities.MultiOutput | AudioCapabilities.DspPlugins;
+        AudioCapabilities.MultiOutput | AudioCapabilities.DspPlugins | AudioCapabilities.Capture;
 
     /// <summary>是否已释放。</summary>
     protected bool IsDisposed => disposed;
@@ -104,6 +105,60 @@ public class VirtualAudioSystem : IAudioSystem
             devices.Add(device);
             return device;
         }
+    }
+
+    public virtual IReadOnlyList<AudioDeviceInfo> GetInputDevices()
+    {
+        return new[]
+        {
+            new AudioDeviceInfo { Id = "Virtual:Default", Name = "Virtual Audio Input", IsDefault = true, IsEnabled = true },
+        };
+    }
+
+    public virtual IAudioInput CreateInput(AudioDeviceCreateInfo info = null)
+    {
+        string deviceId = info?.DeviceId;
+        if (!string.IsNullOrEmpty(deviceId) && deviceId != "Virtual:Default")
+            throw new ArgumentOutOfRangeException(nameof(info), $"不存在的输入设备：{deviceId}");
+
+        int channels = info?.Channels ?? -1;
+        if (channels == -1)
+            channels = DefaultChannels;
+        if (channels <= 0)
+            throw new ArgumentOutOfRangeException(nameof(info), "声道数必须大于 0。");
+
+        int sampleRate = info?.SampleRate ?? -1;
+        if (sampleRate == -1)
+            sampleRate = DefaultSampleRate;
+        if (sampleRate <= 0)
+            throw new ArgumentOutOfRangeException(nameof(info), "采样率必须大于 0。");
+
+        lock (Sync)
+        {
+            if (disposed)
+                throw new ObjectDisposedException(nameof(VirtualAudioSystem));
+
+            VirtualAudioInput input = new(
+                this,
+                new AudioDeviceInfo
+                {
+                    Id = "Virtual:Default",
+                    Name = "Virtual Audio Input",
+                    IsDefault = true,
+                    IsEnabled = true,
+                },
+                channels,
+                sampleRate
+            );
+            inputs.Add(input);
+            return input;
+        }
+    }
+
+    internal void RemoveInput(IAudioInput input)
+    {
+        lock (Sync)
+            inputs.Remove(input);
     }
 
     public virtual IAudioChannel CreateChannel(string path)
@@ -328,15 +383,18 @@ public class VirtualAudioSystem : IAudioSystem
         List<VirtualAudioOutput> outs;
         List<IAudioChannel> chans;
         List<VirtualAudioDevice> devs;
+        List<IAudioInput> ins;
         lock (Sync)
         {
             if (disposed)
                 return;
             disposed = true;
             outs = new(outputs);
+            ins = new(inputs);
             chans = new(channels);
             devs = new(devices);
             outputs.Clear();
+            inputs.Clear();
             channels.Clear();
             devices.Clear();
         }
@@ -347,6 +405,11 @@ public class VirtualAudioSystem : IAudioSystem
         {
             try { output.Dispose(); }
             catch (Exception ex) { Log.Error($"[VirtualAudio] 释放 Output 异常：{ex}"); }
+        }
+        foreach (var input in ins)
+        {
+            try { input.Dispose(); }
+            catch (Exception ex) { Log.Error($"[VirtualAudio] 释放 Input 异常：{ex}"); }
         }
         foreach (var channel in chans)
         {

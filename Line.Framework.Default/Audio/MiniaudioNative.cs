@@ -26,11 +26,12 @@ internal static class MiniaudioNative
     internal static extern void lf_ma_context_destroy(IntPtr context);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-    internal static extern int lf_ma_device_count(IntPtr context);
+    internal static extern int lf_ma_device_count(IntPtr context, int isCapture);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int lf_ma_device_info(
         IntPtr context,
+        int isCapture,
         int index,
         byte[] name,
         int nameLen,
@@ -41,6 +42,7 @@ internal static class MiniaudioNative
     internal static extern IntPtr lf_ma_device_open(
         IntPtr context,
         int deviceIndex,
+        int isCapture,
         int channels,
         int sampleRate,
         DataCallback callback,
