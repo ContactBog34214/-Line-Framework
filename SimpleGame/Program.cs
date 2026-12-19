@@ -1097,6 +1097,9 @@ void main()
         void StartLoopback()
         {
             var input = EnsureCapture();
+            // 先丢弃开采集以来积压在环缓冲里的旧数据，回环从「现在」开始（降低延迟）
+            var drain = new float[input.ChannelCount * 48000];
+            while (input.FramesAvailable > 0 && input.Read(drain) > 0) { }
             var ch = audioSession.System.CreateChannel(
                 input.OpenStream(),
                 AudioFormat.Float32,

@@ -143,6 +143,10 @@ void* lf_ma_device_open(void* handle, int device_index, int is_capture, int chan
     cfg.dataCallback = lf_data_proc;
     cfg.notificationCallback = lf_notify_proc;
     cfg.pUserData = d;
+    /* 低延迟：周期 10ms × 2 段（PulseAudio 默认 25ms × 3 段 = 75ms，回环延迟过高） */
+    cfg.performanceProfile = ma_performance_profile_low_latency;
+    cfg.periodSizeInMilliseconds = 10;
+    cfg.periods = 2;
 
     d->callback = callback;
     d->notify = notify;
