@@ -193,7 +193,10 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   可接 PipeWire（pulse 兼容）。BASS/ManagedBass 彻底移除。
 - 原生库：`Audio/Native/miniaudio.h`（v0.11.22 单头文件）+ `Audio/Native/lf_audio_native.c`（扁平的 C 薄封装，
   只暴露指针/标量接口，避免跨 P/Invoke 传 miniaudio 大结构体）；`scripts/build-miniaudio.sh` 编译出
-  `liblf_audio.so`，`shell.nix` 首次进入时自动编译，csproj 以 Content 随输出传递复制（`.so` 不入库）。
+  当前平台的原生库（Linux `liblf_audio.so` / macOS `liblf_audio.dylib` / Windows `lf_audio.dll`）——
+  `Line.Framework.Default.csproj` 里的 `BuildMiniaudioNative` 目标在 **BeforeBuild** 自动调用它
+  （源码/头文件/脚本更新或产物不存在时重编），并通过 Content（含 Pack runtime 路径）随输出/包分发；
+  产物被 gitignore，不入库。
 - C# 侧：`MiniaudioNative`（P/Invoke）、`MiniaudioDecodeStream`（增量解码会话：按需解一块并追加进
   `MemoryStream`，对应 `CreateChannel(path/Stream/byte[])` 返回的 `MiniaudioFileChannel`）、
   `MiniaudioChannel`（普通 PCM 流 Channel，直接实现 `IAudioChannel` + `IPcmChannelSource`）、
@@ -351,7 +354,8 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 | `GetAudioController(id)` | `ResourceManager.GetResource<IAudioChannel>(id)` + `channel.CreateAudio(...)` |
 
 **构建/运行提示**
-- `nix-shell --run 'dotnet build LineFramework.sln'`；首次进 shell 会调 `scripts/build-miniaudio.sh` 编译 `liblf_audio.so`
-  （在其它目录可用 `scripts/build-miniaudio.sh` 手动编译；`.so` 被 gitignore，csproj 用 Content 随输出复制）。
+- `nix-shell --run 'dotnet build LineFramework.sln'`：构建 `Line.Framework.Default` 时会通过
+  `BuildMiniaudioNative`（BeforeBuild）自动调 `scripts/build-miniaudio.sh` 编译原生库并随输出复制
+  （也可手动跑 `scripts/build-miniaudio.sh`；产物被 gitignore，不入库）。
 - 端到端演示：`nix-shell --run 'dotnet run --project SimpleGame.Desktop -- --sdl3gpu'`，左下角「音频测试」展开面板；
   后端可用 `--audio-alsa` 或环境变量 `LF_AUDIO_BACKEND=alsa` 切换。
