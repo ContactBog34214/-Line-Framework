@@ -1199,6 +1199,10 @@ void main()
         foreach (var info in audioModule.System.GetDevices())
             Log.Info($"[SimpleGame]   设备 ID = {info.Id}    名称 = {info.Name}    默认 = {info.IsDefault}");
 
+        Log.Info($"[SimpleGame] 音频输入设备列表（后端：{audioSession.System.BackendName}）：");
+        foreach (var info in audioSession.System.GetInputDevices())
+            Log.Info($"[SimpleGame]   输入 ID = {info.Id}    名称 = {info.Name}    默认 = {info.IsDefault}");
+
         var deviceErrorText = new UIText(res)
         {
             Name = "AudioDeviceError",
