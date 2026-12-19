@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using Line.Framework;
 using Line.Framework.Default.App;
 using Line.Framework.Audio;
+using Line.Framework.Audio.Plugins;
 using Line.Framework.Default.App.Modules.Audio;
 using Line.Framework.Default.Audio;
 using Line.Framework.Default.App.Modules.Graphics;
@@ -972,7 +973,7 @@ void main()
         {
             Name = "AudioPanel",
             Position = new Coord2(new Vector2(20, 190), Vector2.Zero),
-            Size = new Coord2(new Vector2(360, 230), Vector2.Zero),
+            Size = new Coord2(new Vector2(360, 290), Vector2.Zero),
         };
 
         UIButton MakeAudioButton(string label, float x, float y, Action onClick)
@@ -1032,6 +1033,10 @@ void main()
         var idleBackendColor = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f);
         var backendButtons = new List<(MiniaudioBackend? Key, UIButton Button)>();
 
+        // 插件实例（切换后端时由 SwitchBackend 重新挂到新会话的 Audio 上）
+        LowPassPlugin lowPass = null;
+        DelayPlugin delayPlugin = null;
+
         void SwitchBackend(MiniaudioBackend? backend)
         {
             // 保留播放进度、循环与是否正在播放，重建会话后恢复。
@@ -1041,6 +1046,11 @@ void main()
             TimeSpan position = old.Audio.Position;
 
             var next = CreateAudioSession(audioBytes, backend, wasPlaying, loop, position);
+            // 插件实例跟着会话走：旧 Audio Dispose 时已自动摘除，这里挂到新实例上。
+            if (lowPass != null)
+                next.Audio.AddPlugin(lowPass);
+            if (delayPlugin != null)
+                next.Audio.AddPlugin(delayPlugin);
             audioSession = next;
             old.Dispose();
 
@@ -1060,16 +1070,55 @@ void main()
         MakeBackendButton("PulseAudio", MiniaudioBackend.PulseAudio, 112);
         MakeBackendButton("ALSA", MiniaudioBackend.Alsa, 224);
 
+        // ---- 插件开关：低通 / 延迟（挂在播放实例上，切换后端时跟着新会话重挂）----
+        var lowPassButton = MakeAudioButton("低通插件", 0, 96, () => { });
+        lowPassButton.color = idleBackendColor;
+        lowPassButton.WhenClick += (_, _) =>
+        {
+            if (lowPass == null)
+            {
+                lowPass = new LowPassPlugin(600f);
+                audioSession.Audio.AddPlugin(lowPass);
+                lowPassButton.color = activeBackendColor;
+            }
+            else
+            {
+                audioSession.Audio.RemovePlugin(lowPass);
+                lowPass.Dispose();
+                lowPass = null;
+                lowPassButton.color = idleBackendColor;
+            }
+        };
+
+        var delayButton = MakeAudioButton("延迟插件", 112, 96, () => { });
+        delayButton.color = idleBackendColor;
+        delayButton.WhenClick += (_, _) =>
+        {
+            if (delayPlugin == null)
+            {
+                delayPlugin = new DelayPlugin(220f, 0.35f, 0.35f);
+                audioSession.Audio.AddPlugin(delayPlugin);
+                delayButton.color = activeBackendColor;
+            }
+            else
+            {
+                audioSession.Audio.RemovePlugin(delayPlugin);
+                delayPlugin.Dispose();
+                delayPlugin = null;
+                delayButton.color = idleBackendColor;
+            }
+        };
+
         var audioText = new UIText(res)
         {
             Name = "AudioText",
             FontId = Fonts,
-            FontSize = 17,
+            FontSize = 16,
             color = new RgbaFloat(0.75f, 0.9f, 0.8f, 1f),
             XAlignment = Alignment.Left,
             YAlignment = Alignment.Left,
-            Position = new Coord2(new Vector2(0, 98), Vector2.Zero),
-            Size = new Coord2(new Vector2(360, 132), Vector2.Zero),
+            Position = new Coord2(new Vector2(0, 144), Vector2.Zero),
+            Size = new Coord2(new Vector2(360, 140), Vector2.Zero),
             TouchMode = TouchMode.None,
         };
         audioPanel.AddChild(audioText);
@@ -1289,10 +1338,14 @@ void main()
                     var curChannel = audioSession.Channel;
                     string fmt(Func<int, float> getter) =>
                         string.Join("/", Enumerable.Range(0, curChannel.ChannelCount).Select(c => $"{getter(c):0.0}"));
+                    string pluginState =
+                        (lowPass != null ? "低通 " : "") + (delayPlugin != null ? "延迟" : "");
+                    if (pluginState.Length == 0)
+                        pluginState = "无";
                     string audioInfo =
                         $"设备: {audioSession.Device.Info.Id}\n"
                         + $"{curAudio.State}  {curAudio.Position.TotalSeconds:0.00}/{curAudio.Length.TotalSeconds:0.00}s  "
-                        + $"循环:{(curAudio.Loop.Value ? "开" : "关")}\n"
+                        + $"循环:{(curAudio.Loop.Value ? "开" : "关")}  插件:{pluginState}\n"
                         + $"Audio dB: {fmt(c => curAudio.LevelsDb[c])}\n"
                         + $"Out  dB: {fmt(c => audioSession.Output.LevelsDb[c])}";
                     if (!string.Equals(audioText.Text.Value, audioInfo, StringComparison.Ordinal))

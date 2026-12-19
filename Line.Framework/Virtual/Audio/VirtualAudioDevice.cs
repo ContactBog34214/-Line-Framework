@@ -20,6 +20,9 @@ public class VirtualAudioDevice : IAudioDevice
 
     public AudioDeviceState State { get; private set; } = AudioDeviceState.Active;
 
+    /// <summary>设备当前是否处于丢失态（派生后端判断用）。</summary>
+    protected bool IsLost => State == AudioDeviceState.Lost;
+
     public DynamicValue<float> Volume { get; } = new(1f);
 
     public event Action<IAudioDevice> Lost;
@@ -39,7 +42,13 @@ public class VirtualAudioDevice : IAudioDevice
     }
 
     /// <summary>模拟设备丢失（测试用）：状态变为 <see cref="AudioDeviceState.Lost"/>。</summary>
-    public void SimulateLost()
+    public virtual void SimulateLost() => MarkLost();
+
+    /// <summary>模拟设备恢复（测试用）：状态回到 <see cref="AudioDeviceState.Active"/>。</summary>
+    public virtual void SimulateRecovered() => MarkRecovered();
+
+    /// <summary>切到丢失态并（经逻辑线程）发出 <see cref="Lost"/>；已丢失/已释放则忽略。</summary>
+    protected void MarkLost()
     {
         lock (system.Sync)
         {
@@ -50,8 +59,8 @@ public class VirtualAudioDevice : IAudioDevice
         system.Post(() => Lost?.Invoke(this));
     }
 
-    /// <summary>模拟设备恢复（测试用）：状态回到 <see cref="AudioDeviceState.Active"/>。</summary>
-    public void SimulateRecovered()
+    /// <summary>切回可用态并（经逻辑线程）发出 <see cref="Recovered"/>；已可用/已释放则忽略。</summary>
+    protected void MarkRecovered()
     {
         lock (system.Sync)
         {

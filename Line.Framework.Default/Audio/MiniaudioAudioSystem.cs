@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Line.Framework.Audio;
@@ -44,6 +45,8 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
 
     private readonly List<IntPtr> contexts = new();
     private readonly List<MiniaudioBackend> backends = new();
+    private readonly HashSet<MiniaudioAudioDevice> lostDevices = new();
+    private Thread lostClockThread;
     private bool disposed;
 
     /// <summary>本系统可用的后端名（按优先级，如 "PulseAudio" / "PulseAudio+ALSA"）。</summary>
@@ -296,6 +299,73 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
             }
         }
         throw new ArgumentException($"后端 {backendName} 下找不到设备 {devicePart}。", nameof(deviceId));
+    }
+
+    /// <summary>
+    /// 设备丢失：加入静音时钟集合。时钟线程按真实时间推进丢失设备所属 Output 的
+    /// 混音（丢弃输出），让播放位置/结束事件照常推进，恢复时无需额外对齐。
+    /// </summary>
+    internal void BeginLostClock(MiniaudioAudioDevice device)
+    {
+        lock (Sync)
+        {
+            if (disposed)
+                return;
+            lostDevices.Add(device);
+            if (lostClockThread == null || !lostClockThread.IsAlive)
+            {
+                lostClockThread = new Thread(LostClockLoop)
+                {
+                    IsBackground = true,
+                    Name = "MiniaudioAudio.LostClock",
+                };
+                lostClockThread.Start();
+            }
+        }
+    }
+
+    /// <summary>设备恢复或释放：移出静音时钟集合（集合空时线程自行退出）。</summary>
+    internal void EndLostClock(MiniaudioAudioDevice device)
+    {
+        lock (Sync)
+            lostDevices.Remove(device);
+    }
+
+    private void LostClockLoop()
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        double last = sw.Elapsed.TotalSeconds;
+        while (!disposed)
+        {
+            Thread.Sleep(10);
+            double now = sw.Elapsed.TotalSeconds;
+            double dt = now - last;
+            last = now;
+            if (dt <= 0)
+                continue;
+
+            lock (Sync)
+            {
+                if (disposed || lostDevices.Count == 0)
+                    return;
+
+                foreach (var device in lostDevices.ToArray())
+                {
+                    var output = FindOutputForDevice(device);
+                    if (output == null)
+                        continue;
+
+                    int frames = (int)Math.Round(dt * output.SampleRate);
+                    if (frames < 1)
+                        frames = 1;
+                    if (frames > output.SampleRate)
+                        frames = output.SampleRate;
+
+                    float[] scratch = new float[frames * output.ChannelCount];
+                    output.Render(scratch, frames);
+                }
+            }
+        }
     }
 
     public override IAudioChannel CreateChannel(string path)

@@ -13,6 +13,9 @@ internal static class MiniaudioNative
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void DataCallback(IntPtr userdata, IntPtr output, int frameCount);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate void NotifyCallback(IntPtr userdata, int type);
+
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr lf_ma_context_create_backend(int backend);
 
@@ -41,10 +44,18 @@ internal static class MiniaudioNative
         int channels,
         int sampleRate,
         DataCallback callback,
+        NotifyCallback notify,
         IntPtr userdata,
         out int outChannels,
         out int outSampleRate
     );
+
+    /// <summary>通知类型（对应 ma_device_notification_type）。</summary>
+    internal const int NotifyStarted = 0;
+    internal const int NotifyStopped = 1;
+    internal const int NotifyRerouted = 2;
+    internal const int NotifyInterruptionBegan = 3;
+    internal const int NotifyInterruptionEnded = 4;
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int lf_ma_device_start(IntPtr device);

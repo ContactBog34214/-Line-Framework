@@ -14,10 +14,12 @@
 #include <string.h>
 
 typedef void (*lf_data_callback)(void* userdata, float* output, int frame_count);
+typedef void (*lf_notify_callback)(void* userdata, int type);
 
 typedef struct lf_device {
     ma_device device;
     lf_data_callback callback;
+    lf_notify_callback notify;
     void* userdata;
     ma_uint32 channels;
 } lf_device;
@@ -31,6 +33,13 @@ static void lf_data_proc(ma_device* pDevice, void* pOutput, const void* pInput, 
     lf_device* d = (lf_device*)pDevice->pUserData;
     if (d && d->callback) {
         d->callback(d->userdata, (float*)pOutput, (int)frameCount);
+    }
+}
+
+static void lf_notify_proc(const ma_device_notification* pNotification) {
+    lf_device* d = (lf_device*)pNotification->pDevice->pUserData;
+    if (d && d->notify) {
+        d->notify(d->userdata, (int)pNotification->type);
     }
 }
 
@@ -87,7 +96,8 @@ int lf_ma_device_info(void* handle, int index, char* name, int name_len, int* is
 // device_index: -1 = 系统默认设备；channels/sample_rate <= 0 = 自动决定。
 // 返回的句柄同时是数据回调的 userdata（lf_device 里保存了托管传入的 callback/userdata）。
 void* lf_ma_device_open(void* handle, int device_index, int channels, int sample_rate,
-    lf_data_callback callback, void* userdata, int* out_channels, int* out_sample_rate) {
+    lf_data_callback callback, lf_notify_callback notify, void* userdata,
+    int* out_channels, int* out_sample_rate) {
     if (!handle) return NULL;
     lf_context* c = (lf_context*)handle;
 
@@ -104,10 +114,12 @@ void* lf_ma_device_open(void* handle, int device_index, int channels, int sample
     cfg.playback.channels = channels > 0 ? (ma_uint32)channels : 2;
     cfg.sampleRate = sample_rate > 0 ? (ma_uint32)sample_rate : 0;
     cfg.dataCallback = lf_data_proc;
+    cfg.notificationCallback = lf_notify_proc;
     cfg.pUserData = d;
     if (device_index >= 0) cfg.playback.pDeviceID = &playback[device_index].id;
 
     d->callback = callback;
+    d->notify = notify;
     d->userdata = userdata;
     if (ma_device_init(&c->context, &cfg, &d->device) != MA_SUCCESS) {
         free(d);

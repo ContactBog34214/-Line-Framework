@@ -1,6 +1,6 @@
 # 音频系统重构规划
 
-状态：设计定稿，待实施。
+状态：已实施（第 1~5 期完成，见 §5）。
 目标：替换 `Line.Framework.Default/ResourceManager/Audio.cs`（ManagedBass/BASS，741 行），
 改为「以 `IAudioSystem` 为根的节点树」抽象，核心不依赖任何原生库，默认后端改用 miniaudio。
 
@@ -92,8 +92,10 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 - **不自动 Dispose**，由开发者控制释放时机；`Dispose` 时自动从所有挂载点摘除（System 侧记录挂载关系，
   不是引用计数）。
 - 参数 `DynamicValue<...>`；`Enabled` 支持旁路。
-- 可移植形态：核心定义 PCM 处理接口（在混音回调里 in-place 处理浮点帧，带声道数/采样率），
-  核心自带基础 DSP（增益/滤波/延迟等），与后端无关——薄后端方案下的混音层直接调用它。
+- 可移植形态：核心定义 PCM 处理接口（`IPcmAudioPlugin`，在混音回调里 in-place 处理浮点帧，带声道数/采样率），
+  与后端无关——薄后端方案下的混音层直接调用它。
+- 核心自带基础 DSP（`Line.Framework/Audio/Plugins/`）：`GainPlugin`（增益）、`PanPlugin`（等功率声像）、
+  `LowPassPlugin` / `HighPassPlugin`（一阶 RC，6dB/oct，每声道独立状态）、`DelayPlugin`（延迟线 + 反馈 + 干湿比）。
 - 后端原生效果（如某个库自带的混响）也可实现 `IAudioPlugin` 作为逃生口，但不承诺跨后端；
   能力位里声明。
 - tempo（变速不变调）不是普通 DSP，标为能力（`Capabilities`），本轮默认不支持。
@@ -141,10 +143,18 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   只暴露指针/标量接口，避免跨 P/Invoke 传 miniaudio 大结构体）；`scripts/build-miniaudio.sh` 编译出
   `liblf_audio.so`，`shell.nix` 首次进入时自动编译，csproj 以 Content 随输出传递复制（`.so` 不入库）。
 - C# 侧：`MiniaudioNative`（P/Invoke）、`MiniaudioDecoder`（整段解码为交错浮点 PCM）、
-  `MiniaudioAudioSystem`（继承 `VirtualAudioSystem`，设备回调驱动渲染，无静音时钟）、
+  `MiniaudioAudioSystem`（继承 `VirtualAudioSystem`，设备回调驱动渲染）、
   `MiniaudioAudioDevice`（打开原生 `ma_device`，f32 交错输出）。
-- 进程级共享状态由实现方管理：`MiniaudioAudioSystem` 静态引用计数持有 `ma_context`，第一个 System
-  创建时初始化引擎，最后一个 Dispose 时销毁。
+- 多后端：每个后端一个 `ma_context`（`lf_ma_context_create_backend(int)`）；`MiniaudioAudioSystem()`
+  按默认顺序 PulseAudio → ALSA → JACK 探测可用后端（可用构造参数 `IEnumerable<MiniaudioBackend>` 或环境变量
+  `LF_AUDIO_BACKEND` 指定），`BackendName` 给出实际启用的组合。设备标识为 `后端:设备名`
+  （`PulseAudio:Default`、`PulseAudio:Built-in Audio Analog Stereo`、`ALSA:Default` 等）。
+- 进程级共享状态由实现方管理：每个后端的 `ma_context` 静态引用计数共享，第一个用到它的系统创建时初始化，
+  最后一个释放时销毁。
+- 设备丢失/恢复：`ma_device` 的 notificationCallback 收到 stopped / interruption 后切 `Lost`，
+  系统启动「静音时钟」按真实时间对丢失设备所属 Output 做静音混音（播放位置与 Ended 照常推进）；
+  后台线程每 500ms 尝试 `ma_device_start`（失败则重开设备），成功后切回 `Active` 并发出 `Recovered`
+  （逻辑位置已由静音时钟对齐）。`SimulateLost()` 会真的停掉原生设备，便于测试。
 - 能力：`DspPlugins`；不支持 `MultiOutput`（传入多设备抛 `NotSupportedException`）与 `Tempo`。
 - 资源接入：`ResourceManager/Audio.cs` 的 `TAudio : ResourceType` 产出 `RAudio : IResource`
   （包装 `IAudioChannel`，`CanBeFree = true`，Load 时解码）；`"Audio"` 类型由 `AudioModule` 注册
@@ -181,9 +191,12 @@ IAudioSystem（根：相当于 IGraphicsDevice）
    音量继承、dB、插件挂载、dispose 级联、设备丢失模拟。
 2. ✅ Default miniaudio 后端：C 薄封装 + `MiniaudioAudioSystem/Device/Decoder`；混音层复用
    `VirtualAudioSystem`（设备回调驱动）；`TAudio/RAudio` + `AudioModule`；移除 ManagedBass 依赖。
-3. 播放控制完整化：Play/Pause/Stop/Seek/Loop/OnEnded、Speed/Pitch（重采样）、设备切换与丢设备模拟。
-4. 插件：核心 PCM DSP 挂载点 + 基础插件（增益/滤波/延迟）；能力位与原生逃生口。
-5. `AudioModule` + `TAudio` 资源类型接入、SimpleGame 演示、readme roadmap 打勾。
+3. ✅ 播放控制完整化：Play/Pause/Stop/Seek/Loop/OnEnded、Speed/Pitch（重采样）、
+   设备丢失检测与恢复（miniaudio 通知回调 + 静音时钟 + 恢复探测）、多后端选择与 `后端:设备` 标识。
+4. ✅ 插件：核心 PCM DSP 挂载点 + 基础插件（`GainPlugin` / `PanPlugin` / `LowPassPlugin` /
+   `HighPassPlugin` / `DelayPlugin`）；能力位与原生逃生口。
+5. ✅ `AudioModule` + `TAudio/RAudio` 接入、SimpleGame 演示（播放控制、后端切换器、插件开关）、
+   readme roadmap 打勾。
 
 ## 6. 暂不做 / 以后
 
