@@ -14,7 +14,6 @@ public class VirtualAudioInput : IAudioInput
     /// <summary>输入自己的锁（状态 + 环缓冲 + 电平），与系统混音锁独立，避免回调/流读取死锁。</summary>
     protected readonly object Gate = new();
 
-    private readonly Stream stream;
     private readonly InputRingBuffer ring;
     private readonly List<IAudioPlugin> plugins = new();
     private readonly float[] peaks;
@@ -112,7 +111,6 @@ public class VirtualAudioInput : IAudioInput
         SampleRate = sampleRate;
         ring = new InputRingBuffer(channels, capacityFrames);
         peaks = new float[channels];
-        stream = new InputStream(this);
     }
 
     public void Start()
@@ -311,7 +309,7 @@ public class VirtualAudioInput : IAudioInput
         System.Post(() => Recovered?.Invoke(this));
     }
 
-    public Stream OpenStream() => stream;
+    public Stream OpenStream() => new InputStream(this);
 
     public virtual void Dispose()
     {

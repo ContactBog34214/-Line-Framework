@@ -975,7 +975,7 @@ void main()
             Name = "AudioPanel",
             Position = new Coord2(new Vector2(20, -220), new Vector2(0f, 1f)),
             Origin = new Vector2(0f, 1f),
-            Size = new Coord2(new Vector2(440, 420), Vector2.Zero),
+            Size = new Coord2(new Vector2(440, 470), Vector2.Zero),
             Visible = new DynamicValue<bool>(false),
         };
         audioPanel.AddChild(
@@ -984,7 +984,7 @@ void main()
                 Name = "AudioPanelBg",
                 color = new RgbaFloat(0.12f, 0.13f, 0.18f, 0.96f),
                 Position = new Coord2(new Vector2(-12, -12), Vector2.Zero),
-                Size = new Coord2(new Vector2(440, 420), Vector2.Zero),
+                Size = new Coord2(new Vector2(440, 470), Vector2.Zero),
             }
         );
 
@@ -1047,6 +1047,71 @@ void main()
         var idleBackendColor = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f);
         var backendButtons = new List<(MiniaudioBackend? Key, UIButton Button)>();
 
+        // ---- 采集 / 回环 状态（切换后端/设备时统一停掉再由用户重新打开）----
+        IAudioInput captureInput = null;
+        IAudio loopbackAudio = null;
+        IAudioChannel loopbackChannel = null;
+        bool loopbackWanted = false;
+
+        void StopLoopbackAudio()
+        {
+            if (loopbackAudio != null)
+            {
+                loopbackAudio.Stop();
+                loopbackAudio.Dispose();
+                loopbackAudio = null;
+            }
+            if (loopbackChannel != null)
+            {
+                loopbackChannel.Dispose();
+                loopbackChannel = null;
+            }
+            loopbackWanted = false;
+        }
+
+        void StopCaptureState()
+        {
+            StopLoopbackAudio();
+            if (captureInput != null)
+            {
+                captureInput.Stop();
+                captureInput.Dispose();
+                captureInput = null;
+            }
+        }
+
+        IAudioInput EnsureCapture()
+        {
+            if (captureInput == null)
+            {
+                captureInput = audioSession.System.CreateInput();
+                captureInput.Start();
+                Log.Info(
+                    $"[SimpleGame] 开始采集：{captureInput.Info.Id} "
+                        + $"{captureInput.ChannelCount}ch/{captureInput.SampleRate}Hz"
+                );
+            }
+            return captureInput;
+        }
+
+        void StartLoopback()
+        {
+            var input = EnsureCapture();
+            var ch = audioSession.System.CreateChannel(
+                input.OpenStream(),
+                AudioFormat.Float32,
+                input.ChannelCount,
+                input.SampleRate
+            );
+            var a = ch.CreateAudio(audioSession.Output, audioSession.Group);
+            a.Volume.SetValue(0.6f);
+            a.Play();
+            loopbackChannel = ch;
+            loopbackAudio = a;
+            loopbackWanted = true;
+            Log.Info("[SimpleGame] 回环开启：输入 → OpenStream → Channel → Audio");
+        }
+
         // 插件实例（切换后端时由 SwitchBackend 重新挂到新会话的 Audio 上）
         LowPassPlugin lowPass = null;
         DelayPlugin delayPlugin = null;
@@ -1060,6 +1125,7 @@ void main()
             bool loop = old.Audio.Loop.Value;
             TimeSpan position = old.Audio.Position;
 
+            StopCaptureState();
             var next = CreateAudioSession(audioBytes, backend, null, wasPlaying, loop, position);
             currentBackend = backend;
             // 插件实例跟着会话走：旧 Audio Dispose 时已自动摘除，这里挂到新实例上。
@@ -1168,6 +1234,7 @@ void main()
             AudioDemoSession next;
             try
             {
+                StopCaptureState();
                 next = CreateAudioSession(audioBytes, currentBackend, deviceId, wasPlaying, loop, position);
             }
             catch (Exception ex)
@@ -1203,6 +1270,50 @@ void main()
             TouchMode = TouchMode.None,
         };
         audioPanel.AddChild(audioText);
+
+        // ---- 采集电平表 + 回环开关 ----
+        var captureButton = MakeAudioButton(
+            "采集开关",
+            0,
+            364,
+            () =>
+            {
+                if (captureInput != null)
+                    StopCaptureState();
+                else
+                    EnsureCapture();
+            }
+        );
+        captureButton.color = idleBackendColor;
+
+        var loopbackButton = MakeAudioButton(
+            "回环开关",
+            112,
+            364,
+            () =>
+            {
+                if (loopbackWanted)
+                    StopLoopbackAudio();
+                else
+                    StartLoopback();
+            }
+        );
+        loopbackButton.color = idleBackendColor;
+
+        // 采集电平表（文本条）：输入未开启时显示 "未采集"
+        var captureText = new UIText(res)
+        {
+            Name = "AudioCaptureText",
+            FontId = Fonts,
+            FontSize = 15,
+            color = new RgbaFloat(0.85f, 0.85f, 0.65f, 1f),
+            XAlignment = Alignment.Left,
+            YAlignment = Alignment.Left,
+            Position = new Coord2(new Vector2(10, 414), Vector2.Zero),
+            Size = new Coord2(new Vector2(420, 46), Vector2.Zero),
+            TouchMode = TouchMode.None,
+        };
+        audioPanel.AddChild(captureText);
 
         // 关闭按钮放在面板右上角
         var closePanelButton = new UIButton
@@ -1492,6 +1603,32 @@ void main()
                         + $"Out  dB: {fmt(c => audioSession.Output.LevelsDb[c])}";
                     if (!string.Equals(audioText.Text.Value, audioInfo, StringComparison.Ordinal))
                         audioText.Text = audioInfo;
+
+                    // 采集电平表（文本条）与开关按钮颜色
+                    captureButton.color = captureInput != null ? activeBackendColor : idleBackendColor;
+                    loopbackButton.color = loopbackWanted ? activeBackendColor : idleBackendColor;
+                    string captureInfo;
+                    if (captureInput == null)
+                    {
+                        captureInfo = "采集：未开启";
+                    }
+                    else
+                    {
+                        static string MeterBar(float db)
+                        {
+                            int filled = (int)Math.Round(Math.Clamp((db + 60f) / 60f, 0f, 1f) * 12f);
+                            return new string('█', filled) + new string('░', 12 - filled);
+                        }
+
+                        var lv = captureInput.LevelsDb;
+                        string lines = string.Join(
+                            "\n",
+                            Enumerable.Range(0, lv.Count).Select(c => $"CH{c} {MeterBar(lv[c])} {lv[c]:0.0}dB")
+                        );
+                        captureInfo = $"{captureInput.State}{(loopbackWanted ? "  回环:开" : "  回环:关")}\n{lines}";
+                    }
+                    if (!string.Equals(captureText.Text.Value, captureInfo, StringComparison.Ordinal))
+                        captureText.Text = captureInfo;
                 }
 
                 // 一帧一个样本：渲染帧号变了才把上一帧期间的最大单拍耗时推入。
