@@ -969,15 +969,29 @@ void main()
 
         var audioSession = CreateAudioSession(audioBytes, null, null, false, false, TimeSpan.Zero);
 
+        // 左下角展开按钮 + 可折叠的音频测试面板（带背景）
         var audioPanel = new UIContainer
         {
             Name = "AudioPanel",
-            Position = new Coord2(new Vector2(20, 190), Vector2.Zero),
-            Size = new Coord2(new Vector2(420, 420), Vector2.Zero),
+            Position = new Coord2(new Vector2(20, -220), new Vector2(0f, 1f)),
+            Origin = new Vector2(0f, 1f),
+            Size = new Coord2(new Vector2(440, 420), Vector2.Zero),
+            Visible = new DynamicValue<bool>(false),
         };
+        audioPanel.AddChild(
+            new UIBox
+            {
+                Name = "AudioPanelBg",
+                color = new RgbaFloat(0.12f, 0.13f, 0.18f, 0.96f),
+                Position = new Coord2(new Vector2(-12, -12), Vector2.Zero),
+                Size = new Coord2(new Vector2(440, 420), Vector2.Zero),
+            }
+        );
 
         UIButton MakeAudioButton(string label, float x, float y, Action onClick)
         {
+            x += 10;
+            y += 10;
             var button = new UIButton
             {
                 Name = "AudioBtn_" + label,
@@ -1124,7 +1138,7 @@ void main()
             color = new RgbaFloat(1f, 0.55f, 0.5f, 1f),
             XAlignment = Alignment.Left,
             YAlignment = Alignment.Left,
-            Position = new Coord2(new Vector2(0, 182), Vector2.Zero),
+            Position = new Coord2(new Vector2(10, 192), Vector2.Zero),
             Size = new Coord2(new Vector2(420, 24), Vector2.Zero),
             TouchMode = TouchMode.None,
         };
@@ -1138,7 +1152,7 @@ void main()
             Text = audioSession.Device.Info.Id,
             Hint = "设备 ID，如 PulseAudio:Default",
             CursorColor = new RgbaFloat(1f, 1f, 1f, 0.6f),
-            Position = new Coord2(new Vector2(0, 144), Vector2.Zero),
+            Position = new Coord2(new Vector2(10, 154), Vector2.Zero),
             Size = new Coord2(new Vector2(300, 32), Vector2.Zero),
         };
         audioPanel.AddChild(deviceInput);
@@ -1184,12 +1198,73 @@ void main()
             color = new RgbaFloat(0.75f, 0.9f, 0.8f, 1f),
             XAlignment = Alignment.Left,
             YAlignment = Alignment.Left,
-            Position = new Coord2(new Vector2(0, 208), Vector2.Zero),
+            Position = new Coord2(new Vector2(10, 218), Vector2.Zero),
             Size = new Coord2(new Vector2(420, 140), Vector2.Zero),
             TouchMode = TouchMode.None,
         };
         audioPanel.AddChild(audioText);
+
+        // 关闭按钮放在面板右上角
+        var closePanelButton = new UIButton
+        {
+            Name = "AudioPanelClose",
+            color = new RgbaFloat(0.5f, 0.22f, 0.22f, 1f),
+            Position = new Coord2(new Vector2(380, 10), Vector2.Zero),
+            Size = new Coord2(new Vector2(40, 32), Vector2.Zero),
+        };
+        closePanelButton.WhenClick += (_, _) =>
+        {
+            audioPanel.Visible = false;
+        };
+        audioPanel.AddChild(closePanelButton);
+        audioPanel.AddChild(
+            new UIText(res)
+            {
+                Name = "AudioPanelCloseText",
+                FontId = Fonts,
+                FontSize = 18,
+                color = new RgbaFloat(1f, 1f, 1f, 1f),
+                XAlignment = Alignment.Center,
+                YAlignment = Alignment.Center,
+                Text = "×",
+                Position = new Coord2(new Vector2(380, 10), Vector2.Zero),
+                Size = new Coord2(new Vector2(40, 32), Vector2.Zero),
+                TouchMode = TouchMode.None,
+            }
+        );
+
         root.AddChild(audioPanel);
+
+        // 左下角展开按钮
+        var audioToggleButton = new UIButton
+        {
+            Name = "AudioToggle",
+            color = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f),
+            Position = new Coord2(new Vector2(20, -20), new Vector2(0f, 1f)),
+            Origin = new Vector2(0f, 1f),
+            Size = new Coord2(new Vector2(120, 40), Vector2.Zero),
+        };
+        audioToggleButton.WhenClick += (_, _) =>
+        {
+            audioPanel.Visible = !audioPanel.Visible.Value;
+        };
+        root.AddChild(audioToggleButton);
+        root.AddChild(
+            new UIText(res)
+            {
+                Name = "AudioToggleText",
+                FontId = Fonts,
+                FontSize = 20,
+                color = new RgbaFloat(0.95f, 0.95f, 1f, 1f),
+                XAlignment = Alignment.Center,
+                YAlignment = Alignment.Center,
+                Text = "音频测试",
+                Position = new Coord2(new Vector2(20, -20), new Vector2(0f, 1f)),
+                Origin = new Vector2(0f, 1f),
+                Size = new Coord2(new Vector2(120, 40), Vector2.Zero),
+                TouchMode = TouchMode.None,
+            }
+        );
 
         // ---- 输入框：底部、略偏左，给右侧图表让出位置 ----
         var input = new UIInput(res)
