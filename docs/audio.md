@@ -80,8 +80,9 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 
 ### 2.7 Channel 生命周期与数据源
 
-- `IAudioChannel` = 一段 **PCM 流**（`Stream`）+ 格式描述（`Format`，目前统一交错 `AudioFormat.Float32`，
-  样本 [-1,1]）+ 声道数 / 采样率。由 `IAudioSystem` 创建，**不自动清理**，需要显式 `Dispose()`。
+- `IAudioChannel` = 一段 **PCM 流**（`Stream`）+ 数据格式描述（`Format`：`AudioFormat` 枚举含
+  UInt8 / Int16 / Int24 / Int32 / Float32 / Float64，默认 `Float32`（交错、样本 [-1,1]），
+  混音管线内部一律按 float 处理）+ 声道数 / 采样率。由 `IAudioSystem` 创建，**不自动清理**，需要显式 `Dispose()`。
 - 两种实现：
   - **`MiniaudioChannel`**（miniaudio 后端，直接实现 `IAudioChannel` + 混音数据源协议
     `IPcmChannelSource`，不继承 `VirtualAudioChannel`）：`CreateChannel(Stream pcm, …)` /
@@ -91,6 +92,8 @@ IAudioSystem（根：相当于 IGraphicsDevice）
     （miniaudio 增量解码会话 + 不断增长的 `MemoryStream`）：**随着播放（读取）逐渐把解码出的 float32
     PCM 写进内存流**，不会在创建时整段解码；支持定位/循环（往前 seek 按需解码追赶、已缓冲范围直接跳），
     长度取解码器报告的总帧数。`MiniaudioDecodeStream` 暴露 `DecodedBytes` 可观察解码进度。
+    可空属性 `DecodeFormat`（`AudioFormat?`，null = 默认 Float32）用于指定解码输出的 PCM 样本格式
+    （miniaudio 解码时直接转换；只能在开始解码之前设置，设置后重开解码器并更新 `Format`）。
   - **虚拟后端的普通 Channel**（`VirtualAudioChannel`）：`VirtualAudioSystem.CreateChannel(Stream pcm, …)` 返回，
     只负责**指定格式的 PCM 流**（流式；所有权交给 Channel）；WAV 解码也用这一类（`PcmFloatStream` 承载 float[]）。
   - 混音层通过公开的 `IPcmChannelSource`（内部数据源协议）读取 Channel，`PcmStreamBuffer` 是可复用的增量缓冲助手。

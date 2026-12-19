@@ -168,10 +168,10 @@ static void* lf_decoder_wrap(lf_decoder* d, int* out_channels, int* out_sample_r
     return d;
 }
 
-void* lf_ma_decoder_open_file(const char* path, int* out_channels, int* out_sample_rate, long long* out_frames) {
+void* lf_ma_decoder_open_file(const char* path, int format, int* out_channels, int* out_sample_rate, long long* out_frames) {
     lf_decoder* d = (lf_decoder*)calloc(1, sizeof(lf_decoder));
     if (!d) return NULL;
-    ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 0, 0);
+    ma_decoder_config cfg = ma_decoder_config_init((ma_format)format, 0, 0);
     if (ma_decoder_init_file(path, &cfg, &d->dec) != MA_SUCCESS) {
         free(d);
         return NULL;
@@ -179,7 +179,7 @@ void* lf_ma_decoder_open_file(const char* path, int* out_channels, int* out_samp
     return lf_decoder_wrap(d, out_channels, out_sample_rate, out_frames);
 }
 
-void* lf_ma_decoder_open_memory(const void* data, int len, int* out_channels, int* out_sample_rate, long long* out_frames) {
+void* lf_ma_decoder_open_memory(const void* data, int len, int format, int* out_channels, int* out_sample_rate, long long* out_frames) {
     lf_decoder* d = (lf_decoder*)calloc(1, sizeof(lf_decoder));
     if (!d) return NULL;
     d->mem = malloc((size_t)len);
@@ -188,7 +188,7 @@ void* lf_ma_decoder_open_memory(const void* data, int len, int* out_channels, in
         return NULL;
     }
     memcpy(d->mem, data, (size_t)len);
-    ma_decoder_config cfg = ma_decoder_config_init(ma_format_f32, 0, 0);
+    ma_decoder_config cfg = ma_decoder_config_init((ma_format)format, 0, 0);
     if (ma_decoder_init_memory(d->mem, (size_t)len, &cfg, &d->dec) != MA_SUCCESS) {
         free(d->mem);
         free(d);
@@ -197,7 +197,7 @@ void* lf_ma_decoder_open_memory(const void* data, int len, int* out_channels, in
     return lf_decoder_wrap(d, out_channels, out_sample_rate, out_frames);
 }
 
-int lf_ma_decoder_read(void* handle, float* out, int frame_count, int* out_read) {
+int lf_ma_decoder_read(void* handle, void* out, int frame_count, int* out_read) {
     lf_decoder* d = (lf_decoder*)handle;
     ma_uint64 read = 0;
     ma_result r = ma_decoder_read_pcm_frames(&d->dec, out, (ma_uint64)frame_count, &read);

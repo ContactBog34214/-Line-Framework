@@ -71,15 +71,14 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
         ChannelCount = channels;
         SampleRate = sampleRate;
 
-        if (format != AudioFormat.Float32)
-            throw new NotSupportedException($"虚拟音频套件仅支持 {AudioFormat.Float32}。");
+        _ = format.BytesPerSample(); // 校验格式有效
         if (channels <= 0)
             throw new ArgumentOutOfRangeException(nameof(channels), "声道数必须大于 0。");
         if (sampleRate <= 0)
             throw new ArgumentOutOfRangeException(nameof(sampleRate), "采样率必须大于 0。");
 
         // 解码结果（float[] 后端）：直接采用，不复制。
-        if (stream is PcmFloatStream pcmFloat)
+        if (stream is PcmFloatStream pcmFloat && format == AudioFormat.Float32)
         {
             seekable = true;
             buffer = new PcmStreamBuffer(pcmFloat.Samples, channels);
@@ -87,7 +86,7 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
             return;
         }
 
-        buffer = new PcmStreamBuffer(stream, channels);
+        buffer = new PcmStreamBuffer(stream, channels, format);
 
         if (stream.CanSeek)
         {

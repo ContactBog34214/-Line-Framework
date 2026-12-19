@@ -136,8 +136,7 @@ public class VirtualAudioSystem : IAudioSystem
     {
         if (pcm == null)
             throw new ArgumentNullException(nameof(pcm));
-        if (format != AudioFormat.Float32)
-            throw new NotSupportedException($"不支持的音频格式：{format}（当前仅支持 {AudioFormat.Float32}）。");
+        _ = format.BytesPerSample(); // 校验格式有效
 
         lock (Sync)
         {

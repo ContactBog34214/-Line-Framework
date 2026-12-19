@@ -29,7 +29,7 @@ public class MiniaudioChannel : IAudioChannel, IPcmChannelSource
 
     public Stream Stream => stream;
 
-    public AudioFormat Format { get; }
+    public AudioFormat Format { get; private set; }
 
     public int ChannelCount { get; }
 
@@ -64,14 +64,13 @@ public class MiniaudioChannel : IAudioChannel, IPcmChannelSource
         ChannelCount = channels;
         SampleRate = sampleRate;
 
-        if (format != AudioFormat.Float32)
-            throw new NotSupportedException($"miniaudio 后端仅支持 {AudioFormat.Float32}。");
+        _ = format.BytesPerSample(); // 校验格式有效
         if (channels <= 0)
             throw new ArgumentOutOfRangeException(nameof(channels), "声道数必须大于 0。");
         if (sampleRate <= 0)
             throw new ArgumentOutOfRangeException(nameof(sampleRate), "采样率必须大于 0。");
 
-        buffer = new PcmStreamBuffer(stream, channels);
+        buffer = new PcmStreamBuffer(stream, channels, format);
 
         if (stream.CanSeek)
         {
@@ -87,6 +86,18 @@ public class MiniaudioChannel : IAudioChannel, IPcmChannelSource
         if (knownLengthFrames >= 0)
             lengthFrames = knownLengthFrames;
     }
+
+    /// <summary>
+    /// 更换样本格式（只能在开始读取之前；同时通知缓冲按新格式解读字节）。
+    /// </summary>
+    protected void ChangeFormat(AudioFormat format)
+    {
+        buffer.SetFormat(format);
+        Format = format;
+    }
+
+    /// <summary>当前样本格式是否仍可更换（尚未开始读取）。</summary>
+    protected bool CanChangeFormat => buffer.BufferedFrames == 0 && !buffer.IsComplete;
 
     private long EffectiveLengthFrames()
     {
