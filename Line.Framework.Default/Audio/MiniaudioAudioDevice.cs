@@ -14,6 +14,7 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
     private readonly IntPtr context;
     private IntPtr nativeDevice;
     private GCHandle selfHandle;
+    private volatile bool closing;
 
     internal MiniaudioAudioDevice(
         MiniaudioAudioSystem system,
@@ -85,13 +86,21 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
             IsEnabled = true,
         };
 
+    }
+
+    /// <summary>
+    /// 启动设备（必须在释放系统锁之后调用）。
+    /// <para>
+    /// miniaudio 的 <c>ma_device_start</c> 在 PulseAudio 等后端会等主循环跑起来，
+    /// 而主循环可能立即触发数据回调 —— 回调又要拿系统锁；若还握着锁调用就死锁。
+    /// </para>
+    /// </summary>
+    internal void Start()
+    {
+        if (closing || nativeDevice == IntPtr.Zero)
+            return;
         if (MiniaudioNative.lf_ma_device_start(nativeDevice) != 0)
-        {
-            MiniaudioNative.lf_ma_device_close(nativeDevice);
-            nativeDevice = IntPtr.Zero;
-            selfHandle.Free();
             throw new InvalidOperationException("miniaudio 启动设备失败。");
-        }
     }
 
     private static void OnNativeData(IntPtr userdata, IntPtr output, int frameCount)
@@ -104,10 +113,13 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
 
     private unsafe void RenderNative(IntPtr output, int frameCount)
     {
+        if (closing)
+            return;
+
         var sys = System;
         lock (sys.SyncRoot)
         {
-            if (IsDisposed || nativeDevice == IntPtr.Zero)
+            if (closing || IsDisposed || nativeDevice == IntPtr.Zero)
                 return;
 
             int needed = frameCount * Channels;
@@ -126,17 +138,28 @@ public sealed class MiniaudioAudioDevice : VirtualAudioDevice
     public override void Dispose()
     {
         var sys = System;
+        IntPtr handle;
+        GCHandle handleRef;
+
+        // 先置关闭标记并摘出原生句柄，再在锁外 stop/close：
+        // 回调也要拿系统锁，握着锁等 miniaudio 停设备会与回调互等。
         lock (sys.SyncRoot)
         {
-            if (nativeDevice != IntPtr.Zero)
-            {
-                MiniaudioNative.lf_ma_device_stop(nativeDevice);
-                MiniaudioNative.lf_ma_device_close(nativeDevice);
-                nativeDevice = IntPtr.Zero;
-            }
-            if (selfHandle.IsAllocated)
-                selfHandle.Free();
+            closing = true;
+            handle = nativeDevice;
+            nativeDevice = IntPtr.Zero;
+            handleRef = selfHandle;
+            selfHandle = default;
         }
+
+        if (handle != IntPtr.Zero)
+        {
+            MiniaudioNative.lf_ma_device_stop(handle);
+            MiniaudioNative.lf_ma_device_close(handle);
+        }
+        if (handleRef.IsAllocated)
+            handleRef.Free();
+
         base.Dispose();
     }
 }

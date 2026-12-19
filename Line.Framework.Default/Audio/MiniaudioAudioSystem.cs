@@ -71,15 +71,27 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
 
     public override IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null)
     {
+        MiniaudioAudioDevice device;
         lock (Sync)
         {
             if (IsDisposed)
                 throw new ObjectDisposedException(nameof(MiniaudioAudioSystem));
 
-            var device = new MiniaudioAudioDevice(this, context, info);
+            device = new MiniaudioAudioDevice(this, context, info);
             devices.Add(device);
-            return device;
         }
+
+        // 启动放在锁外：miniaudio 启动时可能立刻触发数据回调，而回调要拿系统锁。
+        try
+        {
+            device.Start();
+        }
+        catch
+        {
+            device.Dispose();
+            throw;
+        }
+        return device;
     }
 
     public override IAudioChannel CreateChannel(string path)
