@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Line.Framework.Audio;
 
 namespace Line.Framework.Virtual.Audio;
@@ -17,24 +16,17 @@ namespace Line.Framework.Virtual.Audio;
 /// 最后一个 Audio 释放时才丢弃 PCM 数据并释放流。
 /// </para>
 /// </summary>
-public class VirtualAudioChannel : IAudioChannel
+public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
 {
-    private const int BlockAlign = sizeof(float);
-
     private readonly VirtualAudioSystem system;
     private readonly Stream stream;
     private readonly bool ownsStream;
     private readonly bool seekable;
+    private readonly PcmStreamBuffer buffer;
 
-    private float[] data = [];
-    private int dataFrames;
-    private bool eof;
     private long lengthFrames = -1;
     private int liveAudios;
     private bool released;
-
-    private int pendingBytes;
-    private byte[] pending = [];
 
     public Stream Stream => stream;
 
@@ -44,31 +36,12 @@ public class VirtualAudioChannel : IAudioChannel
 
     public int SampleRate { get; }
 
-    /// <summary>帧字节数（声道数 × 4）。</summary>
-    private int FrameBytes => ChannelCount * BlockAlign;
-
     public TimeSpan Length =>
-        lengthFrames < 0
-            ? AudioMath.UnknownLength
-            : TimeSpan.FromSeconds((double)lengthFrames / SampleRate);
+        EffectiveLengthFrames() is var frames && frames >= 0
+            ? TimeSpan.FromSeconds((double)frames / SampleRate)
+            : AudioMath.UnknownLength;
 
     public bool IsDisposeRequested { get; private set; }
-
-    /// <summary>已缓冲的总帧数（可定位流 = 全部帧数）。</summary>
-    internal int BufferedFrames => dataFrames;
-
-    /// <summary>流是否已读完。</summary>
-    internal bool IsComplete => eof;
-
-    /// <summary>是否能定位（决定是否支持任意 seek / 循环）。</summary>
-    internal bool IsSeekable => seekable && !released;
-
-    /// <summary>长度是否已知。</summary>
-    internal bool HasFiniteLength => lengthFrames >= 0;
-
-    /// <summary>可定位流允许 seek 的上界（帧）：长度已知用总帧数，否则用已缓冲帧数。</summary>
-    internal int SeekUpperBound =>
-        HasFiniteLength ? (int)Math.Min(lengthFrames, int.MaxValue) : dataFrames;
 
     internal VirtualAudioSystem System => system;
 
@@ -105,25 +78,24 @@ public class VirtualAudioChannel : IAudioChannel
         if (sampleRate <= 0)
             throw new ArgumentOutOfRangeException(nameof(sampleRate), "采样率必须大于 0。");
 
-        pending = new byte[FrameBytes];
-
         // 解码结果（float[] 后端）：直接采用，不复制。
         if (stream is PcmFloatStream pcmFloat)
         {
             seekable = true;
-            data = pcmFloat.Samples;
-            dataFrames = data.Length / channels;
-            eof = true;
-            lengthFrames = dataFrames;
+            buffer = new PcmStreamBuffer(pcmFloat.Samples, channels);
+            lengthFrames = buffer.BufferedFrames;
             return;
         }
+
+        buffer = new PcmStreamBuffer(stream, channels);
 
         if (stream.CanSeek)
         {
             seekable = true;
             long bytes = Math.Max(0, stream.Length - stream.Position);
-            lengthFrames = bytes / FrameBytes;
-            LoadAll();
+            lengthFrames = bytes / (channels * sizeof(float));
+            buffer.LoadAll();
+            lengthFrames = buffer.BufferedFrames;
             return;
         }
 
@@ -133,118 +105,44 @@ public class VirtualAudioChannel : IAudioChannel
             lengthFrames = knownLengthFrames;
     }
 
-    /// <summary>可定位流：一次性读入全部 PCM。</summary>
-    private void LoadAll()
+    private long EffectiveLengthFrames()
     {
-        const int chunkFrames = 4096;
-        // 至少能容纳已知帧数
-        int expectedFrames = (int)Math.Min(lengthFrames, int.MaxValue / FrameBytes);
-        if (data.Length < expectedFrames * ChannelCount)
-            Array.Resize(ref data, expectedFrames * ChannelCount);
-
-        while (!eof && !released)
-            Fill(dataFrames + chunkFrames);
-        // 实际可读帧可能与长度不一致，以读到的为准
-        lengthFrames = dataFrames;
-        eof = true;
+        if (lengthFrames >= 0)
+            return lengthFrames;
+        // 未知长度的流在读完后就确定了
+        return buffer.IsComplete ? buffer.BufferedFrames : -1;
     }
 
-    /// <summary>
-    /// 确保第 <paramref name="frameIndex"/> 帧已缓冲（必要时从流里继续读）。
-    /// 返回该帧当前是否可用。
-    /// </summary>
-    internal bool EnsureFrame(int frameIndex)
-    {
-        if (frameIndex < dataFrames)
-            return true;
-        if (eof || released)
-            return false;
-        Fill(frameIndex + 1);
-        return frameIndex < dataFrames;
-    }
+    // ---- IPcmChannelSource 显式实现（供混音引擎使用） ----
 
-    /// <summary>读取样本；越界返回 0。</summary>
-    internal float GetSample(int frame, int channel)
-    {
-        if (frame < 0 || frame >= dataFrames)
-            return 0f;
-        return data[frame * ChannelCount + channel];
-    }
+    int IPcmChannelSource.BufferedFrames => buffer.BufferedFrames;
 
-    /// <summary>从流里读取直到达到目标帧数或 EOF。</summary>
-    private void Fill(int targetFrames)
-    {
-        const int chunkFrames = 4096;
-        while (dataFrames < targetFrames && !eof && !released)
-        {
-            int wantFrames = Math.Min(targetFrames - dataFrames, chunkFrames);
+    bool IPcmChannelSource.IsComplete => buffer.IsComplete;
 
-            int needFloats = (dataFrames + wantFrames) * ChannelCount;
-            if (data.Length < needFloats)
-                Array.Resize(ref data, Math.Max(needFloats, data.Length * 2 + ChannelCount * 2048));
+    bool IPcmChannelSource.IsSeekable => seekable && !released;
 
-            int byteStart = dataFrames * FrameBytes;
-            int byteCapacity = wantFrames * FrameBytes;
-            Span<byte> dest = MemoryMarshal.AsBytes(data.AsSpan()).Slice(byteStart, byteCapacity);
+    bool IPcmChannelSource.HasFiniteLength => EffectiveLengthFrames() >= 0;
 
-            int copied = 0;
-            if (pendingBytes > 0)
-            {
-                pending.AsSpan(0, pendingBytes).CopyTo(dest);
-                copied = pendingBytes;
-                pendingBytes = 0;
-            }
+    int IPcmChannelSource.SeekUpperBound =>
+        EffectiveLengthFrames() is var frames && frames >= 0
+            ? (int)Math.Min(frames, int.MaxValue)
+            : buffer.BufferedFrames;
 
-            int read = stream.Read(dest[copied..]);
-            if (read <= 0)
-            {
-                eof = true;
-                if (pendingBytes > 0)
-                    pendingBytes = 0; // 不完整的尾帧丢弃
-                break;
-            }
+    bool IPcmChannelSource.EnsureFrame(int frameIndex) => buffer.EnsureFrame(frameIndex);
 
-            int total = copied + read;
-            int frames = total / FrameBytes;
-            int remainder = total - frames * FrameBytes;
-            if (remainder > 0)
-            {
-                dest.Slice(frames * FrameBytes, remainder).CopyTo(pending);
-                pendingBytes = remainder;
-            }
-            dataFrames += frames;
-        }
+    float IPcmChannelSource.GetSample(int frame, int channel) => buffer.GetSample(frame, channel);
 
-        if (eof)
-        {
-            // 流结束后长度就确定了（未知长度流在此刻补上实际时长）
-            lengthFrames = dataFrames;
-        }
-    }
+    void IPcmChannelSource.OnAudioDisposed() => OnAudioDisposed();
 
     public IAudio CreateAudio(IAudioOutput output, IAudioGroup group = null)
     {
-        if (output is not VirtualAudioOutput vOutput || vOutput.System != system)
-            throw new ArgumentException("Output 必须属于同一音频系统。", nameof(output));
-        if (vOutput.IsDisposed)
-            throw new ObjectDisposedException(nameof(IAudioOutput));
-        if (group != null)
-        {
-            if (group is not VirtualAudioGroup vGroup || vGroup.Output != output)
-                throw new ArgumentException("Group 必须属于同一个 Output。", nameof(group));
-            if (vGroup.IsDisposed)
-                throw new ObjectDisposedException(nameof(IAudioGroup));
-        }
-
         lock (system.Sync)
         {
             if (IsDisposeRequested || released)
                 throw new ObjectDisposedException(nameof(IAudioChannel));
 
-            VirtualAudio audio = new(system, this, vOutput, (VirtualAudioGroup)group);
+            VirtualAudio audio = system.CreateAudioCore(this, output, group);
             liveAudios++;
-            if (group != null)
-                ((VirtualAudioGroup)group).AddAudio(audio);
             return audio;
         }
     }
@@ -279,9 +177,7 @@ public class VirtualAudioChannel : IAudioChannel
         if (released)
             return;
         released = true;
-        data = [];
-        dataFrames = 0;
-        eof = true;
+        buffer.Reset();
         if (ownsStream)
         {
             try

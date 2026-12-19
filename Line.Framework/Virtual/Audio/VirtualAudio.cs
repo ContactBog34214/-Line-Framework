@@ -10,7 +10,7 @@ namespace Line.Framework.Virtual.Audio;
 public sealed class VirtualAudio : IAudio
 {
     private readonly VirtualAudioSystem system;
-    private readonly VirtualAudioChannel channel;
+    private readonly IPcmChannelSource channel;
     private readonly VirtualAudioOutput output;
     private VirtualAudioGroup group;
 
@@ -127,7 +127,7 @@ public sealed class VirtualAudio : IAudio
 
     internal bool IsDisposed => disposed;
 
-    internal VirtualAudio(VirtualAudioSystem system, VirtualAudioChannel channel,
+    internal VirtualAudio(VirtualAudioSystem system, IPcmChannelSource channel,
         VirtualAudioOutput output, VirtualAudioGroup group)
     {
         this.system = system;

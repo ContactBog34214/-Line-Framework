@@ -391,6 +391,30 @@ public sealed class MiniaudioAudioSystem : VirtualAudioSystem
         return CreateFileChannel(MiniaudioDecodeStream.OpenMemory(data));
     }
 
+    public override IAudioChannel CreateChannel(Stream pcm, AudioFormat format, int channels, int sampleRate)
+    {
+        if (pcm == null)
+            throw new ArgumentNullException(nameof(pcm));
+        if (format != AudioFormat.Float32)
+            throw new NotSupportedException($"不支持的音频格式：{format}（当前仅支持 {AudioFormat.Float32}）。");
+
+        lock (Sync)
+        {
+            if (IsDisposed)
+                throw new ObjectDisposedException(nameof(MiniaudioAudioSystem));
+            MiniaudioChannel channel = new(this, pcm, format, channels, sampleRate);
+            this.channels.Add(channel);
+            return channel;
+        }
+    }
+
+    public override IAudioChannel CreateChannel(byte[] pcm, AudioFormat format, int channels, int sampleRate)
+    {
+        if (pcm == null)
+            throw new ArgumentNullException(nameof(pcm));
+        return CreateChannel(new MemoryStream(pcm, writable: false), format, channels, sampleRate);
+    }
+
     private IAudioChannel CreateFileChannel(MiniaudioDecodeStream decodeStream)
     {
         lock (Sync)

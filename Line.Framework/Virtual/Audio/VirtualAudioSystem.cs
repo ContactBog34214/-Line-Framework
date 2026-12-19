@@ -22,7 +22,7 @@ public class VirtualAudioSystem : IAudioSystem
 
     protected readonly List<VirtualAudioDevice> devices = new();
     protected readonly List<VirtualAudioOutput> outputs = new();
-    protected readonly List<VirtualAudioChannel> channels = new();
+    protected readonly List<IAudioChannel> channels = new();
     private readonly BlockingCollection<Action> postQueue = new();
     private readonly Thread mixThread;
     private readonly Thread postThread;
@@ -254,10 +254,36 @@ public class VirtualAudioSystem : IAudioSystem
             devices.Remove(device);
     }
 
-    internal void RemoveChannel(VirtualAudioChannel channel)
+    public void RemoveChannel(IAudioChannel channel)
     {
         lock (Sync)
             channels.Remove(channel);
+    }
+
+    /// <summary>
+    /// 供各 Channel 实现复用的播放实例创建：校验 Output/Group 归属并挂到树上。
+    /// 调用方需已持有 <see cref="Sync"/> 锁。
+    /// </summary>
+    public VirtualAudio CreateAudioCore(IPcmChannelSource channel, IAudioOutput output, IAudioGroup group)
+    {
+        if (output is not VirtualAudioOutput vOutput || vOutput.System != this)
+            throw new ArgumentException("Output 必须属于同一音频系统。", nameof(output));
+        if (vOutput.IsDisposed)
+            throw new ObjectDisposedException(nameof(IAudioOutput));
+
+        VirtualAudioGroup vGroup = null;
+        if (group != null)
+        {
+            if (group is not VirtualAudioGroup g || g.Output != output)
+                throw new ArgumentException("Group 必须属于同一个 Output。", nameof(group));
+            if (g.IsDisposed)
+                throw new ObjectDisposedException(nameof(IAudioGroup));
+            vGroup = g;
+        }
+
+        VirtualAudio audio = new(this, channel, vOutput, vGroup);
+        vGroup?.AddAudio(audio);
+        return audio;
     }
 
     private void MixLoop()
@@ -301,7 +327,7 @@ public class VirtualAudioSystem : IAudioSystem
     public virtual void Dispose()
     {
         List<VirtualAudioOutput> outs;
-        List<VirtualAudioChannel> chans;
+        List<IAudioChannel> chans;
         List<VirtualAudioDevice> devs;
         lock (Sync)
         {
