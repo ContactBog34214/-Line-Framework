@@ -114,15 +114,6 @@ public sealed class VirtualAudioSystem : IAudioSystem, IAudioSystemLifetime
     }
 
     /// <inheritdoc />
-    public IAudioChannel CreateChannel(string path)
-    {
-        ThrowIfDisposed();
-        var channel = parent.CreateChannel(path);
-        Track(channel);
-        return channel;
-    }
-
-    /// <inheritdoc />
     public IAudioChannel CreateChannel(Stream stream)
     {
         ThrowIfDisposed();

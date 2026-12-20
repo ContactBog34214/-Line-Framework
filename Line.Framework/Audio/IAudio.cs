@@ -9,7 +9,7 @@ namespace Line.Framework.Audio;
 /// 从创建起全程绑定同一个 <see cref="IAudioOutput"/>。
 /// </para>
 /// </summary>
-public interface IAudio : IDisposable
+public interface IAudio : IDisposable, IVariableVolume
 {
     /// <summary>音频数据。</summary>
     IAudioChannel Channel { get; }
@@ -34,9 +34,6 @@ public interface IAudio : IDisposable
     /// （受 Speed/Pitch 影响的是播放速率，不改 Length。）
     /// </summary>
     TimeSpan Length { get; }
-
-    /// <summary>自身音量（0~1）。</summary>
-    DynamicValue<float> Volume { get; }
 
     /// <summary>播放速率倍率（&gt;0，1 = 正常；重采样实现，速度变化自然带变调）。</summary>
     DynamicValue<float> Speed { get; }

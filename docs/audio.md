@@ -33,10 +33,15 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 
 ### 2.1 音量继承（相对增益）
 
-- `IAudioGroup.Volume` 类型 `DynamicValue<float?>`，`null` = 1.0 透传（相对继承），`0` = 静音。
-- `EffectiveVolume(node) = EffectiveVolume(parent) * (node.Volume ?? 1.0f)`。
-- 任一节点音量变化沿子树重算，把新的有效增益下发给后端/混音层（`OnChange` 负责下发）。
-- `IAudioOutput.Volume` 是树根的增益；不再单设 `RootGroup`，Group 直接挂在 Output 下。
+- 音量属性是 `DynamicValue<double>`：`IVolume { DynamicValue<double> Volume { get; } }` /
+  `IVariableVolume : IVolume { new DynamicValue<double> Volume { get; set; } }`。
+  写法：`node.Volume = 1.0d;`（隐式转换为新的 DynamicValue）、`node.Volume.SetValue(0.5d);`、
+  或绑定动态值 `node.Volume = new DynamicValue<double>(() => expr);`；数值读取走 `node.Volume.Value`。
+  0..1 在读取时钳位（NaN 视作 1）。
+- `IAudioGroup.Volume` 默认 1.0 = 1.0 透传（相对继承），`0` = 静音；
+  `EffectiveVolume(node) = EffectiveVolume(parent) * node.Volume`（每次读取时沿父链现算，支持 lambda 绑定）。
+- `IAudioOutput.Volume` 是树根增益；`IAudioDevice.Volume` 在根增益之后按设备叠加；
+  `IAudioInput.Volume` 是采集音量（输入插件之后、电平/入环缓冲之前）；`IAudio.Volume` 是实例自身音量。
 
 ### 2.2 输出路由
 
@@ -93,8 +98,9 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   - **`MiniaudioChannel`**（miniaudio 后端，直接实现 `IAudioChannel` + 混音数据源协议
     `IPcmChannelSource`，不继承 `VirtualAudioChannel`）：`CreateChannel(Stream pcm, …)` /
     `CreateChannel(byte[] pcm, …)` 返回，只包装调用方给出的指定格式 PCM 流；
-  - **文件 Channel**（`MiniaudioFileChannel : MiniaudioChannel`，miniaudio 后端）：`CreateChannel(string path)` /
-    `CreateChannel(Stream)` / `CreateChannel(byte[])` 返回。内部持有一个 `MiniaudioDecodeStream`
+  - **文件 Channel**（`MiniaudioFileChannel : MiniaudioChannel`，miniaudio 后端）：`CreateChannel(Stream)` /
+    `CreateChannel(byte[])`（契约 `IAudioSystem` 只按 Stream / byte[] 创建）；文件路径是 miniaudio 后端自带的便捷方法
+    `MiniaudioAudioSystem.CreateChannel(string path)`。内部持有一个 `MiniaudioDecodeStream`
     （miniaudio 增量解码会话 + 不断增长的 `MemoryStream`）：**随着播放（读取）逐渐把解码出的 float32
     PCM 写进内存流**，不会在创建时整段解码；支持定位/循环（往前 seek 按需解码追赶、已缓冲范围直接跳），
     长度取解码器报告的总帧数。`MiniaudioDecodeStream` 暴露 `DecodedBytes` 可观察解码进度。
@@ -144,7 +150,8 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 
 ### 2.10 DynamicValue 的使用范围
 
-- 用：`Group.Volume`、`Audio.Volume/Speed/Pitch/Loop`、`Output.Volume`、`Device.Volume`、插件参数。
+- 用：`Audio.Speed/Pitch/Loop`、插件参数。
+- 音量不用 DynamicValue：`IAudioDevice` / `IAudioOutput` / `IAudioGroup` / `IAudioAudio` / `IAudioInput` 实现 `IVariableVolume`（double 属性）。
 - 不用：`State`、`Position`、`Length`、`LevelsDb`（只读/高频，直接读或轮询）。
 
 ### 2.11 音频输入（采集）
@@ -174,10 +181,10 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 
 | 接口 | 成员 |
 |---|---|
-| `IAudioSystem : IDisposable` | 设备枚举、`CreateDevice(id, channels, sampleRate, …)`、`CreateChannel(path/Stream/byte[])` 与 PCM 流重载、`CreateOutput(IAudioDevice[])`、插件挂载追踪、`Capabilities`、`MinDb`、事件封送 |
-| `IAudioDevice` | 实际生效 id/声道数/采样率、`State`(Active/Lost)、`Volume`(DynamicValue)、`Lost`/`Recovered`、`Dispose` |
-| `IAudioOutput` | `Devices`(只读)、`Volume`(根增益)、`CreateGroup(parent?)`、`LevelsDb`、`GetLevels(Span<float>)`、`Dispose`（级联树，不碰 Device） |
-| `IAudioGroup` | `Output`(只读)、`Parent`（同 Output 内可改）、`Children`、`Volume`(DynamicValue<float?>)、`EffectiveVolume`、`Audios`（弱集合）、`LevelsDb`、`AddPlugin/RemovePlugin`、`Dispose` |
+| `IAudioSystem : IDisposable` | 设备枚举、`CreateDevice(id, channels, sampleRate, …)`、`CreateChannel(Stream/byte[])` 与 PCM 流重载、`CreateOutput(IAudioDevice[])`、`Capabilities`、`MinDb`、事件封送（文件路径创建是 miniaudio 后端的自有方法） |
+| `IAudioDevice : IVariableVolume` | 实际生效 id/声道数/采样率、`State`(Active/Lost)、`Volume`(DynamicValue<double>)、`Lost`/`Recovered`、`Dispose` |
+| `IAudioOutput : IVariableVolume` | `Devices`(只读)、`Volume`(根增益)、`CreateGroup(parent?)`、`LevelsDb`、`GetLevels(Span<float>)`、`Dispose`（级联树，不碰 Device） |
+| `IAudioGroup : IVariableVolume` | `Output`(只读)、`Parent`（同 Output 内可改）、`Children`、`Volume`(DynamicValue<double>，相对继承)、`EffectiveVolume`、`Audios`（弱集合）、`LevelsDb`、`AddPlugin/RemovePlugin`、`Dispose` |
 | `IAudioChannel` | `Stream`、`Format`、`ChannelCount`、`SampleRate`、`Length`（未知为负值）、`CreateAudio(output, group = null)`、`Dispose`（待释放语义） |
 | `IAudio` | `Channel`、`Output`(只读)、`Group`（同 Output 内可改绑）、`State`、`Position`、`Length`、`Volume/Speed/Pitch/Loop`、`LevelsDb`、`Play/Pause/Stop/Seek`、`OnEnded`、`AddPlugin/RemovePlugin`、`Dispose` |
 | `IAudioPlugin` | `Enabled`、参数、PCM 处理回调（可移植形态）、`Dispose`（自动摘除） |
@@ -198,7 +205,8 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   （源码/头文件/脚本更新或产物不存在时重编），并通过 Content（含 Pack runtime 路径）随输出/包分发；
   产物被 gitignore，不入库。
 - C# 侧：`MiniaudioNative`（P/Invoke）、`MiniaudioDecodeStream`（增量解码会话：按需解一块并追加进
-  `MemoryStream`，对应 `CreateChannel(path/Stream/byte[])` 返回的 `MiniaudioFileChannel`）、
+  `MemoryStream`，对应 `CreateChannel(Stream/byte[])` 返回的 `MiniaudioFileChannel`；文件路径用
+  `MiniaudioAudioSystem.CreateChannel(string path)`）、
   `MiniaudioChannel`（普通 PCM 流 Channel，直接实现 `IAudioChannel` + `IPcmChannelSource`）、
   `MiniaudioAudioSystem`（继承 `SoftwareAudioSystem`，设备回调驱动渲染）、
   `MiniaudioAudioDevice`（打开原生 `ma_device`，f32 交错输出，`RenderNative` → `Output.RenderFor`）、
@@ -347,7 +355,7 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 |---|---|
 | `TAudio : ResourceType`（混管资源 + 设备 + 主音量） | `AudioModule` 持有 `IAudioSystem`；`TAudio` 只产出 `RAudio : IResource`（包装 `IAudioChannel`） |
 | `AudioResource`（资源+控制器合一） | `IAudioChannel`（数据）+ `IAudio.CreateAudio(output, group)`（播放实例） |
-| `MasterVolume` / `Volume` | `IAudioOutput.Volume`（根）/ `IAudioGroup.Volume`（相对继承）/ `IAudio.Volume` |
+| `MasterVolume` / `Volume` | `IAudioOutput.Volume`（根）/ `IAudioGroup.Volume`（相对继承）/ `IAudio.Volume`（属性直接赋值） |
 | `MasterSpeed` / `Speed` / `Pitch` | `IAudio.Speed` / `IAudio.Pitch` + `SpeedPlugin` |
 | `TAudio.Device` / `DeviceIndex` / `ApplyDevice` | `IAudioDevice` + 系统 `CreateDevice`；多后端 `后端:设备名` |
 | `BassManager`（静态全局初始化/弱引用表） | 每个 `IAudioSystem` 实例独立根 + 进程级 `ma_context` 静态引用计数（实现侧） |

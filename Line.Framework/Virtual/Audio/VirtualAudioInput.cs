@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Line.Framework.Audio;
+using Line.Framework.Types;
 
 namespace Line.Framework.Virtual.Audio;
 
@@ -54,6 +55,15 @@ public class VirtualAudioInput : IAudioInput
     }
 
     public int FramesAvailable => ring.FramesAvailable;
+
+    private DynamicValue<double> volume = new(1.0);
+
+    /// <inheritdoc />
+    public DynamicValue<double> Volume
+    {
+        get => volume;
+        set => volume = value ?? new DynamicValue<double>(1.0);
+    }
 
     /// <summary>虚拟输入的测试音频率（Hz，0 = 静音）。仅 <see cref="SoftwareAudioSystem"/> 用。</summary>
     public float ToneFrequency { get; set; }
@@ -254,6 +264,14 @@ public class VirtualAudioInput : IAudioInput
                 continue;
             if (plugin is IPcmAudioPlugin pcm)
                 pcm.Process(work, ChannelCount, SampleRate);
+        }
+
+        // 输入音量（在插件之后、算电平/入环缓冲之前）
+        float inputVol = (float)AudioMath.ReadVolume(volume);
+        if (inputVol != 1f)
+        {
+            for (int i = 0; i < frames * ChannelCount; i++)
+                work[i] *= inputVol;
         }
 
         Array.Clear(peaks);

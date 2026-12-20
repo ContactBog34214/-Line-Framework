@@ -445,8 +445,16 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
         }
     }
 
-    public override IAudioChannel CreateChannel(string path)
+    /// <summary>
+    /// 从文件路径创建文件 Channel（miniaudio 后端自己的便捷方法，不在 <see cref="IAudioSystem"/> 契约里；
+    /// 契约只按 Stream / byte[] 创建）。按需渐进解码文件内容。
+    /// </summary>
+    public IAudioChannel CreateChannel(string path)
     {
+        if (string.IsNullOrEmpty(path))
+            throw new ArgumentException("路径不能为空。", nameof(path));
+        if (!File.Exists(path))
+            throw new FileNotFoundException("找不到音频文件。", path);
         return CreateFileChannel(MiniaudioDecodeStream.OpenFile(path));
     }
 

@@ -1,3 +1,5 @@
+using Line.Framework.Types;
+
 namespace Line.Framework.Audio;
 
 /// <summary>
@@ -10,6 +12,14 @@ public static class AudioMath
 
     /// <summary>长度未知时 <see cref="IAudioChannel.Length"/> 的约定返回值（-1 秒）。</summary>
     public static readonly TimeSpan UnknownLength = TimeSpan.FromSeconds(-1);
+
+    /// <summary>把音量值钳到 0..1（NaN 视作 1）。</summary>
+    public static double ClampVolume(double value) =>
+        double.IsNaN(value) ? 1.0 : Math.Clamp(value, 0.0, 1.0);
+
+    /// <summary>读取一个音量 DynamicValue 并钳到 0..1（null 视作 1）。</summary>
+    public static double ReadVolume(DynamicValue<double> volume) =>
+        volume == null ? 1.0 : ClampVolume(volume.Value);
 
     /// <summary>时长是否可知（非负）。</summary>
     public static bool IsLengthKnown(TimeSpan length) => length >= TimeSpan.Zero;

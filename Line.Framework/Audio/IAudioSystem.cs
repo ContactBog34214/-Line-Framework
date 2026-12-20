@@ -40,9 +40,6 @@ public interface IAudioSystem : IDisposable
     /// </summary>
     IAudioInput CreateInput(AudioDeviceCreateInfo info = null);
 
-    /// <summary>从文件路径创建音频数据（Channel）：解码为内存 PCM 流。</summary>
-    IAudioChannel CreateChannel(string path);
-
     /// <summary>从（编码过的）音频流创建 Channel：解码为内存 PCM 流。</summary>
     IAudioChannel CreateChannel(Stream stream);
 

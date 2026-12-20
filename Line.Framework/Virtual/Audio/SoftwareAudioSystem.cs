@@ -169,16 +169,6 @@ public class SoftwareAudioSystem : IAudioSystem, IAudioSystemLifetime
             inputs.Remove(input);
     }
 
-    public virtual IAudioChannel CreateChannel(string path)
-    {
-        if (string.IsNullOrEmpty(path))
-            throw new ArgumentException("路径不能为空。", nameof(path));
-        if (!File.Exists(path))
-            throw new FileNotFoundException("找不到音频文件。", path);
-        using var fs = File.OpenRead(path);
-        return CreateChannel(fs);
-    }
-
     public virtual IAudioChannel CreateChannel(Stream stream)
     {
         if (stream == null)
