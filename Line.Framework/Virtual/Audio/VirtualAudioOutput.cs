@@ -1,6 +1,4 @@
 using Line.Framework.Audio;
-using Line.Framework.Types;
-
 namespace Line.Framework.Virtual.Audio;
 
 /// <summary>
@@ -25,7 +23,14 @@ public sealed class VirtualAudioOutput : IAudioOutput
 
     public int SampleRate { get; }
 
-    public DynamicValue<float> Volume { get; } = new(1f);
+    private double volume = 1.0;
+
+    /// <inheritdoc />
+    public double Volume
+    {
+        get => volume;
+        set => volume = double.IsNaN(value) ? 1.0 : Math.Clamp(value, 0.0, 1.0);
+    }
 
     public IReadOnlyList<float> LevelsDb
     {
@@ -199,22 +204,23 @@ public sealed class VirtualAudioOutput : IAudioOutput
                     buffer[consumed..needed].Clear();
 
                 // 每个设备自己的音量：在出队后乘上，与共享混音/其它设备互不影响。
-                float devGain = DeviceVolume(index);
-                if (devGain != 1f)
+                double devGain = DeviceVolume(index);
+                if (devGain != 1.0)
                 {
+                    float g = (float)devGain;
                     for (int i = 0; i < needed; i++)
-                        buffer[i] *= devGain;
+                        buffer[i] *= g;
                 }
             }
         }
     }
 
-    private static float ClampGain(float v) => float.IsNaN(v) ? 1f : Math.Clamp(v, 0f, 1f);
+    private static double ClampGain(double v) => double.IsNaN(v) ? 1.0 : Math.Clamp(v, 0.0, 1.0);
 
-    private float DeviceVolume(int index)
+    private double DeviceVolume(int index)
     {
         var d = devices[index];
-        return d != null ? ClampGain(d.Volume.Value) : 1f;
+        return d != null ? ClampGain(d.Volume) : 1.0;
     }
 
     private int PickClockIndex()
@@ -273,10 +279,10 @@ public sealed class VirtualAudioOutput : IAudioOutput
         foreach (var g in rootGroups.ToArray())
             g.MixInto(scratch, frames, SampleRate);
 
-        float gain = ClampGain(Volume.Value);
+        double gain = ClampGain(Volume);
         // 单设备 / 时钟设备：Output 根增益 × 该设备音量（设备级输出音量叠加在根增益之后）
-        float devGain = applyDeviceVolume ? DeviceVolume(clockIndex) : 1f;
-        float totalGain = gain * devGain;
+        double devGain = applyDeviceVolume ? DeviceVolume(clockIndex) : 1.0;
+        float totalGain = (float)(gain * devGain);
 
         Array.Clear(peaks);
         for (int f = 0; f < frames; f++)

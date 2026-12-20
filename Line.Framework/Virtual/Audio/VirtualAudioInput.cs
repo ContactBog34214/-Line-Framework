@@ -55,6 +55,15 @@ public class VirtualAudioInput : IAudioInput
 
     public int FramesAvailable => ring.FramesAvailable;
 
+    private double volume = 1.0;
+
+    /// <inheritdoc />
+    public double Volume
+    {
+        get => volume;
+        set => volume = double.IsNaN(value) ? 1.0 : Math.Clamp(value, 0.0, 1.0);
+    }
+
     /// <summary>虚拟输入的测试音频率（Hz，0 = 静音）。仅 <see cref="SoftwareAudioSystem"/> 用。</summary>
     public float ToneFrequency { get; set; }
 
@@ -254,6 +263,14 @@ public class VirtualAudioInput : IAudioInput
                 continue;
             if (plugin is IPcmAudioPlugin pcm)
                 pcm.Process(work, ChannelCount, SampleRate);
+        }
+
+        // 输入音量（在插件之后、算电平/入环缓冲之前）
+        float inputVol = (float)(double.IsNaN(volume) ? 1.0 : Math.Clamp(volume, 0.0, 1.0));
+        if (inputVol != 1f)
+        {
+            for (int i = 0; i < frames * ChannelCount; i++)
+                work[i] *= inputVol;
         }
 
         Array.Clear(peaks);

@@ -1,14 +1,12 @@
-using Line.Framework.Types;
-
 namespace Line.Framework.Audio;
 
 /// <summary>
-/// 总线节点：可嵌套父子；<see cref="Volume"/> 为 null 时按相对继承（= 1.0 透传父级）。
+/// 总线节点：可嵌套父子；<see cref="Volume"/> 是相对增益（默认 1.0，有效增益沿父链相乘）。
 /// <para>
 /// 创建时归属某个 Output，<see cref="Output"/> 只读；改父只能在同一个 Output 内。
 /// </para>
 /// </summary>
-public interface IAudioGroup : IDisposable
+public interface IAudioGroup : IDisposable, IVariableVolume
 {
     /// <summary>所属输出端（只读）。</summary>
     IAudioOutput Output { get; }
@@ -20,11 +18,6 @@ public interface IAudioGroup : IDisposable
 
     /// <summary>子 Group。</summary>
     IReadOnlyList<IAudioGroup> Children { get; }
-
-    /// <summary>
-    /// 本节点音量（0~1），null = 相对继承（= 1.0 透传）。
-    /// </summary>
-    DynamicValue<float?> Volume { get; }
 
     /// <summary>沿父链相乘后的有效增益。</summary>
     float EffectiveVolume { get; }

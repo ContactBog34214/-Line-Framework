@@ -14,7 +14,7 @@ namespace Line.Framework.Audio;
 /// 设备丢失期间 <see cref="State"/> 为 <see cref="AudioDeviceState.Lost"/>，环缓冲里已有数据仍可读出。
 /// </para>
 /// </summary>
-public interface IAudioInput : IDisposable
+public interface IAudioInput : IDisposable, IVariableVolume
 {
     /// <summary>所属音频系统。</summary>
     IAudioSystem System { get; }

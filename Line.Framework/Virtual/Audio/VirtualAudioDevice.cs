@@ -1,6 +1,4 @@
 using Line.Framework.Audio;
-using Line.Framework.Types;
-
 namespace Line.Framework.Virtual.Audio;
 
 /// <summary>
@@ -23,7 +21,14 @@ public class VirtualAudioDevice : IAudioDevice
     /// <summary>设备当前是否处于丢失态（派生后端判断用）。</summary>
     protected bool IsLost => State == AudioDeviceState.Lost;
 
-    public DynamicValue<float> Volume { get; } = new(1f);
+    private double volume = 1.0;
+
+    /// <inheritdoc />
+    public double Volume
+    {
+        get => volume;
+        set => volume = double.IsNaN(value) ? 1.0 : Math.Clamp(value, 0.0, 1.0);
+    }
 
     public event Action<IAudioDevice> Lost;
 

@@ -1144,7 +1144,7 @@ void main()
                 input.SampleRate
             );
             var a = ch.CreateAudio(audioSession.Output, audioSession.Group);
-            a.Volume.SetValue(0.6f);
+            a.Volume = 0.6d;
             a.Play();
             loopbackChannel = ch;
             loopbackAudio = a;
@@ -2165,7 +2165,7 @@ void main()
             }
 
             var output = system.CreateOutput(session.Devices.ToArray());
-            output.Volume.SetValue(0.8f);
+            output.Volume = 0.8d;
             var group = output.CreateGroup();
             var channel = system.CreateChannel(new MemoryStream(audioBytes));
             var audio = channel.CreateAudio(output, group);

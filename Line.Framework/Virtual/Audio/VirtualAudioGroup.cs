@@ -20,6 +20,7 @@ public sealed class VirtualAudioGroup : IAudioGroup
     private readonly float[] peaks;
     private float[] scratch = [];
 
+    private double volume = 1.0;
     private volatile float effectiveVolume = 1f;
     private bool disposed;
 
@@ -28,15 +29,6 @@ public sealed class VirtualAudioGroup : IAudioGroup
         this.system = system;
         this.output = output;
         peaks = new float[output.ChannelCount];
-        Volume = new DynamicValue<float?>((float?)null);
-        Volume.OnChange += _ =>
-        {
-            lock (system.Sync)
-            {
-                if (!disposed)
-                    RecalculateEffectiveVolume();
-            }
-        };
         AttachToParent(parent);
     }
 
@@ -93,7 +85,23 @@ public sealed class VirtualAudioGroup : IAudioGroup
         }
     }
 
-    public DynamicValue<float?> Volume { get; }
+    /// <inheritdoc />
+    public double Volume
+    {
+        get => volume;
+        set
+        {
+            double v = double.IsNaN(value) ? 1.0 : Math.Clamp(value, 0.0, 1.0);
+            if (v == volume)
+                return;
+            volume = v;
+            lock (system.Sync)
+            {
+                if (!disposed)
+                    RecalculateEffectiveVolume();
+            }
+        }
+    }
 
     public float EffectiveVolume => effectiveVolume;
 
@@ -251,9 +259,9 @@ public sealed class VirtualAudioGroup : IAudioGroup
 
     private void RecalculateEffectiveVolume()
     {
-        float own = Math.Clamp(Volume.Value ?? 1f, 0f, 1f);
+        double own = double.IsNaN(volume) ? 1.0 : Math.Clamp(volume, 0.0, 1.0);
         float parentEffective = parent?.effectiveVolume ?? 1f;
-        effectiveVolume = parentEffective * own;
+        effectiveVolume = (float)(parentEffective * own);
         foreach (var child in children)
             child.RecalculateEffectiveVolume();
     }
@@ -298,7 +306,7 @@ public sealed class VirtualAudioGroup : IAudioGroup
                 pcm.Process(scratch.AsSpan(0, needed), ch, output.SampleRate);
         }
 
-        float gain = Math.Clamp(Volume.Value ?? 1f, 0f, 1f);
+        float gain = (float)(double.IsNaN(volume) ? 1.0 : Math.Clamp(volume, 0.0, 1.0));
         Array.Clear(peaks);
         for (int f = 0; f < frames; f++)
         {

@@ -1,8 +1,7 @@
 using System.Runtime.InteropServices;
 using Line.Framework.Audio;
-using Line.Framework.Audio.Plugins;
 using Line.Framework.Types;
-
+using Line.Framework.Audio.Plugins;
 namespace Line.Framework.Virtual.Audio;
 
 /// <summary>
@@ -11,6 +10,15 @@ namespace Line.Framework.Virtual.Audio;
 /// </summary>
 public sealed class VirtualAudio : IAudio
 {
+    private double volume = 1.0;
+
+    /// <inheritdoc />
+    public double Volume
+    {
+        get => volume;
+        set => volume = double.IsNaN(value) ? 1.0 : Math.Clamp(value, 0.0, 1.0);
+    }
+
     private readonly SoftwareAudioSystem system;
     private readonly IPcmChannelSource channel;
     private readonly VirtualAudioOutput output;
@@ -85,7 +93,6 @@ public sealed class VirtualAudio : IAudio
 
     public TimeSpan Length => channel.Length;
 
-    public DynamicValue<float> Volume { get; } = new(1f);
 
     public DynamicValue<float> Speed { get; } = new(1f);
 
@@ -373,7 +380,7 @@ public sealed class VirtualAudio : IAudio
         }
 
         // 自身音量
-        float gain = Math.Clamp(Volume.Value, 0f, 1f);
+        float gain = (float)volume;
         Array.Clear(peaks);
         for (int f = 0; f < rendered; f++)
         {
