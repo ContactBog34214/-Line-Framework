@@ -196,6 +196,17 @@ void main()
 
         protected override void RenderCore(ReadOnlySpan<Vertex> vertices, IRenderTarget target)
         {
+            DrawVerticesCore(vertices, target);
+        }
+
+        /// <summary>
+        /// 把顶点清单画到 <paramref name="target"/>（清屏 + 分批提交，不含交换）。
+        /// <para>
+        /// 供子类在自定义路径里复用（例如 UI 渲染器先画到离屏材质再呈现到交换链）。
+        /// </para>
+        /// </summary>
+        protected void DrawVerticesCore(ReadOnlySpan<Vertex> vertices, IRenderTarget target)
+        {
             // 目标是基类解析好的（非 null），交换由基类负责。
             uint width = target.Width;
             uint height = target.Height;

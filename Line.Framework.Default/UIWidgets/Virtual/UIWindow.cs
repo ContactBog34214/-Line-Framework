@@ -231,7 +231,7 @@ void main()
         lock (LiveGate)
             LiveWindows.Add(new WeakReference<UIWindow>(this));
 
-        Root = new UIContainer { Name = $"{Name}.Root", TouchMode = TouchMode.Children };
+        Root = new UIRootContainer { Name = $"{Name}.Root" };
         nestedArena = new ArenaWriter(nestedVertices);
 
         // 嵌套应用直接使用这个 InputManager 即可；事件由父 UI 的原始事件流
@@ -253,8 +253,10 @@ void main()
         // 换算成本窗口逻辑坐标后送入 nestedInput，再从这里下沉到各级控件。
         // 嵌套处理器最终用的是“本窗口 UI 空间”（logical × materialScale），
         // 所以入口要按 materialScale 换算；该值在 EnsureSwapchain 里更新。
+        // 嵌套 Root 的输入来源是本窗口的 InputManager（WindowInputBridge 换算后送入）。
+        Root.SourceIM = nestedInput;
+        Root.ConnectInput(nestedInput, materialScale);
         rootUiInput = Root.Input.UIManager;
-        rootUiInput.ConnectTo(nestedInput, materialScale);
 
         // 窗口背景也是一个可以点中的区域（点它才可能获得焦点）。
         TouchMode = TouchMode.All;
@@ -264,7 +266,7 @@ void main()
     /// 嵌套应用的根容器。<b>不属于父 UI 树</b>，由本窗口按自己的逻辑尺寸排版，
     /// 渲染进交换链后缓冲，再作为一张纹理合成回父级。
     /// </summary>
-    public UIContainer Root { get; }
+    public UIRootContainer Root { get; }
 
     /// <summary>
     /// 在本窗口的生命周期内运行一个嵌套应用。
@@ -752,7 +754,7 @@ void main()
 
         Vector2 renderSize = logicalSize * scale;
         materialScale = scale;
-        rootUiInput.IngressScale = scale;
+        Root.IngressScale = scale;
         materialRenderSize = new Vector2(MathF.Max(1f, renderSize.X), MathF.Max(1f, renderSize.Y));
 
         uint needWidth = (uint)MathF.Ceiling(materialRenderSize.X);

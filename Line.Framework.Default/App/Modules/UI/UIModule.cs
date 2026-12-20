@@ -1,5 +1,6 @@
 using System.Numerics;
 using Line.Framework.Default.App.Modules.IO;
+using Line.Framework.Default.IO.Input;
 using Line.Framework.IO;
 using Line.Framework.UI;
 
@@ -27,7 +28,12 @@ namespace Line.Framework.Default.App.Modules.UI
 
         private WindowModule windowModule;
         private InputModule inputModule;
-        private UIInputManager rootInput;
+        private InputManager connectedRootSource;
+
+        // 焦点点击检测挂到「当前输入来源」的指针处理器上（随 Root.SourceIM 换源重挂）。
+        private InputManager pointerSource;
+        private MouseHandler pointerMouse;
+        private TouchHandler pointerTouch;
 
         /// <summary>
         /// 输入门面 —— <b>由 <see cref="InputModule"/> 创建并持有</b>，这里只是转发，
@@ -36,8 +42,8 @@ namespace Line.Framework.Default.App.Modules.UI
         /// </summary>
         public IInputRoot Input => inputModule?.Legacy;
 
-        /// <summary>UI 控件树根节点。</summary>
-        public UIContainer Root { get; private set; }
+        /// <summary>UI 控件树根节点（<see cref="UIRootContainer"/>：输入来源可指定、带焦点请求队列）。</summary>
+        public UIRootContainer Root { get; private set; }
 
         /// <summary>
         /// UI 空间尺寸 = 窗口逻辑尺寸 × <see cref="Scale"/>。
@@ -74,8 +80,7 @@ namespace Line.Framework.Default.App.Modules.UI
                 if (inputModule != null)
                     inputModule.Scale = value;
 
-                if (rootInput != null)
-                    rootInput.IngressScale = value;
+                SyncRootInput();
             }
         }
 
@@ -176,20 +181,14 @@ namespace Line.Framework.Default.App.Modules.UI
             inputModule.Scale = scale;
 
             // 根容器：自身不画内容，尺寸每帧由渲染模块传入。
-            // TouchMode 设成 Children —— 根不是可点区域，否则“点在空白处”
-            // 会命中根节点并让焦点永远不为空。
-            Root = new UIContainer { Name = "root", TouchMode = TouchMode.Children };
+            // 用 UIRootContainer：SourceIM 可指定输入来源（null 时默认来自 InputModule）；
+            // 焦点请求队列也在它身上（渲染线程按根消费）。
+            Root = new UIRootContainer { Name = "root" };
             Root.PropagateRootInput(Input);
 
-            // UI 自己的输入树：根节点接到 InputModule 的根管理器，
+            // UI 自己的输入树：根节点接到输入来源（InputModule.Input 或 Root.SourceIM），
             // 之后事件沿父/子 UIInputManager 逐级下沉。
-            rootInput = Root.Input.UIManager;
-            // 相对鼠标模式下事件自带的绝对坐标不可用，用根处理器累积的位置。
-            rootInput.ConnectTo(
-                inputModule.Input,
-                inputModule.Scale,
-                () => inputModule.Legacy.CursorPosition
-            );
+            SyncRootInput();
 
             propagatedCoordinateScale = RootCoordinateScale;
 
@@ -212,22 +211,7 @@ namespace Line.Framework.Default.App.Modules.UI
             // <b>在抬起时判定，而不是按下时</b>：拖动（例如滚动文本视图）
             // 不应该顺手抢走焦点。只有“按下到抬起位移很小”的点击才转移焦点，
             // 判定用的坐标取按下点，避免抬起时已经滑出目标控件。
-            Input.CursorDown += cursor =>
-            {
-                pointerDown = true;
-                pointerDownPosition = cursor.Position;
-            };
-
-            Input.CursorUp += cursor =>
-            {
-                if (!pointerDown)
-                    return;
-
-                pointerDown = false;
-
-                if (Vector2.Distance(cursor.Position, pointerDownPosition) <= FocusClickSlop)
-                    RequestFocus(pointerDownPosition);
-            };
+            HookPointerSource(inputModule.Input);
 
             Log.Debug($"[UIModule] ready: scale={scale}, uiSize={RootSize.X}x{RootSize.Y}");
         }
@@ -258,27 +242,105 @@ namespace Line.Framework.Default.App.Modules.UI
         private bool pointerDown;
         private Vector2 pointerDownPosition;
 
-        // ---- 焦点请求：事件线程写入，渲染线程消费 ----
-        // 用「序号 + 拆分坐标」而不是直接共享一个 Vector2：
-        // Vector2 是 8 字节结构，跨线程写入不保证原子（可能读到半个新值），
-        // 而 float 字段的写入是原子的。
-        private volatile int focusRequestSeq;
-        private int focusConsumedSeq;
-        private volatile float focusRequestX;
-        private volatile float focusRequestY;
+        /// <summary>
+        /// 把根容器的输入接到 Root.SourceIM ?? inputModule.Input（换源自动重连）。
+        /// <para>
+        /// <see cref="UIRootContainer.SourceIM"/> 为 null 时来源是 <see cref="InputModule.Input"/>
+        /// （默认路径）；非 null 时改用指定来源（指针位置提供者此时不注入——由事件自带坐标）。
+        /// </para>
+        /// </summary>
+        private void SyncRootInput()
+        {
+            if (Root == null || inputModule == null)
+                return;
+
+            var source = Root.SourceIM ?? inputModule.Input;
+            if (!ReferenceEquals(source, connectedRootSource))
+            {
+                connectedRootSource = source;
+                Func<Vector2?> pointer =
+                    ReferenceEquals(source, inputModule.Input)
+                        ? () => inputModule.Legacy.CursorPosition
+                        : null;
+                Root.ConnectInput(source, scale, pointer);
+            }
+            else if (Root.IngressScale != scale)
+            {
+                Root.IngressScale = scale;
+            }
+
+            // 焦点点击检测也要跟着输入来源走：换源后把指针处理器重挂到新来源。
+            HookPointerSource(source);
+        }
 
         /// <summary>
-        /// 请求把输入焦点交给该屏幕坐标处的控件。
+        /// 把焦点点击检测挂到 <paramref name="source"/> 的鼠标/触摸处理器上（换源自动重挂）。
+        /// <para>来源没有挂指针处理器时跳过（无法产生点击，焦点可由调用方直接 RequestFocus）。</para>
+        /// </summary>
+        private void HookPointerSource(InputManager source)
+        {
+            if (ReferenceEquals(pointerSource, source))
+                return;
+
+            UnhookPointerSource();
+            pointerSource = source;
+            if (source == null)
+                return;
+
+            if (source.TryGetHandler<MouseHandler>(out var mouse))
+            {
+                pointerMouse = mouse;
+                mouse.CursorDown += HandlePointerDown;
+                mouse.CursorUp += HandlePointerUp;
+            }
+
+            if (source.TryGetHandler<TouchHandler>(out var touch))
+            {
+                pointerTouch = touch;
+                touch.CursorDown += HandlePointerDown;
+                touch.CursorUp += HandlePointerUp;
+            }
+        }
+
+        private void UnhookPointerSource()
+        {
+            if (pointerMouse != null)
+            {
+                pointerMouse.CursorDown -= HandlePointerDown;
+                pointerMouse.CursorUp -= HandlePointerUp;
+                pointerMouse = null;
+            }
+            if (pointerTouch != null)
+            {
+                pointerTouch.CursorDown -= HandlePointerDown;
+                pointerTouch.CursorUp -= HandlePointerUp;
+                pointerTouch = null;
+            }
+            pointerSource = null;
+        }
+
+        private void HandlePointerDown(ICursor cursor)
+        {
+            pointerDown = true;
+            pointerDownPosition = cursor.Position;
+        }
+
+        private void HandlePointerUp(ICursor cursor)
+        {
+            if (!pointerDown)
+                return;
+
+            pointerDown = false;
+
+            if (Vector2.Distance(cursor.Position, pointerDownPosition) <= FocusClickSlop)
+                RequestFocus(pointerDownPosition);
+        }
+
+        /// <summary>
+        /// 请求把输入焦点交给该屏幕坐标处的控件（转发给 <see cref="Root"/> 的队列）。
         /// <para>任何线程可调用；真正的命中测试发生在渲染线程的下一帧开头。</para>
         /// </summary>
-        public void RequestFocus(Vector2 point)
-        {
-            focusRequestX = point.X;
-            focusRequestY = point.Y;
-
-            // 最后写序号：保证读到新序号的消费者一定也读到新坐标。
-            focusRequestSeq = focusRequestSeq + 1;
-        }
+        public void RequestFocus(Vector2 point) => Root?.RequestFocus(point);
 
         /// <summary>
         /// 取出待处理的焦点请求（只取最新的一个）。
@@ -286,16 +348,10 @@ namespace Line.Framework.Default.App.Modules.UI
         /// </summary>
         public bool TryConsumeFocusRequest(out Vector2 point)
         {
-            int seq = focusRequestSeq;
-            if (seq == focusConsumedSeq)
-            {
-                point = default;
-                return false;
-            }
-
-            focusConsumedSeq = seq;
-            point = new Vector2(focusRequestX, focusRequestY);
-            return true;
+            if (Root != null)
+                return Root.TryConsumeFocusRequest(out point);
+            point = default;
+            return false;
         }
 
         /// <summary>
@@ -305,6 +361,9 @@ namespace Line.Framework.Default.App.Modules.UI
         /// </summary>
         public void RaiseRender(double milliseconds)
         {
+            // 输入来源可能被换过（Root.SourceIM）：每帧比对一次引用，换源即重连。
+            SyncRootInput();
+
             // 坐标倍数按帧校验：`Root.Scale` 可以被赋值成<b>另一个</b>
             // DynamicValue 实例（`ui.Root.Scale = 0.8f` 走的就是隐式转换），
             // 那种情况下 Init 里挂的 OnChange 再也收不到通知，
@@ -340,8 +399,9 @@ namespace Line.Framework.Default.App.Modules.UI
 
         protected override void OnDispose()
         {
-            rootInput?.Disconnect();
-            rootInput = null;
+            UnhookPointerSource();
+            Root?.DisconnectInput();
+            connectedRootSource = null;
             Root?.Dispose();
             Root = null;
             inputModule = null;
