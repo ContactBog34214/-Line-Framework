@@ -10,13 +10,13 @@ namespace Line.Framework.Virtual.Audio;
 /// </summary>
 public sealed class VirtualAudio : IAudio
 {
-    private double volume = 1.0;
+    private DynamicValue<double> volume = new(1.0);
 
     /// <inheritdoc />
-    public double Volume
+    public DynamicValue<double> Volume
     {
         get => volume;
-        set => volume = double.IsNaN(value) ? 1.0 : Math.Clamp(value, 0.0, 1.0);
+        set => volume = value ?? new DynamicValue<double>(1.0);
     }
 
     private readonly SoftwareAudioSystem system;
@@ -380,7 +380,7 @@ public sealed class VirtualAudio : IAudio
         }
 
         // 自身音量
-        float gain = (float)volume;
+        float gain = (float)AudioMath.ReadVolume(volume);
         Array.Clear(peaks);
         for (int f = 0; f < rendered; f++)
         {

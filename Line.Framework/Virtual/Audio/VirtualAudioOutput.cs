@@ -1,4 +1,5 @@
 using Line.Framework.Audio;
+using Line.Framework.Types;
 namespace Line.Framework.Virtual.Audio;
 
 /// <summary>
@@ -23,13 +24,13 @@ public sealed class VirtualAudioOutput : IAudioOutput
 
     public int SampleRate { get; }
 
-    private double volume = 1.0;
+    private DynamicValue<double> volume = new(1.0);
 
     /// <inheritdoc />
-    public double Volume
+    public DynamicValue<double> Volume
     {
         get => volume;
-        set => volume = double.IsNaN(value) ? 1.0 : Math.Clamp(value, 0.0, 1.0);
+        set => volume = value ?? new DynamicValue<double>(1.0);
     }
 
     public IReadOnlyList<float> LevelsDb
@@ -220,7 +221,7 @@ public sealed class VirtualAudioOutput : IAudioOutput
     private double DeviceVolume(int index)
     {
         var d = devices[index];
-        return d != null ? ClampGain(d.Volume) : 1.0;
+        return d != null ? AudioMath.ReadVolume(d.Volume) : 1.0;
     }
 
     private int PickClockIndex()
@@ -279,7 +280,7 @@ public sealed class VirtualAudioOutput : IAudioOutput
         foreach (var g in rootGroups.ToArray())
             g.MixInto(scratch, frames, SampleRate);
 
-        double gain = ClampGain(Volume);
+        double gain = AudioMath.ReadVolume(volume);
         // 单设备 / 时钟设备：Output 根增益 × 该设备音量（设备级输出音量叠加在根增益之后）
         double devGain = applyDeviceVolume ? DeviceVolume(clockIndex) : 1.0;
         float totalGain = (float)(gain * devGain);

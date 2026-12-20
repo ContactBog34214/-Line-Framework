@@ -20,8 +20,7 @@ public sealed class VirtualAudioGroup : IAudioGroup
     private readonly float[] peaks;
     private float[] scratch = [];
 
-    private double volume = 1.0;
-    private volatile float effectiveVolume = 1f;
+    private DynamicValue<double> volume = new(1.0);
     private bool disposed;
 
     public VirtualAudioGroup(SoftwareAudioSystem system, VirtualAudioOutput output, VirtualAudioGroup parent)
@@ -65,7 +64,6 @@ public sealed class VirtualAudioGroup : IAudioGroup
 
                 DetachFromParent();
                 AttachToParent(target);
-                RecalculateEffectiveVolume();
             }
         }
     }
@@ -86,24 +84,22 @@ public sealed class VirtualAudioGroup : IAudioGroup
     }
 
     /// <inheritdoc />
-    public double Volume
+    public DynamicValue<double> Volume
     {
         get => volume;
-        set
-        {
-            double v = double.IsNaN(value) ? 1.0 : Math.Clamp(value, 0.0, 1.0);
-            if (v == volume)
-                return;
-            volume = v;
-            lock (system.Sync)
-            {
-                if (!disposed)
-                    RecalculateEffectiveVolume();
-            }
-        }
+        set => volume = value ?? new DynamicValue<double>(1.0);
     }
 
-    public float EffectiveVolume => effectiveVolume;
+    /// <summary>沿父链相乘后的有效增益（每次读取时现算，支持 lambda 型 DynamicValue）。</summary>
+    public float EffectiveVolume
+    {
+        get
+        {
+            double own = AudioMath.ReadVolume(volume);
+            double parentEffective = parent != null ? parent.EffectiveVolume : 1.0;
+            return (float)(parentEffective * own);
+        }
+    }
 
     public int ChannelCount => output.ChannelCount;
 
@@ -257,14 +253,6 @@ public sealed class VirtualAudioGroup : IAudioGroup
         }
     }
 
-    private void RecalculateEffectiveVolume()
-    {
-        double own = double.IsNaN(volume) ? 1.0 : Math.Clamp(volume, 0.0, 1.0);
-        float parentEffective = parent?.effectiveVolume ?? 1f;
-        effectiveVolume = (float)(parentEffective * own);
-        foreach (var child in children)
-            child.RecalculateEffectiveVolume();
-    }
 
     /// <summary>
     /// 混音一个时钟步：汇总子 Group 与 Audio、过自身插件与增益、记录自身峰值，
@@ -306,7 +294,7 @@ public sealed class VirtualAudioGroup : IAudioGroup
                 pcm.Process(scratch.AsSpan(0, needed), ch, output.SampleRate);
         }
 
-        float gain = (float)(double.IsNaN(volume) ? 1.0 : Math.Clamp(volume, 0.0, 1.0));
+        float gain = (float)AudioMath.ReadVolume(volume);
         Array.Clear(peaks);
         for (int f = 0; f < frames; f++)
         {

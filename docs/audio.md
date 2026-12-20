@@ -33,10 +33,13 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 
 ### 2.1 音量继承（相对增益）
 
-- 音量统一用 `IVariableVolume`（`IVolume { double Volume { get; } }` / `IVariableVolume { double Volume { get; set; } }`），
-  直接赋值：`node.Volume = 1.0d;`（0..1，越界/NaN 钳位）。
+- 音量属性是 `DynamicValue<double>`：`IVolume { DynamicValue<double> Volume { get; } }` /
+  `IVariableVolume : IVolume { new DynamicValue<double> Volume { get; set; } }`。
+  写法：`node.Volume = 1.0d;`（隐式转换为新的 DynamicValue）、`node.Volume.SetValue(0.5d);`、
+  或绑定动态值 `node.Volume = new DynamicValue<double>(() => expr);`；数值读取走 `node.Volume.Value`。
+  0..1 在读取时钳位（NaN 视作 1）。
 - `IAudioGroup.Volume` 默认 1.0 = 1.0 透传（相对继承），`0` = 静音；
-  `EffectiveVolume(node) = EffectiveVolume(parent) * node.Volume`（setter 内沿子树重算）。
+  `EffectiveVolume(node) = EffectiveVolume(parent) * node.Volume`（每次读取时沿父链现算，支持 lambda 绑定）。
 - `IAudioOutput.Volume` 是树根增益；`IAudioDevice.Volume` 在根增益之后按设备叠加；
   `IAudioInput.Volume` 是采集音量（输入插件之后、电平/入环缓冲之前）；`IAudio.Volume` 是实例自身音量。
 
@@ -179,9 +182,9 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 | 接口 | 成员 |
 |---|---|
 | `IAudioSystem : IDisposable` | 设备枚举、`CreateDevice(id, channels, sampleRate, …)`、`CreateChannel(Stream/byte[])` 与 PCM 流重载、`CreateOutput(IAudioDevice[])`、`Capabilities`、`MinDb`、事件封送（文件路径创建是 miniaudio 后端的自有方法） |
-| `IAudioDevice : IVariableVolume` | 实际生效 id/声道数/采样率、`State`(Active/Lost)、`Volume`(double)、`Lost`/`Recovered`、`Dispose` |
+| `IAudioDevice : IVariableVolume` | 实际生效 id/声道数/采样率、`State`(Active/Lost)、`Volume`(DynamicValue<double>)、`Lost`/`Recovered`、`Dispose` |
 | `IAudioOutput : IVariableVolume` | `Devices`(只读)、`Volume`(根增益)、`CreateGroup(parent?)`、`LevelsDb`、`GetLevels(Span<float>)`、`Dispose`（级联树，不碰 Device） |
-| `IAudioGroup : IVariableVolume` | `Output`(只读)、`Parent`（同 Output 内可改）、`Children`、`Volume`(double，相对继承)、`EffectiveVolume`、`Audios`（弱集合）、`LevelsDb`、`AddPlugin/RemovePlugin`、`Dispose` |
+| `IAudioGroup : IVariableVolume` | `Output`(只读)、`Parent`（同 Output 内可改）、`Children`、`Volume`(DynamicValue<double>，相对继承)、`EffectiveVolume`、`Audios`（弱集合）、`LevelsDb`、`AddPlugin/RemovePlugin`、`Dispose` |
 | `IAudioChannel` | `Stream`、`Format`、`ChannelCount`、`SampleRate`、`Length`（未知为负值）、`CreateAudio(output, group = null)`、`Dispose`（待释放语义） |
 | `IAudio` | `Channel`、`Output`(只读)、`Group`（同 Output 内可改绑）、`State`、`Position`、`Length`、`Volume/Speed/Pitch/Loop`、`LevelsDb`、`Play/Pause/Stop/Seek`、`OnEnded`、`AddPlugin/RemovePlugin`、`Dispose` |
 | `IAudioPlugin` | `Enabled`、参数、PCM 处理回调（可移植形态）、`Dispose`（自动摘除） |

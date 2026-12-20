@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Line.Framework.Audio;
+using Line.Framework.Types;
 
 namespace Line.Framework.Virtual.Audio;
 
@@ -55,13 +56,13 @@ public class VirtualAudioInput : IAudioInput
 
     public int FramesAvailable => ring.FramesAvailable;
 
-    private double volume = 1.0;
+    private DynamicValue<double> volume = new(1.0);
 
     /// <inheritdoc />
-    public double Volume
+    public DynamicValue<double> Volume
     {
         get => volume;
-        set => volume = double.IsNaN(value) ? 1.0 : Math.Clamp(value, 0.0, 1.0);
+        set => volume = value ?? new DynamicValue<double>(1.0);
     }
 
     /// <summary>虚拟输入的测试音频率（Hz，0 = 静音）。仅 <see cref="SoftwareAudioSystem"/> 用。</summary>
@@ -266,7 +267,7 @@ public class VirtualAudioInput : IAudioInput
         }
 
         // 输入音量（在插件之后、算电平/入环缓冲之前）
-        float inputVol = (float)(double.IsNaN(volume) ? 1.0 : Math.Clamp(volume, 0.0, 1.0));
+        float inputVol = (float)AudioMath.ReadVolume(volume);
         if (inputVol != 1f)
         {
             for (int i = 0; i < frames * ChannelCount; i++)
