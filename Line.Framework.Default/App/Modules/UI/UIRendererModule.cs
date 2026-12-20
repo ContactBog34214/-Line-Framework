@@ -28,10 +28,10 @@ namespace Line.Framework.Default.App.Modules.UI
     /// </para>
     /// <para>
     /// <b>交换链呈现管线</b>（类似三缓冲）：
-    /// 1) 先把这一帧画面渲染到一张<b>离屏材质</b>（两张材质轮流写）；
+    /// 1) 先把这一帧画面渲染到一张<b>离屏材质</b>（3 个槽位轮转写）；
     /// 2) 再把「最近画完的那张材质」blit 到交换链当前后缓冲，然后 <see cref="ISwapchain.Swap"/>；
-    /// 3) 交换<b>不等待</b>——提交时取得 fence，下一帧开头若 fence 尚未完成就<b>跳过整帧</b>
-    ///    （既不渲染也不交换）；被呈现的材质在呈现期间不会被下一帧改写（写的是另一张）。
+    /// 3) 交换<b>不等待</b>——每个槽位记最近一次使用它的提交 fence，只有要写回的槽位
+    ///    仍未完成时才跳过本帧；被呈现的材质在呈现期间不会被下一帧改写（写的是别的槽位）。
     /// </para>
     /// <para>
     /// <b>arena 就是基类的 frameCache</b>：<c>BuildFrame</c> 拿到的 <c>List&lt;Vertex&gt;</c>
@@ -117,32 +117,39 @@ namespace Line.Framework.Default.App.Modules.UI
             return state;
         }
 
-        // ===================== 交换链呈现（两张离屏材质轮流 + fence） =====================
+        // ===================== 交换链呈现（3 槽离屏材质轮转 + fence 护栏，类似三缓冲） =====================
+
+        /// <summary>离屏材质槽：渲染目标、采样集、blit 资源与该槽位最近一次使用的 fence。</summary>
+        private sealed class PresentSlot
+        {
+            public IRenderTarget Target;
+            public IResourceSet SampleSet;
+            public IDeviceBuffer QuadBuffer;
+            public ICommandList BlitCommandList;
+            public IGraphicsFence Fence;
+        }
 
         private sealed class SwapPresentState
         {
+            /// <summary>离屏材质槽数量。3 个槽位让「写本帧」与「呈现上一帧 / 上上帧」互不冲突。</summary>
+            public const int SlotCount = 3;
+
             // 弱引用：调用方释放交换链后，状态能被回收（否则每个曾用过的交换链都会
-            // 永久泄漏两张离屏材质）。主动退役请调 ReleaseSwapchain。
+            // 永久泄漏离屏材质）。主动退役请调 ReleaseSwapchain。
             public WeakReference<ISwapchain> SwapchainRef;
 
             public uint Width;
             public uint Height;
-            public readonly IRenderTarget[] Targets = new IRenderTarget[2];
-            public readonly IResourceSet[] SampleSets = new IResourceSet[2];
+            public readonly PresentSlot[] Slots = new PresentSlot[SlotCount];
 
-            /// <summary>本帧要渲染到的材质槽（0/1 轮流）。</summary>
+            /// <summary>本帧要渲染到的槽位（0/1/2 轮转）。</summary>
             public int WriteIndex;
 
-            /// <summary>最近画完、等待呈现的材质槽；-1 = 还没画过。</summary>
-            public int ReadyIndex = -1;
+            /// <summary>最近画完、等待呈现的槽位；-1 = 还没画过。</summary>
+            public int PresentIndex = -1;
 
-            /// <summary>上一次「渲染 + blit + 交换」提交的 fence；null 视作已完成。</summary>
-            public IGraphicsFence SubmitFence;
-
-            // blit 用的全屏 quad 顶点缓冲与命令列表：每交换链一份。
-            // 多个交换链共用同一份会在前一次提交还没完成时被覆盖/重录。
-            public IDeviceBuffer QuadBuffer;
-            public ICommandList BlitCommandList;
+            // 被替换下来但暂时还没 signal 的旧 fence：等 signal 后再 Dispose。
+            public readonly List<IGraphicsFence> RetiredFences = [];
 
             public ISwapchain Swapchain => SwapchainRef.TryGetTarget(out var sc) ? sc : null;
         }
@@ -220,24 +227,47 @@ namespace Line.Framework.Default.App.Modules.UI
         private void ReleasePresentState(SwapPresentState state)
         {
             // 有在途提交先等它完成，再释放它可能还在读写的资源。
-            try
+            foreach (var slot in state.Slots)
             {
-                if (state.SubmitFence != null && !state.SubmitFence.IsSignaled)
-                    state.SubmitFence.Wait();
+                if (slot?.Fence == null)
+                    continue;
+                try
+                {
+                    if (!slot.Fence.IsSignaled)
+                        slot.Fence.Wait();
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"[UIRenderer] wait present fence failed: {ex}");
+                }
             }
-            catch (Exception ex)
+            foreach (var fence in state.RetiredFences)
             {
-                Log.Error($"[UIRenderer] wait present fence failed: {ex}");
+                try
+                {
+                    if (!fence.IsSignaled)
+                        fence.Wait();
+                }
+                catch { /* 已释放/失败：忽略 */ }
             }
 
             ReleasePresentTargets(state);
-            state.SubmitFence?.Dispose();
-            state.SubmitFence = null;
 
-            state.BlitCommandList?.Dispose();
-            state.BlitCommandList = null;
-            state.QuadBuffer?.Dispose();
-            state.QuadBuffer = null;
+            foreach (var slot in state.Slots)
+            {
+                if (slot == null)
+                    continue;
+                slot.Fence?.Dispose();
+                slot.Fence = null;
+                slot.BlitCommandList?.Dispose();
+                slot.BlitCommandList = null;
+                slot.QuadBuffer?.Dispose();
+                slot.QuadBuffer = null;
+            }
+
+            foreach (var fence in state.RetiredFences)
+                fence.Dispose();
+            state.RetiredFences.Clear();
         }
 
         /// <summary>校验目标格式与管线输出格式一致（不一致的管线绑定会失败或画错）。</summary>
@@ -312,9 +342,8 @@ namespace Line.Framework.Default.App.Modules.UI
 
             var state = GetOrCreatePresentState(swapchain);
 
-            // 上一次交换（提交）还没完成 → 跳过本帧：既不渲染也不交换。
-            if (state.SubmitFence != null && !state.SubmitFence.IsSignaled)
-                return;
+            // 清掉已 signal 的退役 fence（释放旧句柄）。
+            SweepRetiredFences(state);
 
             uint w = target.Width;
             uint h = target.Height;
@@ -322,7 +351,15 @@ namespace Line.Framework.Default.App.Modules.UI
                 return;
 
             EnsurePresentTargets(state, target);
-            if (state.Targets[0] == null || state.Targets[1] == null)
+            if (state.Slots[0]?.Target == null || state.Slots[1]?.Target == null || state.Slots[2]?.Target == null)
+                return;
+
+            int write = state.WriteIndex;
+            var writeSlot = state.Slots[write];
+
+            // 只检查「本帧要写入的槽位」上一次使用（渲染或 blit 读取）是否完成：
+            // 3 个槽位轮转下通常早已 signal，不会像单 fence 整帧跳过那样把帧率砍半。
+            if (writeSlot.Fence != null && !writeSlot.Fence.IsSignaled)
                 return;
 
             Vector2 screen = ReferenceEquals(root, ui?.Root) ? ui.RootSize : new Vector2(w, h);
@@ -333,22 +370,25 @@ namespace Line.Framework.Default.App.Modules.UI
             st.Vertices.Clear();
             ComposeRoot(root, st.Vertices, screen, w, h);
 
-            int write = state.WriteIndex;
-            int present = state.ReadyIndex >= 0 ? state.ReadyIndex : write;
+            int present = state.PresentIndex >= 0 ? state.PresentIndex : write;
+            var presentSlot = state.Slots[present];
 
-            // 1) 本帧画面先渲染到离屏材质 write（写的是上一帧被呈现、现在空闲的那张）。
-            RenderVerticesToTarget(st.Vertices, state.Targets[write], screen);
+            // 1) 本帧画面先渲染到离屏材质 write。
+            RenderVerticesToTarget(st.Vertices, writeSlot.Target, screen);
 
-            // 2) 把「最近画完的材质」（present）blit 到交换链当前后缓冲。
-            var fence = BlitToSwapchainTarget(state, present, swapchain);
+            // 2) 把「最近画完的材质」（present）blit 到交换链当前后缓冲
+            //    （blit 用 writeSlot 的 quad/命令列表 —— 它们上次使用同样由 writeSlot.Fence 保护）。
+            var fence = BlitToSwapchainTarget(writeSlot, presentSlot.SampleSet, swapchain);
 
-            // 3) 推进双缓冲游标：本帧画完的 write 变成下一帧要呈现的材质。
-            state.ReadyIndex = write;
-            state.WriteIndex = 1 - write;
-            state.SubmitFence?.Dispose();
-            state.SubmitFence = fence;
+            // 3) 推进轮转游标：本帧画完的 write 变成下一帧要呈现的材质。
+            state.PresentIndex = write;
+            state.WriteIndex = (write + 1) % SwapPresentState.SlotCount;
 
-            // 4) 交换，不等待；完成与否由 SubmitFence 在下一帧判断。
+            // 4) 本提交同时使用 write（写目标）与 present（blit 读取）两个槽位：两者都记这次 fence，
+            //    保证它们下次被覆盖前等这次提交完成。
+            AssignFence(state, write, present, fence);
+
+            // 5) 交换，不等待。
             swapchain.Swap();
         }
 
@@ -490,8 +530,9 @@ namespace Line.Framework.Default.App.Modules.UI
             if (
                 state.Width == w
                 && state.Height == h
-                && state.Targets[0] != null
-                && state.Targets[1] != null
+                && state.Slots[0]?.Target != null
+                && state.Slots[1]?.Target != null
+                && state.Slots[2]?.Target != null
             )
                 return;
 
@@ -504,7 +545,7 @@ namespace Line.Framework.Default.App.Modules.UI
                     ? formats[0].Format
                     : PixelFormat.R8G8B8A8UNorm;
 
-            for (int i = 0; i < 2; i++)
+            for (int i = 0; i < SwapPresentState.SlotCount; i++)
             {
                 var rt = gpu.ResourceFactory.CreateRenderTarget(
                     new RenderTargetCreateInfo
@@ -521,90 +562,137 @@ namespace Line.Framework.Default.App.Modules.UI
                         Texture = rt.ColorTextures[0],
                     }
                 );
-                state.Targets[i] = rt;
-                state.SampleSets[i] = set;
+                state.Slots[i] = new PresentSlot { Target = rt, SampleSet = set };
             }
 
             state.Width = w;
             state.Height = h;
             state.WriteIndex = 0;
-            state.ReadyIndex = -1;
+            state.PresentIndex = -1;
 
-            state.SubmitFence?.Dispose();
-            state.SubmitFence = null;
-
-            Log.Debug($"[UIRenderer] present materials {w}x{h} ({format})");
+            Log.Debug($"[UIRenderer] present materials {w}x{h} ({format}) x{SwapPresentState.SlotCount}");
         }
 
         private void ReleasePresentTargets(SwapPresentState state)
         {
-            for (int i = 0; i < state.Targets.Length; i++)
+            for (int i = 0; i < state.Slots.Length; i++)
             {
-                if (state.SampleSets[i] != null)
-                    gpu?.DisposeWhenIdle(state.SampleSets[i]);
-                if (state.Targets[i] != null)
-                    gpu?.DisposeWhenIdle(state.Targets[i]);
-                state.SampleSets[i] = null;
-                state.Targets[i] = null;
+                var slot = state.Slots[i];
+                if (slot == null)
+                    continue;
+                if (slot.SampleSet != null)
+                    gpu?.DisposeWhenIdle(slot.SampleSet);
+                if (slot.Target != null)
+                    gpu?.DisposeWhenIdle(slot.Target);
+                slot.SampleSet = null;
+                slot.Target = null;
             }
-            state.ReadyIndex = -1;
+            state.PresentIndex = -1;
         }
 
-        private static void EnsureQuadBuffer(SwapPresentState state, IGraphicsDevice gpu)
+        private static void FillFullscreenQuad(Span<QuadVertex> quad)
         {
-            if (state.QuadBuffer != null)
-                return;
-            state.QuadBuffer = gpu.ResourceFactory.CreateBuffer(
-                new()
-                {
-                    SizeInBytes = QuadVertex.SizeInBytes * 6,
-                    Usage = BufferUsage.Vertex | BufferUsage.Dynamic,
-                }
-            );
-        }
-
-        private IGraphicsFence BlitToSwapchainTarget(
-            SwapPresentState state,
-            int slot,
-            ISwapchain swapchain
-        )
-        {
-            var target = swapchain.RenderTarget;
-            var sampleSet = state.SampleSets[slot];
-            if (target == null || sampleSet == null)
-                return null;
-
-            EnsureQuadBuffer(state, gpu);
-
             // 全屏 quad，直接写 NDC（-1..1）；UV 顶部 = v=0（离屏目标里 UI 顶部对应 v=0）。
             var white = new RgbaFloat(1f, 1f, 1f, 1f);
-            Span<QuadVertex> quad = stackalloc QuadVertex[6];
             quad[0] = new() { Position = new(-1f, 1f), Color = white, UV = new(0f, 0f) };
             quad[1] = new() { Position = new(1f, 1f), Color = white, UV = new(1f, 0f) };
             quad[2] = new() { Position = new(-1f, -1f), Color = white, UV = new(0f, 1f) };
             quad[3] = new() { Position = new(1f, 1f), Color = white, UV = new(1f, 0f) };
             quad[4] = new() { Position = new(1f, -1f), Color = white, UV = new(1f, 1f) };
             quad[5] = new() { Position = new(-1f, -1f), Color = white, UV = new(0f, 1f) };
+        }
 
-            state.QuadBuffer.Update(0, MemoryMarshal.AsBytes(quad));
+        private static void EnsureQuadBuffer(PresentSlot slot, IGraphicsDevice gpu)
+        {
+            if (slot.QuadBuffer != null)
+                return;
+            slot.QuadBuffer = gpu.ResourceFactory.CreateBuffer(
+                new()
+                {
+                    SizeInBytes = QuadVertex.SizeInBytes * 6,
+                    Usage = BufferUsage.Vertex | BufferUsage.Dynamic,
+                }
+            );
 
-            state.BlitCommandList ??= gpu.ResourceFactory.CreateCommandList("UIRenderer.Blit");
+            // 全屏 quad 每帧内容相同：创建缓冲时上传一次即可，不必每帧 Update（省 ~0.15ms/帧）。
+            Span<QuadVertex> quad = stackalloc QuadVertex[6];
+            FillFullscreenQuad(quad);
+            slot.QuadBuffer.Update(0, MemoryMarshal.AsBytes(quad));
+        }
 
-            using (state.BlitCommandList.Record())
+        /// <summary>
+        /// 把本次提交的 fence 记到 write/present 两个槽位上；被替换的旧 fence 若已 signal 就释放，
+        /// 否则放进退役表等下次 SweepRetiredFences。
+        /// </summary>
+        private static void AssignFence(SwapPresentState state, int a, int b, IGraphicsFence fence)
+        {
+            var oldA = state.Slots[a].Fence;
+            var oldB = state.Slots[b].Fence;
+
+            state.Slots[a].Fence = fence;
+            state.Slots[b].Fence = fence;
+
+            RetireFence(state, oldA, fence);
+            RetireFence(state, oldB, fence);
+        }
+
+        private static void RetireFence(SwapPresentState state, IGraphicsFence old, IGraphicsFence current)
+        {
+            if (old == null || ReferenceEquals(old, current))
+                return;
+
+            // 还有别的槽位引用它 → 不能释放
+            foreach (var slot in state.Slots)
+                if (slot != null && ReferenceEquals(slot.Fence, old))
+                    return;
+
+            if (old.IsSignaled)
+                old.Dispose();
+            else
+                state.RetiredFences.Add(old);
+        }
+
+        private static void SweepRetiredFences(SwapPresentState state)
+        {
+            for (int i = state.RetiredFences.Count - 1; i >= 0; i--)
             {
-                state.BlitCommandList.SetRenderTarget(target);
-                state.BlitCommandList.ClearColorTarget(0, Background);
-                state.BlitCommandList.SetPipeline(Pipeline);
-                state.BlitCommandList.SetVertexBuffer(0, state.QuadBuffer);
-                state.BlitCommandList.SetGraphicsResourceSet(0, sampleSet);
-                state.BlitCommandList.Draw(6, 1, 0, 0);
+                var fence = state.RetiredFences[i];
+                if (!fence.IsSignaled)
+                    continue;
+                fence.Dispose();
+                state.RetiredFences.RemoveAt(i);
+            }
+        }
+
+        private IGraphicsFence BlitToSwapchainTarget(
+            PresentSlot slot,
+            IResourceSet sampleSet,
+            ISwapchain swapchain
+        )
+        {
+            var target = swapchain.RenderTarget;
+            if (target == null || sampleSet == null)
+                return null;
+
+            EnsureQuadBuffer(slot, gpu);
+
+            slot.BlitCommandList ??= gpu.ResourceFactory.CreateCommandList("UIRenderer.Blit");
+
+            using (slot.BlitCommandList.Record())
+            {
+                slot.BlitCommandList.SetRenderTarget(target);
+                slot.BlitCommandList.ClearColorTarget(0, Background);
+                slot.BlitCommandList.SetPipeline(Pipeline);
+                slot.BlitCommandList.SetVertexBuffer(0, slot.QuadBuffer);
+                slot.BlitCommandList.SetGraphicsResourceSet(0, sampleSet);
+                slot.BlitCommandList.Draw(6, 1, 0, 0);
             }
 
             if (gpu is IGraphicsDeviceFences fences)
-                return fences.SubmitCommandsAndAcquireFence(state.BlitCommandList);
+                return fences.SubmitCommandsAndAcquireFence(slot.BlitCommandList);
 
             // 没有 fence 能力的后端：提交后立即同步，避免下一帧改写正在被读取的材质。
-            gpu.SubmitCommands(state.BlitCommandList);
+            gpu.SubmitCommands(slot.BlitCommandList);
             gpu.WaitForIdle();
             return null;
         }
