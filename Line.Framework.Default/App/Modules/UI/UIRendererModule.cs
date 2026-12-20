@@ -42,6 +42,7 @@ namespace Line.Framework.Default.App.Modules.UI
     {
         private UIModule ui;
         private bool dumpedTree;
+        private PixelFormat? pipelineFormat;
 
         /// <summary>
         /// 清屏色。UI 全屏铺满时它并不可见，但窗口缩放的那一帧、
@@ -83,6 +84,13 @@ namespace Line.Framework.Default.App.Modules.UI
 
             ui = u;
             base.Init();
+
+            // 管线是按初始 Swapchain 的输出格式建的：记录该格式，供自定义目标/交换链校验。
+            var of = Swapchain?.RenderTarget?.OutputFormat;
+            pipelineFormat =
+                of?.ColorAttachments != null && of.Value.ColorAttachments.Length > 0
+                    ? of.Value.ColorAttachments[0].Format
+                    : null;
         }
 
         private readonly Line.Framework.Types.Stopwatch clock =
@@ -113,7 +121,10 @@ namespace Line.Framework.Default.App.Modules.UI
 
         private sealed class SwapPresentState
         {
-            public ISwapchain Swapchain;
+            // 弱引用：调用方释放交换链后，状态能被回收（否则每个曾用过的交换链都会
+            // 永久泄漏两张离屏材质）。主动退役请调 ReleaseSwapchain。
+            public WeakReference<ISwapchain> SwapchainRef;
+
             public uint Width;
             public uint Height;
             public readonly IRenderTarget[] Targets = new IRenderTarget[2];
@@ -127,9 +138,16 @@ namespace Line.Framework.Default.App.Modules.UI
 
             /// <summary>上一次「渲染 + blit + 交换」提交的 fence；null 视作已完成。</summary>
             public IGraphicsFence SubmitFence;
+
+            // blit 用的全屏 quad 顶点缓冲与命令列表：每交换链一份。
+            // 多个交换链共用同一份会在前一次提交还没完成时被覆盖/重录。
+            public IDeviceBuffer QuadBuffer;
+            public ICommandList BlitCommandList;
+
+            public ISwapchain Swapchain => SwapchainRef.TryGetTarget(out var sc) ? sc : null;
         }
 
-        private readonly Dictionary<ISwapchain, SwapPresentState> presentStates = [];
+        private readonly List<SwapPresentState> presentStates = [];
 
         [StructLayout(LayoutKind.Explicit, Size = SizeInBytes)]
         private struct QuadVertex
@@ -146,11 +164,101 @@ namespace Line.Framework.Default.App.Modules.UI
             public Vector2 UV;
         }
 
-        private IDeviceBuffer quadBuffer;
-        private ICommandList blitCommandList;
-
         private Vector2 currentContentSize;
         private bool hasCurrentContentSize;
+
+        private SwapPresentState GetOrCreatePresentState(ISwapchain swapchain)
+        {
+            // 顺手清理已经死掉（被 GC/释放）的交换链状态，避免泄漏离屏材质。
+            for (int i = presentStates.Count - 1; i >= 0; i--)
+            {
+                var st = presentStates[i];
+                if (st.SwapchainRef.TryGetTarget(out var target))
+                {
+                    if (ReferenceEquals(target, swapchain))
+                        return st;
+                    continue;
+                }
+                ReleasePresentState(st);
+                presentStates.RemoveAt(i);
+            }
+
+            var state = new SwapPresentState
+            {
+                SwapchainRef = new WeakReference<ISwapchain>(swapchain),
+            };
+            presentStates.Add(state);
+            return state;
+        }
+
+        /// <summary>
+        /// 释放某个交换链对应的呈现状态（两张离屏材质、采样集、blit 资源、fence）。
+        /// 调用方退役/释放交换链后应调用（也可以在交换链被 GC 后由下一次 Render 自动清理）。
+        /// </summary>
+        public void ReleaseSwapchain(ISwapchain swapchain)
+        {
+            if (swapchain == null)
+                return;
+
+            SwapPresentState found = null;
+            foreach (var st in presentStates)
+            {
+                if (ReferenceEquals(st.Swapchain, swapchain))
+                {
+                    found = st;
+                    break;
+                }
+            }
+            if (found == null)
+                return;
+
+            presentStates.Remove(found);
+            gpuModule?.OnGpuThread(() => ReleasePresentState(found), "UIRendererModule release swapchain");
+        }
+
+        /// <summary>释放一个呈现状态的全部 GPU 资源（必须在渲染线程调用）。</summary>
+        private void ReleasePresentState(SwapPresentState state)
+        {
+            // 有在途提交先等它完成，再释放它可能还在读写的资源。
+            try
+            {
+                if (state.SubmitFence != null && !state.SubmitFence.IsSignaled)
+                    state.SubmitFence.Wait();
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[UIRenderer] wait present fence failed: {ex}");
+            }
+
+            ReleasePresentTargets(state);
+            state.SubmitFence?.Dispose();
+            state.SubmitFence = null;
+
+            state.BlitCommandList?.Dispose();
+            state.BlitCommandList = null;
+            state.QuadBuffer?.Dispose();
+            state.QuadBuffer = null;
+        }
+
+        /// <summary>校验目标格式与管线输出格式一致（不一致的管线绑定会失败或画错）。</summary>
+        private void EnsureCompatibleOutputFormat(IRenderTarget target, string what)
+        {
+            if (!pipelineFormat.HasValue || target == null)
+                return;
+
+            var formats = target.OutputFormat.ColorAttachments;
+            if (formats == null || formats.Length == 0)
+                return;
+
+            var fmt = formats[0].Format;
+            if (fmt != pipelineFormat.Value)
+            {
+                throw new ArgumentException(
+                    $"{what} 的输出格式 {fmt} 与渲染器管线格式 {pipelineFormat.Value} 不一致；"
+                        + "UI 渲染器只支持与初始化时 Swapchain 相同格式的目标。"
+                );
+            }
+        }
 
         private static float RootScaleOf(UIContainer root)
         {
@@ -200,11 +308,9 @@ namespace Line.Framework.Default.App.Modules.UI
             if (target == null)
                 return;
 
-            if (!presentStates.TryGetValue(swapchain, out var state))
-            {
-                state = new SwapPresentState { Swapchain = swapchain };
-                presentStates[swapchain] = state;
-            }
+            EnsureCompatibleOutputFormat(target, $"交换链 {swapchain.Name}");
+
+            var state = GetOrCreatePresentState(swapchain);
 
             // 上一次交换（提交）还没完成 → 跳过本帧：既不渲染也不交换。
             if (state.SubmitFence != null && !state.SubmitFence.IsSignaled)
@@ -258,6 +364,8 @@ namespace Line.Framework.Default.App.Modules.UI
             uint h = target.Height;
             if (w == 0 || h == 0)
                 return;
+
+            EnsureCompatibleOutputFormat(target, $"渲染目标 {target.Name}");
 
             Vector2 screen = ReferenceEquals(root, ui?.Root) ? ui.RootSize : new Vector2(w, h);
             if (screen.X <= 0 || screen.Y <= 0)
@@ -442,11 +550,11 @@ namespace Line.Framework.Default.App.Modules.UI
             state.ReadyIndex = -1;
         }
 
-        private void EnsureQuadBuffer()
+        private static void EnsureQuadBuffer(SwapPresentState state, IGraphicsDevice gpu)
         {
-            if (quadBuffer != null)
+            if (state.QuadBuffer != null)
                 return;
-            quadBuffer = gpu.ResourceFactory.CreateBuffer(
+            state.QuadBuffer = gpu.ResourceFactory.CreateBuffer(
                 new()
                 {
                     SizeInBytes = QuadVertex.SizeInBytes * 6,
@@ -466,7 +574,7 @@ namespace Line.Framework.Default.App.Modules.UI
             if (target == null || sampleSet == null)
                 return null;
 
-            EnsureQuadBuffer();
+            EnsureQuadBuffer(state, gpu);
 
             // 全屏 quad，直接写 NDC（-1..1）；UV 顶部 = v=0（离屏目标里 UI 顶部对应 v=0）。
             var white = new RgbaFloat(1f, 1f, 1f, 1f);
@@ -478,25 +586,25 @@ namespace Line.Framework.Default.App.Modules.UI
             quad[4] = new() { Position = new(1f, -1f), Color = white, UV = new(1f, 1f) };
             quad[5] = new() { Position = new(-1f, -1f), Color = white, UV = new(0f, 1f) };
 
-            quadBuffer.Update(0, MemoryMarshal.AsBytes(quad));
+            state.QuadBuffer.Update(0, MemoryMarshal.AsBytes(quad));
 
-            blitCommandList ??= gpu.ResourceFactory.CreateCommandList("UIRenderer.Blit");
+            state.BlitCommandList ??= gpu.ResourceFactory.CreateCommandList("UIRenderer.Blit");
 
-            using (blitCommandList.Record())
+            using (state.BlitCommandList.Record())
             {
-                blitCommandList.SetRenderTarget(target);
-                blitCommandList.ClearColorTarget(0, Background);
-                blitCommandList.SetPipeline(Pipeline);
-                blitCommandList.SetVertexBuffer(0, quadBuffer);
-                blitCommandList.SetGraphicsResourceSet(0, sampleSet);
-                blitCommandList.Draw(6, 1, 0, 0);
+                state.BlitCommandList.SetRenderTarget(target);
+                state.BlitCommandList.ClearColorTarget(0, Background);
+                state.BlitCommandList.SetPipeline(Pipeline);
+                state.BlitCommandList.SetVertexBuffer(0, state.QuadBuffer);
+                state.BlitCommandList.SetGraphicsResourceSet(0, sampleSet);
+                state.BlitCommandList.Draw(6, 1, 0, 0);
             }
 
             if (gpu is IGraphicsDeviceFences fences)
-                return fences.SubmitCommandsAndAcquireFence(blitCommandList);
+                return fences.SubmitCommandsAndAcquireFence(state.BlitCommandList);
 
             // 没有 fence 能力的后端：提交后立即同步，避免下一帧改写正在被读取的材质。
-            gpu.SubmitCommands(blitCommandList);
+            gpu.SubmitCommands(state.BlitCommandList);
             gpu.WaitForIdle();
             return null;
         }
@@ -507,18 +615,9 @@ namespace Line.Framework.Default.App.Modules.UI
             gpuModule?.OnGpuThread(
                 () =>
                 {
-                    foreach (var state in presentStates.Values)
-                    {
-                        ReleasePresentTargets(state);
-                        state.SubmitFence?.Dispose();
-                        state.SubmitFence = null;
-                    }
+                    foreach (var state in presentStates)
+                        ReleasePresentState(state);
                     presentStates.Clear();
-
-                    blitCommandList?.Dispose();
-                    blitCommandList = null;
-                    quadBuffer?.Dispose();
-                    quadBuffer = null;
                 },
                 "UIRendererModule dispose present"
             );

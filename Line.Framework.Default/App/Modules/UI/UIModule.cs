@@ -1,5 +1,6 @@
 using System.Numerics;
 using Line.Framework.Default.App.Modules.IO;
+using Line.Framework.Default.IO.Input;
 using Line.Framework.IO;
 using Line.Framework.UI;
 
@@ -28,6 +29,11 @@ namespace Line.Framework.Default.App.Modules.UI
         private WindowModule windowModule;
         private InputModule inputModule;
         private InputManager connectedRootSource;
+
+        // 焦点点击检测挂到「当前输入来源」的指针处理器上（随 Root.SourceIM 换源重挂）。
+        private InputManager pointerSource;
+        private MouseHandler pointerMouse;
+        private TouchHandler pointerTouch;
 
         /// <summary>
         /// 输入门面 —— <b>由 <see cref="InputModule"/> 创建并持有</b>，这里只是转发，
@@ -205,22 +211,7 @@ namespace Line.Framework.Default.App.Modules.UI
             // <b>在抬起时判定，而不是按下时</b>：拖动（例如滚动文本视图）
             // 不应该顺手抢走焦点。只有“按下到抬起位移很小”的点击才转移焦点，
             // 判定用的坐标取按下点，避免抬起时已经滑出目标控件。
-            Input.CursorDown += cursor =>
-            {
-                pointerDown = true;
-                pointerDownPosition = cursor.Position;
-            };
-
-            Input.CursorUp += cursor =>
-            {
-                if (!pointerDown)
-                    return;
-
-                pointerDown = false;
-
-                if (Vector2.Distance(cursor.Position, pointerDownPosition) <= FocusClickSlop)
-                    RequestFocus(pointerDownPosition);
-            };
+            HookPointerSource(inputModule.Input);
 
             Log.Debug($"[UIModule] ready: scale={scale}, uiSize={RootSize.X}x{RootSize.Y}");
         }
@@ -277,6 +268,72 @@ namespace Line.Framework.Default.App.Modules.UI
             {
                 Root.IngressScale = scale;
             }
+
+            // 焦点点击检测也要跟着输入来源走：换源后把指针处理器重挂到新来源。
+            HookPointerSource(source);
+        }
+
+        /// <summary>
+        /// 把焦点点击检测挂到 <paramref name="source"/> 的鼠标/触摸处理器上（换源自动重挂）。
+        /// <para>来源没有挂指针处理器时跳过（无法产生点击，焦点可由调用方直接 RequestFocus）。</para>
+        /// </summary>
+        private void HookPointerSource(InputManager source)
+        {
+            if (ReferenceEquals(pointerSource, source))
+                return;
+
+            UnhookPointerSource();
+            pointerSource = source;
+            if (source == null)
+                return;
+
+            if (source.TryGetHandler<MouseHandler>(out var mouse))
+            {
+                pointerMouse = mouse;
+                mouse.CursorDown += HandlePointerDown;
+                mouse.CursorUp += HandlePointerUp;
+            }
+
+            if (source.TryGetHandler<TouchHandler>(out var touch))
+            {
+                pointerTouch = touch;
+                touch.CursorDown += HandlePointerDown;
+                touch.CursorUp += HandlePointerUp;
+            }
+        }
+
+        private void UnhookPointerSource()
+        {
+            if (pointerMouse != null)
+            {
+                pointerMouse.CursorDown -= HandlePointerDown;
+                pointerMouse.CursorUp -= HandlePointerUp;
+                pointerMouse = null;
+            }
+            if (pointerTouch != null)
+            {
+                pointerTouch.CursorDown -= HandlePointerDown;
+                pointerTouch.CursorUp -= HandlePointerUp;
+                pointerTouch = null;
+            }
+            pointerSource = null;
+        }
+
+        private void HandlePointerDown(ICursor cursor)
+        {
+            pointerDown = true;
+            pointerDownPosition = cursor.Position;
+        }
+
+        private void HandlePointerUp(ICursor cursor)
+        {
+            if (!pointerDown)
+                return;
+
+            pointerDown = false;
+
+            if (Vector2.Distance(cursor.Position, pointerDownPosition) <= FocusClickSlop)
+                RequestFocus(pointerDownPosition);
         }
 
         /// <summary>
@@ -342,6 +399,7 @@ namespace Line.Framework.Default.App.Modules.UI
 
         protected override void OnDispose()
         {
+            UnhookPointerSource();
             Root?.DisconnectInput();
             connectedRootSource = null;
             Root?.Dispose();
