@@ -15,6 +15,9 @@ public sealed class VGpuResourceLayout : IResourceLayout, IVGpuResource
 
     VGpuResourceEntry IVGpuResource.Entry => entry;
 
+    /// <summary>资源表里的唯一标识（配合 <see cref="VGpuResourceTable.TryGet{T}"/> 使用）。</summary>
+    public long Id => entry.Id;
+
     private IResourceLayout Inner => (IResourceLayout)entry.Resolve();
 
     public string Name => Inner.Name;

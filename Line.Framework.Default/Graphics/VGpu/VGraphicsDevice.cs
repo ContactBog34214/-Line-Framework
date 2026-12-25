@@ -410,14 +410,7 @@ public sealed class VGraphicsDevice
 
         ResetSwitchState();
 
-        try
-        {
-            Switched?.Invoke(target);
-        }
-        catch (Exception ex)
-        {
-            Log.Error($"[VGraphicsDevice] '{Name}' Switched subscriber failed: {ex}");
-        }
+        RaiseSafely(Switched, target, "Switched");
     }
 
     /// <summary>
@@ -506,14 +499,7 @@ public sealed class VGraphicsDevice
 
         ResetSwitchState();
 
-        try
-        {
-            SwitchFailed?.Invoke(ex);
-        }
-        catch (Exception sub)
-        {
-            Log.Error($"[VGraphicsDevice] '{Name}' SwitchFailed subscriber failed: {sub}");
-        }
+        RaiseSafely(SwitchFailed, ex, "SwitchFailed");
     }
 
     private void ResetSwitchState()
@@ -634,18 +620,9 @@ public sealed class VGraphicsDevice
 
         Volatile.Write(ref switching, 0);
 
-        try
-        {
-            Disposing?.Invoke(this);
-        }
-        catch (Exception ex)
-        {
-            Log.Error($"[VGraphicsDevice] a '{Name}' Disposing subscriber failed: {ex}");
-        }
-        finally
-        {
-            Disposing = null;
-        }
+        // 逐个调用订阅者：一个抛异常不能让后面的订阅者漏收（例如内层设备继续释放）。
+        RaiseSafely(Disposing, this, "Disposing");
+        Disposing = null;
 
         // 逆创建顺序释放自己托管的资源（id 单调递增 ≈ 创建顺序）：
         // 资源集引用纹理、管线引用着色器 —— 后创建的先释放。
@@ -690,6 +667,27 @@ public sealed class VGraphicsDevice
         }
 
         ownedDevices.Clear();
+    }
+
+    /// <summary>
+    /// 逐个调用多播订阅者：单个订阅者抛异常只记日志，不影响其余订阅者收到通知。
+    /// </summary>
+    private void RaiseSafely<T>(Action<T> handlers, T arg, string what)
+    {
+        if (handlers is null)
+            return;
+
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<T>)handler)(arg);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[VGraphicsDevice] '{Name}' {what} subscriber failed: {ex}");
+            }
+        }
     }
 
     private ICommandList UnwrapCommandList(ICommandList commandList)

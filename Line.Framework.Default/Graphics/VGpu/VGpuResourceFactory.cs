@@ -27,12 +27,30 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         this.table = table;
     }
 
-    private IResourceFactory Inner => owner.Current.ResourceFactory;
+    private IResourceFactory Inner
+    {
+        get
+        {
+            // 设备 Dispose 开始后不能再创建：Dispose 只做一次 SnapshotEntries 扫描，
+            // 之后新建的条目会漏释放。这里直接拒绝。
+            if (owner.IsDisposed)
+                throw new ObjectDisposedException(owner.Name);
+
+            return owner.Current.ResourceFactory;
+        }
+    }
 
     /// <summary>新壳登记到所属设备（切换窗口内会被排进迁移队列）。</summary>
     private T Register<T>(T shell)
         where T : class
     {
+        // 后端对象已创建但设备在此期间开始 Dispose：释放掉刚建的对象并拒绝。
+        if (owner.IsDisposed)
+        {
+            (shell as IDisposable)?.Dispose();
+            throw new ObjectDisposedException(owner.Name);
+        }
+
         owner.OnResourceCreated(((IVGpuResource)shell).Entry);
         return shell;
     }
@@ -241,6 +259,12 @@ internal sealed class VGpuResourceFactory : IResourceFactory
     public IRenderTarget CreateRenderTarget(RenderTargetCreateInfo createInfo)
     {
         var ci = createInfo;
+
+        // 快照调用方的数组：之后重建（迁移）读的是快照，避免调用方事后改原数组
+        // 导致「壳报告的颜色附件」与「后端实际用的」不一致。
+        if (ci.ColorTextures is { Length: > 0 } providedColors)
+            ci.ColorTextures = [.. providedColors];
+
         var ownedShells = new List<ITexture>();
 
         try
@@ -322,14 +346,19 @@ internal sealed class VGpuResourceFactory : IResourceFactory
 
     public IPipeline CreatePipeline(PipelineCreateInfo createInfo)
     {
-        var layoutShells = createInfo.ResourceLayouts;
+        // 快照：壳对外报告的 ResourceLayouts 与迁移重建都读这份快照，不随调用方改数组而变。
+        var ci = createInfo;
+        if (ci.ResourceLayouts is { Length: > 0 } providedLayouts)
+            ci.ResourceLayouts = [.. providedLayouts];
 
-        var inner = Inner.CreatePipeline(Unwrap(createInfo));
+        var layoutShells = ci.ResourceLayouts;
+
+        var inner = Inner.CreatePipeline(Unwrap(ci));
         return Register(new VGpuPipeline(
             inner,
             layoutShells,
             table,
-            (target, _) => target.ResourceFactory.CreatePipeline(Unwrap(createInfo))
+            (target, _) => target.ResourceFactory.CreatePipeline(Unwrap(ci))
         ));
     }
 
@@ -358,14 +387,19 @@ internal sealed class VGpuResourceFactory : IResourceFactory
 
     public IResourceSet CreateResourceSet(ResourceSetCreateInfo createInfo)
     {
-        var layoutShell = createInfo.Layout;
+        // 快照绑定数组，避免调用方改原数组影响之后的迁移重建。
+        var ci = createInfo;
+        if (ci.Bindings is { Length: > 0 } providedBindings)
+            ci.Bindings = [.. providedBindings];
 
-        var inner = Inner.CreateResourceSet(Unwrap(createInfo));
+        var layoutShell = ci.Layout;
+
+        var inner = Inner.CreateResourceSet(Unwrap(ci));
         return Register(new VGpuResourceSet(
             inner,
             layoutShell,
             table,
-            (target, _) => target.ResourceFactory.CreateResourceSet(Unwrap(createInfo))
+            (target, _) => target.ResourceFactory.CreateResourceSet(Unwrap(ci))
         ));
     }
 

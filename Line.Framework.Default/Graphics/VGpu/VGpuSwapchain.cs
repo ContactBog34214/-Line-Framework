@@ -24,6 +24,9 @@ public sealed class VGpuSwapchain : ISwapchain, IVGpuResource
 
     VGpuResourceEntry IVGpuResource.Entry => entry;
 
+    /// <summary>资源表里的唯一标识（配合 <see cref="VGpuResourceTable.TryGet{T}"/> 使用）。</summary>
+    public long Id => entry.Id;
+
     private ISwapchain Inner => (ISwapchain)entry.Resolve();
 
     public string Name => Inner.Name;
@@ -35,7 +38,13 @@ public sealed class VGpuSwapchain : ISwapchain, IVGpuResource
             var innerRt = Inner.RenderTarget;
             lock (rtLock)
             {
-                if (!ReferenceEquals(cachedInner, innerRt))
+                // 缓存的壳被调用方 Dispose 过（Released）也要重建：
+                // SDL3 的底层目标实例会复用，光比较引用会一直返回已释放的壳。
+                if (
+                    !ReferenceEquals(cachedInner, innerRt)
+                    || cachedShell is null
+                    || ((IVGpuResource)cachedShell).Entry.IsReleased
+                )
                 {
                     cachedInner = innerRt;
                     // 不登记：它是交换链的附属视图，生命周期跟交换链走。
