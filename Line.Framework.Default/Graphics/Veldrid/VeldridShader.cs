@@ -317,7 +317,7 @@ public sealed partial class VeldridResourceFactory
     /// 两边都是 y 向上，无需翻转。
     /// </para>
     /// </summary>
-    private static byte[] CompileGlslToSpirv(ShaderCreateInfo createInfo)
+    internal static byte[] CompileGlslToSpirv(ShaderCreateInfo createInfo)
     {
         // 去掉可能存在的 BOM，glslang 不接受
         var span = createInfo.Bytes.AsSpan();
@@ -326,16 +326,13 @@ public sealed partial class VeldridResourceFactory
 
         string source = System.Text.Encoding.UTF8.GetString(span);
 
-        var stage =
-            createInfo.Stage == ShaderStage.Vertex
-                ? global::Veldrid.ShaderStages.Vertex
-                : global::Veldrid.ShaderStages.Fragment;
-
         try
         {
-            return SpirvCompilation
-                .CompileGlslToSpirv(source, fileName: null, stage, GlslCompileOptions.Default)
-                .SpirvBytes;
+            // 走共享缓存：同一份源码只编一次（切换迁移会在后台预编译，见 SpirvCompileCache）。
+            return Line.Framework.Default.Graphics.SpirvCompileCache.CompileOrGet(
+                createInfo.Stage,
+                source
+            );
         }
         catch (Exception ex)
         {

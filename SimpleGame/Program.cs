@@ -291,13 +291,17 @@ void main()
         // 用来验证「设备共享 + 资源归虚拟层所有 + 父设备释放时自动回收」。
         // --sdl3gpu：改用 SDL3 自带的 GPU 后端，验证同一份 UI / 着色器
         // 在两条后端上都成立（两者对 descriptor set 的编号方式不同）。
-        gpuModule = args.Contains("--sdl3gpu")
-            ? args.Contains("--virtualGpu")
-                ? new VirtualSDL3GPUModule { Backend = GraphicBackend.Vulkan }
-                : new SDL3GPUModule { Backend = GraphicBackend.Vulkan }
-            : args.Contains("--virtualGpu")
-                ? new VirtualVeldridGPUModule { Backend = GraphicBackend.Vulkan }
-                : new VeldridGPUModule { Backend = GraphicBackend.Vulkan };
+        // --vgpu：用 VGraphicsDevice 包住后端设备，默认 SDL3 启动；
+        // 界面右上角有两个按钮（SDL3 / Veldrid），点了切换后端（运行中迁移资源）。
+        gpuModule = args.Contains("--vgpu")
+            ? new VGraphicsGPUModule { Backend = GraphicBackend.Vulkan }
+            : args.Contains("--sdl3gpu")
+                ? args.Contains("--virtualGpu")
+                    ? new VirtualSDL3GPUModule { Backend = GraphicBackend.Vulkan }
+                    : new SDL3GPUModule { Backend = GraphicBackend.Vulkan }
+                : args.Contains("--virtualGpu")
+                    ? new VirtualVeldridGPUModule { Backend = GraphicBackend.Vulkan }
+                    : new VeldridGPUModule { Backend = GraphicBackend.Vulkan };
 
         // ---- 3. 输入：InputManager + 事件泵线程（消费 window 模块的事件） ----
         // 新输入层默认不挂任何处理器；示例选择自动挂上默认的三件套。
@@ -424,6 +428,55 @@ void main()
         bool quit = false;
         windowModule.Window.CloseRequested += () => quit = true;
 
+        // 测试钩子：--vgpuSwitchAfter=<毫秒> 到点自动切一次后端（SDL3 → Veldrid）；
+        // --vgpuToggleMs=<毫秒> 每隔这么久来回切一次（自动化测试用）。
+        // 退出时用 hookStop 取消：否则定时器可能在 app.Dispose() 之后还发切换请求
+        //（对着已销毁的设备建设备 / 交换链 → 原生层崩）。
+        var hookStop = new CancellationTokenSource();
+
+        if (gpuModule is VGraphicsGPUModule vgpuAuto)
+        {
+            var switchArg = args.FirstOrDefault(a => a.StartsWith("--vgpuSwitchAfter="));
+            if (
+                switchArg != null
+                && int.TryParse(switchArg["--vgpuSwitchAfter=".Length..], out int switchMs)
+            )
+            {
+                Log.Info($"[VGpu test] auto-switch to Veldrid in {switchMs}ms (test hook).");
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(switchMs, hookStop.Token);
+                        vgpuAuto.RequestSwitchTo(false);
+                    }
+                    catch (OperationCanceledException) { }
+                });
+            }
+
+            var toggleArg = args.FirstOrDefault(a => a.StartsWith("--vgpuToggleMs="));
+            if (
+                toggleArg != null
+                && int.TryParse(toggleArg["--vgpuToggleMs=".Length..], out int toggleMs)
+                && toggleMs > 0
+            )
+            {
+                Log.Info($"[VGpu test] auto-toggling backend every {toggleMs}ms (test hook).");
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        while (!hookStop.IsCancellationRequested)
+                        {
+                            await Task.Delay(toggleMs, hookStop.Token);
+                            vgpuAuto.RequestToggle();
+                        }
+                    }
+                    catch (OperationCanceledException) { }
+                });
+            }
+        }
+
         // 测试钩子：--exitAfter=<毫秒> 到点自动关窗，
         // 让进程走完整的 app.Dispose() 路径（而不是被信号直接杀掉），
         // 这样才能观察虚拟设备的资源回收。
@@ -448,6 +501,10 @@ void main()
 
         while (!quit && (windowModule.Window?.Exists ?? false))
             await Task.Delay(10);
+
+        // 停掉测试钩子的定时器，再开始拆除（避免拆除期间又发切换请求）。
+        hookStop.Cancel();
+        hookStop.Dispose();
 
         app.Dispose();
     }
@@ -970,6 +1027,52 @@ void main()
             TouchMode = TouchMode.None,
         };
         root.AddChild(title);
+
+        // ---- --vgpu 测试：显卡切换按钮（SDL3 / Veldrid）----
+        if (gpuModule is VGraphicsGPUModule vgpuTest)
+        {
+            var gpuPanel = new UIContainer
+            {
+                Name = "GpuSwitchPanel",
+                Position = new Coord2(new Vector2(-20, 20), new Vector2(1f, 0f)),
+                Origin = new Vector2(1f, 0f),
+                Size = new Coord2(new Vector2(236, 40), Vector2.Zero),
+            };
+
+            UIButton MakeGpuButton(string label, float x, Action onClick)
+            {
+                var button = new UIButton
+                {
+                    Name = "GpuBtn_" + label,
+                    color = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f),
+                    Position = new Coord2(new Vector2(x, 0), Vector2.Zero),
+                    Size = new Coord2(new Vector2(104, 40), Vector2.Zero),
+                };
+                button.WhenClick += (_, _) => onClick();
+                gpuPanel.AddChild(button);
+                gpuPanel.AddChild(
+                    new UIText(res)
+                    {
+                        Name = "GpuBtnText_" + label,
+                        FontId = Fonts,
+                        FontSize = 20,
+                        color = new RgbaFloat(0.95f, 0.95f, 1f, 1f),
+                        XAlignment = Alignment.Center,
+                        YAlignment = Alignment.Center,
+                        Text = label,
+                        Position = new Coord2(new Vector2(x, 0), Vector2.Zero),
+                        Size = new Coord2(new Vector2(104, 40), Vector2.Zero),
+                        TouchMode = TouchMode.None,
+                    }
+                );
+                return button;
+            }
+
+            // 点击回调发生在输入线程：RequestSwitchTo 内部会投递到 GPU 线程执行。
+            MakeGpuButton("SDL3", 0, () => vgpuTest.RequestSwitchTo(true));
+            MakeGpuButton("Veldrid", 112, () => vgpuTest.RequestSwitchTo(false));
+            root.AddChild(gpuPanel);
+        }
 
         // ---- 音频演示：播放控制 + 后端切换（自动 / PulseAudio / ALSA）----
         byte[] audioBytes;

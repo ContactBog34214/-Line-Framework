@@ -84,6 +84,13 @@ public sealed class SDL3RenderTarget : IRenderTarget
         };
     }
 
+    /// <summary>已释放时抛 <see cref="ObjectDisposedException"/>（避免把已释放纹理的句柄交给渲染通道）。</summary>
+    internal void ThrowIfDisposed()
+    {
+        if (disposed != 0)
+            throw new ObjectDisposedException(Name);
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0)

@@ -24,6 +24,14 @@ public sealed class SDL3Buffer : IDeviceBuffer
     private readonly ulong sizeInBytes;
     private int disposed;
 
+    /// <summary>取当前有效句柄；已释放时抛 <see cref="ObjectDisposedException"/>（避免把空句柄交给 SDL 导致 139）。</summary>
+    internal IntPtr HandleOrThrow()
+    {
+        if (disposed != 0 || handle == IntPtr.Zero)
+            throw new ObjectDisposedException(Name);
+        return handle;
+    }
+
     public ulong SizeInBytes => sizeInBytes;
     public BufferUsage Usage { get; }
     public string Name { get; internal set; } = "SDL3Buffer";
