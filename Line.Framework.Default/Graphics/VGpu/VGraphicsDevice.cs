@@ -21,9 +21,11 @@ public sealed class VGraphicsDevice
         IGraphicsDeviceFences,
         IGraphicsDeviceLifetime
 {
-    private readonly IGraphicsDevice current;
+    private IGraphicsDevice current;
     private readonly VGpuResourceTable table = new();
     private readonly VGpuResourceFactory factory;
+    private readonly Lock switchLock = new();
+    private VGpuFence.FenceEpoch fenceEpoch = new();
     private int disposed;
 
     /// <param name="device">真正持有 GPU 上下文的后端设备；本设备接管它的所有权。</param>
@@ -36,7 +38,138 @@ public sealed class VGraphicsDevice
     }
 
     /// <summary>当前有效的后端设备（只读；切换只会在最后一刻改它）。</summary>
-    public IGraphicsDevice Current => current;
+    public IGraphicsDevice Current => Volatile.Read(ref current);
+
+    /// <summary>
+    /// 接纳一个「设备创建时顺手建出的交换链」：把它包成壳并登记进表，
+    /// 之后切换时按 <paramref name="createInfo"/> 在目标设备上重建。
+    /// <para>
+    /// Veldrid 这类必须在创建设备时同时给交换链描述的后端需要它；
+    /// 返回的壳交给 <c>GPUModule.MainSwapchain</c>。
+    /// </para>
+    /// </summary>
+    public ISwapchain AdoptSwapchain(ISwapchain inner, SwapchainCreateInfo createInfo)
+    {
+        if (inner is null)
+            throw new ArgumentNullException(nameof(inner));
+
+        return new VGpuSwapchain(
+            inner,
+            table,
+            target => target.ResourceFactory.CreateSwapchain(createInfo)
+        );
+    }
+
+    /// <summary>
+    /// 切换到目标设备：把资源表里所有可迁移资源按依赖顺序重建到目标设备上，
+    /// 成功后 <see cref="Current"/> 换成目标并释放旧设备。
+    /// <para>
+    /// <b>调用约定</b>：必须在 GPU 线程上、帧边界（没有正在录制/在飞的命令）调用；
+    /// 本方法内部会先 <see cref="WaitForIdle"/> 排空旧设备。
+    /// </para>
+    /// <para>
+    /// <b>失败回滚</b>：任何一个资源重建失败，已重建的会被换回旧句柄并释放，
+    /// <see cref="Current"/> 不变，旧设备保持可用；目标设备由调用方负责释放。
+    /// </para>
+    /// </summary>
+    /// <param name="target">目标后端设备（本设备接管所有权）。</param>
+    /// <param name="targetSwapchain">
+    /// 目标设备创建时已经建好的交换链（Veldrid 这类必须在建设备时给交换链的后端）；
+    /// 传 <c>null</c> 时交换链按描述在目标上重建。
+    /// </param>
+    public void Switch(IGraphicsDevice target, ISwapchain targetSwapchain = null)
+    {
+        if (target is null)
+            throw new ArgumentNullException(nameof(target));
+
+        lock (switchLock)
+        {
+            ThrowIfDisposed();
+
+            if (ReferenceEquals(target, current))
+                return;
+
+            // 先把旧设备排空：保证没有在飞命令还在引用旧后端对象。
+            current.WaitForIdle();
+
+            // 按依赖顺序迁移：被依赖的种类先走。
+            var entries = table
+                .SnapshotEntries()
+                .Where(e => e.Rebuild != null)
+                .OrderBy(e => SwitchOrderOf(e.Kind))
+                .ThenBy(e => e.Id)
+                .ToArray();
+
+            var done = new List<(VGpuResourceEntry Entry, object Old, object New)>(entries.Length);
+
+            try
+            {
+                foreach (var entry in entries)
+                {
+                    object newHandle =
+                        entry.Kind == VGpuResourceKind.Swapchain && targetSwapchain != null
+                            ? targetSwapchain
+                            : entry.Rebuild(target);
+
+                    done.Add((entry, entry.SwapHandle(newHandle), newHandle));
+                }
+            }
+            catch
+            {
+                // 回滚：换回旧句柄并释放这次新建的对象（逆序，依赖者先释放）。
+                for (int i = done.Count - 1; i >= 0; i--)
+                {
+                    var d = done[i];
+                    d.Entry.SwapHandle(d.Old);
+                    (d.New as IDisposable)?.Dispose();
+                }
+
+                throw;
+            }
+
+            var old = current;
+            Volatile.Write(ref current, target);
+            factory.SetDevice(target);
+
+            // 旧设备的 fence 一律视为已完成（切换前已 WaitForIdle 排空）。
+            var oldEpoch = fenceEpoch;
+            fenceEpoch = new VGpuFence.FenceEpoch();
+            oldEpoch.Retire();
+
+            // 旧后端对象已无人引用（设备已排空）：逆序释放，然后释放旧设备。
+            for (int i = done.Count - 1; i >= 0; i--)
+            {
+                try
+                {
+                    (done[i].Old as IDisposable)?.Dispose();
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning($"[VGraphicsDevice] '{Name}' old resource dispose failed: {ex.Message}");
+                }
+            }
+
+            old.Dispose();
+        }
+    }
+
+    /// <summary>迁移顺序：数值小的先迁（被依赖者在前）。</summary>
+    private static int SwitchOrderOf(VGpuResourceKind kind) =>
+        kind switch
+        {
+            VGpuResourceKind.Sampler => 0,
+            VGpuResourceKind.Texture => 1,
+            VGpuResourceKind.Buffer => 2,
+            VGpuResourceKind.ResourceLayout => 3,
+            VGpuResourceKind.Shader => 4,
+            VGpuResourceKind.TextureView => 5,
+            VGpuResourceKind.ResourceSet => 6,
+            VGpuResourceKind.Pipeline => 7,
+            VGpuResourceKind.RenderTarget => 8,
+            VGpuResourceKind.CommandList => 9,
+            VGpuResourceKind.Swapchain => 10,
+            _ => 11,
+        };
 
     /// <summary>托管的资源表（全部 <c>VGpu*</c> 壳都在这里；可查询、可枚举）。</summary>
     public VGpuResourceTable Resources => table;
@@ -48,7 +181,7 @@ public sealed class VGraphicsDevice
     public IResourceFactory ResourceFactory => factory;
 
     /// <inheritdoc/>
-    public IGraphicsCapabilities Capabilities => current.Capabilities;
+    public IGraphicsCapabilities Capabilities => Current.Capabilities;
 
     /// <inheritdoc/>
     public bool IsDisposed => Volatile.Read(ref disposed) != 0;
@@ -80,7 +213,8 @@ public sealed class VGraphicsDevice
                 $"Backend device '{current.Name}' does not implement {nameof(IGraphicsDeviceFences)}."
             );
 
-        return fences.SubmitCommandsAndAcquireFence(UnwrapCommandList(commandList));
+        var fence = fences.SubmitCommandsAndAcquireFence(UnwrapCommandList(commandList));
+        return fence == null ? null : new VGpuFence(fence, fenceEpoch);
     }
 
     /// <inheritdoc/>

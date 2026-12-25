@@ -11,11 +11,12 @@ public sealed class VGpuResourceSet : IResourceSet, IVGpuResource
     internal VGpuResourceSet(
         IResourceSet inner,
         IResourceLayout layoutShell,
-        VGpuResourceTable table
+        VGpuResourceTable table,
+        Func<IGraphicsDevice, object> rebuild = null
     )
     {
         this.layoutShell = layoutShell;
-        entry = new VGpuResourceEntry(VGpuResourceKind.ResourceSet, this, inner, table);
+        entry = new VGpuResourceEntry(VGpuResourceKind.ResourceSet, this, inner, table, rebuild);
     }
 
     VGpuResourceEntry IVGpuResource.Entry => entry;

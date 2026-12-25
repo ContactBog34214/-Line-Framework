@@ -7,8 +7,11 @@ public sealed class VGpuBuffer : IDeviceBuffer, IVGpuResource
 {
     private readonly VGpuResourceEntry entry;
 
-    internal VGpuBuffer(IDeviceBuffer inner, VGpuResourceTable table) =>
-        entry = new VGpuResourceEntry(VGpuResourceKind.Buffer, this, inner, table);
+    internal VGpuBuffer(
+        IDeviceBuffer inner,
+        VGpuResourceTable table,
+        Func<IGraphicsDevice, object> rebuild = null
+    ) => entry = new VGpuResourceEntry(VGpuResourceKind.Buffer, this, inner, table, rebuild);
 
     VGpuResourceEntry IVGpuResource.Entry => entry;
 

@@ -10,8 +10,11 @@ public sealed class VGpuCommandList : ICommandList, IVGpuResource
 {
     private readonly VGpuResourceEntry entry;
 
-    internal VGpuCommandList(ICommandList inner, VGpuResourceTable table) =>
-        entry = new VGpuResourceEntry(VGpuResourceKind.CommandList, this, inner, table);
+    internal VGpuCommandList(
+        ICommandList inner,
+        VGpuResourceTable table,
+        Func<IGraphicsDevice, object> rebuild = null
+    ) => entry = new VGpuResourceEntry(VGpuResourceKind.CommandList, this, inner, table, rebuild);
 
     VGpuResourceEntry IVGpuResource.Entry => entry;
 

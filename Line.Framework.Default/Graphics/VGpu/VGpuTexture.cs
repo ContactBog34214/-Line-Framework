@@ -12,8 +12,11 @@ public sealed class VGpuTexture : ITexture, IVGpuResource
 {
     private readonly VGpuResourceEntry entry;
 
-    internal VGpuTexture(ITexture inner, VGpuResourceTable table) =>
-        entry = new VGpuResourceEntry(VGpuResourceKind.Texture, this, inner, table);
+    internal VGpuTexture(
+        ITexture inner,
+        VGpuResourceTable table,
+        Func<IGraphicsDevice, object> rebuild = null
+    ) => entry = new VGpuResourceEntry(VGpuResourceKind.Texture, this, inner, table, rebuild);
 
     VGpuResourceEntry IVGpuResource.Entry => entry;
 

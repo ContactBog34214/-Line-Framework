@@ -1,3 +1,4 @@
+using Line.Framework.Graphics;
 using Line.Framework.Types;
 
 namespace Line.Framework.Default.Graphics.VGpu;
@@ -17,6 +18,7 @@ namespace Line.Framework.Default.Graphics.VGpu;
 internal sealed class VGpuResourceEntry
 {
     private readonly VGpuResourceTable table;
+    private readonly Func<IGraphicsDevice, object> rebuild;
     private object handle;
     private int released;
 
@@ -24,17 +26,23 @@ internal sealed class VGpuResourceEntry
     /// <param name="shell">对应的资源壳（表查询时用）。</param>
     /// <param name="inner">后端对象。</param>
     /// <param name="table">登记表；传 <c>null</c> 表示不登记（例如交换链的瞬时渲染目标）。</param>
+    /// <param name="rebuild">
+    /// 迁移用的重建入口：给定目标设备创建新的后端对象（旧对象已被释放/不可用时）。
+    /// 传 <c>null</c> 表示该资源不可迁移。
+    /// </param>
     internal VGpuResourceEntry(
         VGpuResourceKind kind,
         object shell,
         IName inner,
-        VGpuResourceTable table
+        VGpuResourceTable table,
+        Func<IGraphicsDevice, object> rebuild = null
     )
     {
         Kind = kind;
         Shell = shell;
         handle = inner;
         this.table = table;
+        this.rebuild = rebuild;
         Name = inner?.Name ?? kind.ToString();
 
         if (table != null)
@@ -58,6 +66,14 @@ internal sealed class VGpuResourceEntry
 
     /// <summary>当前有效的后端对象（未释放时非 null）。</summary>
     public object Handle => Volatile.Read(ref handle);
+
+    /// <summary>迁移用的重建入口（<c>null</c> = 不可迁移）。</summary>
+    internal Func<IGraphicsDevice, object> Rebuild => rebuild;
+
+    /// <summary>
+    /// 把当前有效后端对象换成 <paramref name="newHandle"/>，返回旧对象（切换时用）。
+    /// </summary>
+    internal object SwapHandle(object newHandle) => Interlocked.Exchange(ref handle, newHandle);
 
     /// <summary>
     /// 解析当前有效的后端对象。

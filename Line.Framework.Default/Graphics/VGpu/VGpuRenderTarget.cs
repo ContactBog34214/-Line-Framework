@@ -20,12 +20,13 @@ public sealed class VGpuRenderTarget : IRenderTarget, IVGpuResource
         IRenderTarget inner,
         ITexture[] colorShells,
         ITexture depthShell,
-        VGpuResourceTable table
+        VGpuResourceTable table,
+        Func<IGraphicsDevice, object> rebuild = null
     )
     {
         this.colorShells = colorShells;
         this.depthShell = depthShell;
-        entry = new VGpuResourceEntry(VGpuResourceKind.RenderTarget, this, inner, table);
+        entry = new VGpuResourceEntry(VGpuResourceKind.RenderTarget, this, inner, table, rebuild);
     }
 
     VGpuResourceEntry IVGpuResource.Entry => entry;

@@ -16,8 +16,11 @@ public sealed class VGpuSwapchain : ISwapchain, IVGpuResource
     private IRenderTarget cachedInner;
     private VGpuRenderTarget cachedShell;
 
-    internal VGpuSwapchain(ISwapchain inner, VGpuResourceTable table) =>
-        entry = new VGpuResourceEntry(VGpuResourceKind.Swapchain, this, inner, table);
+    internal VGpuSwapchain(
+        ISwapchain inner,
+        VGpuResourceTable table,
+        Func<IGraphicsDevice, object> rebuild = null
+    ) => entry = new VGpuResourceEntry(VGpuResourceKind.Swapchain, this, inner, table, rebuild);
 
     VGpuResourceEntry IVGpuResource.Entry => entry;
 

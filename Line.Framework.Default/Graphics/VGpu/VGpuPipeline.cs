@@ -11,11 +11,12 @@ public sealed class VGpuPipeline : IPipeline, IVGpuResource
     internal VGpuPipeline(
         IPipeline inner,
         IResourceLayout[] layoutShells,
-        VGpuResourceTable table
+        VGpuResourceTable table,
+        Func<IGraphicsDevice, object> rebuild = null
     )
     {
         this.layoutShells = layoutShells;
-        entry = new VGpuResourceEntry(VGpuResourceKind.Pipeline, this, inner, table);
+        entry = new VGpuResourceEntry(VGpuResourceKind.Pipeline, this, inner, table, rebuild);
     }
 
     VGpuResourceEntry IVGpuResource.Entry => entry;

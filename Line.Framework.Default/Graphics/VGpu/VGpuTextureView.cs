@@ -11,11 +11,12 @@ public sealed class VGpuTextureView : ITextureView, IVGpuResource
     internal VGpuTextureView(
         ITextureView inner,
         ITexture targetShell,
-        VGpuResourceTable table
+        VGpuResourceTable table,
+        Func<IGraphicsDevice, object> rebuild = null
     )
     {
         this.targetShell = targetShell;
-        entry = new VGpuResourceEntry(VGpuResourceKind.TextureView, this, inner, table);
+        entry = new VGpuResourceEntry(VGpuResourceKind.TextureView, this, inner, table, rebuild);
     }
 
     VGpuResourceEntry IVGpuResource.Entry => entry;

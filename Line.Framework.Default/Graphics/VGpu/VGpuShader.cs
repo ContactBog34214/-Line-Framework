@@ -7,8 +7,11 @@ public sealed class VGpuShader : IShader, IVGpuResource
 {
     private readonly VGpuResourceEntry entry;
 
-    internal VGpuShader(IShader inner, VGpuResourceTable table) =>
-        entry = new VGpuResourceEntry(VGpuResourceKind.Shader, this, inner, table);
+    internal VGpuShader(
+        IShader inner,
+        VGpuResourceTable table,
+        Func<IGraphicsDevice, object> rebuild = null
+    ) => entry = new VGpuResourceEntry(VGpuResourceKind.Shader, this, inner, table, rebuild);
 
     VGpuResourceEntry IVGpuResource.Entry => entry;
 
