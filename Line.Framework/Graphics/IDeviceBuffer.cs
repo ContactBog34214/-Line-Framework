@@ -28,4 +28,15 @@ public interface IDeviceBuffer : IDisposable, IName
     /// <param name="offset">目标缓冲内的字节偏移。</param>
     /// <param name="source">源数据；长度 + offset 不得超出缓冲大小。</param>
     void Update(ulong offset, ReadOnlySpan<byte> source);
+
+    /// <summary>
+    /// 从缓冲读回数据到 CPU 内存。与 <see cref="Update"/> 互为逆操作。
+    /// <para>
+    /// <b>同步</b>：阻塞调用，返回时数据已写入 <paramref name="destination"/>，
+    /// 且已包含此前提交到本设备的工作。只应用于迁移、校验等不使用每帧路径的场合。
+    /// </para>
+    /// </summary>
+    /// <param name="offset">源缓冲内的字节偏移。</param>
+    /// <param name="destination">目标缓冲；长度 + offset 不得超出缓冲大小。</param>
+    void Read(ulong offset, Span<byte> destination);
 }

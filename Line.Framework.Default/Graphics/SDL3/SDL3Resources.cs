@@ -164,6 +164,141 @@ public sealed class SDL3Texture : ITexture
         }
     }
 
+    public void Read(
+        Span<byte> destination,
+        int x = 0,
+        int y = 0,
+        int z = 0,
+        int? width = null,
+        int? height = null,
+        int? depth = null,
+        uint mipLevel = 0,
+        uint arrayLayer = 0
+    )
+    {
+        if (disposed != 0)
+            throw new ObjectDisposedException(nameof(SDL3Texture));
+
+        // 区域归一化与校验与 Update 完全一致（互为逆操作）。
+        uint mipW = MipmapGenerator.GetMipDimension(Width, mipLevel);
+        uint mipH = MipmapGenerator.GetMipDimension(Height, mipLevel);
+        uint mipD = MipmapGenerator.GetMipDimension(Depth, mipLevel);
+
+        int w = width ?? (int)mipW - x;
+        int h = height ?? (int)mipH - y;
+        int d = depth ?? (int)mipD - z;
+
+        if (x < 0 || y < 0 || z < 0)
+            throw new ArgumentOutOfRangeException(
+                nameof(x),
+                $"(x,y,z) = ({x},{y},{z}) must be non-negative."
+            );
+        if (w <= 0 || h <= 0 || d <= 0)
+            throw new ArgumentOutOfRangeException(
+                nameof(width),
+                $"Region size ({w},{h},{d}) must be positive; "
+                    + $"mip{mipLevel} is {mipW}x{mipH}x{mipD}."
+            );
+        if (x + w > mipW || y + h > mipH || z + d > mipD)
+            throw new ArgumentOutOfRangeException(
+                nameof(width),
+                $"Region [{x},{x + w})x[{y},{y + h})x[{z},{z + d}) "
+                    + $"exceeds mip{mipLevel} size {mipW}x{mipH}x{mipD}."
+            );
+
+        ulong expected = Format.GetByteSize((uint)w, (uint)h, (uint)d);
+        if ((ulong)destination.Length != expected)
+            throw new ArgumentException(
+                $"Destination length {destination.Length} != {w}x{h}x{d} @ "
+                    + $"{Format.GetBytesPerPixel()}B/texel = {expected}.",
+                nameof(destination)
+            );
+
+        // transfer buffer（Download 用途）→ 录制 DownloadFromGPUTexture →
+        // 提交并等 fence → 映射回读。
+        var transferInfo = new GPUTransferBufferCreateInfo
+        {
+            Usage = GPUTransferBufferUsage.Download,
+            Size = (uint)expected,
+        };
+        var transfer = SDL.CreateGPUTransferBuffer(dev, transferInfo);
+        if (transfer == IntPtr.Zero)
+            throw new InvalidOperationException(
+                $"SDL_CreateGPUTransferBuffer failed: {SDL.GetError()}"
+            );
+
+        try
+        {
+            var cmd = SDL.AcquireGPUCommandBuffer(dev);
+            if (cmd == IntPtr.Zero)
+                throw new InvalidOperationException(
+                    $"SDL_AcquireGPUCommandBuffer failed: {SDL.GetError()}"
+                );
+
+            var copy = SDL.BeginGPUCopyPass(cmd);
+
+            var srcRegion = new GPUTextureRegion
+            {
+                Texture = handle,
+                MipLevel = mipLevel,
+                Layer = arrayLayer,
+                X = (uint)x,
+                Y = (uint)y,
+                Z = (uint)z,
+                W = (uint)w,
+                H = (uint)h,
+                D = (uint)d,
+            };
+            var dstRegion = new GPUTextureTransferInfo
+            {
+                TransferBuffer = transfer,
+                Offset = 0,
+                PixelsPerRow = (uint)w,
+                RowsPerLayer = (uint)h,
+            };
+
+            SDL.DownloadFromGPUTexture(copy, srcRegion, dstRegion);
+
+            SDL.EndGPUCopyPass(copy);
+
+            var fence = SDL.SubmitGPUCommandBufferAndAcquireFence(cmd);
+            if (fence == IntPtr.Zero)
+                throw new InvalidOperationException(
+                    $"SDL_SubmitGPUCommandBufferAndAcquireFence failed: {SDL.GetError()}"
+                );
+
+            try
+            {
+                if (!SDL.WaitForGPUFences(dev, true, [fence], 1))
+                    throw new InvalidOperationException(
+                        $"SDL_WaitForGPUFences failed: {SDL.GetError()}"
+                    );
+            }
+            finally
+            {
+                SDL.ReleaseGPUFence(dev, fence);
+            }
+
+            var ptr = SDL.MapGPUTransferBuffer(dev, transfer, false);
+            if (ptr == IntPtr.Zero)
+                throw new InvalidOperationException(
+                    $"SDL_MapGPUTransferBuffer failed: {SDL.GetError()}"
+                );
+
+            unsafe
+            {
+                var src = new ReadOnlySpan<byte>((void*)ptr, destination.Length);
+                src.CopyTo(destination);
+            }
+
+            SDL.UnmapGPUTransferBuffer(dev, transfer);
+        }
+        finally
+        {
+            SDL.ReleaseGPUTransferBuffer(dev, transfer);
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0)

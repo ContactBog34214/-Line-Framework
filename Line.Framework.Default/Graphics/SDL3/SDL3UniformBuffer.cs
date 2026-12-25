@@ -59,6 +59,22 @@ public sealed class SDL3UniformBuffer : IDeviceBuffer
         source.CopyTo(data.AsSpan((int)offset));
     }
 
+    public void Read(ulong offset, Span<byte> destination)
+    {
+        if (disposed != 0)
+            throw new ObjectDisposedException(nameof(SDL3UniformBuffer));
+
+        ulong end = offset + (ulong)destination.Length;
+        if (end > SizeInBytes)
+            throw new ArgumentOutOfRangeException(
+                nameof(offset),
+                $"Read range [{offset}, {end}) exceeds buffer size ({SizeInBytes})."
+            );
+
+        // 本来就只是 CPU 影子拷贝：直接读内存，无 GPU 参与。
+        data.AsSpan((int)offset, destination.Length).CopyTo(destination);
+    }
+
     public void Dispose()
     {
         Interlocked.Exchange(ref disposed, 1);

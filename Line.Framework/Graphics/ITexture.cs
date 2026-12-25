@@ -77,4 +77,44 @@ public interface ITexture : IDisposable, IName
         uint mipLevel = 0,
         uint arrayLayer = 0
     );
+
+    /// <summary>
+    /// 读回纹理数据到 CPU 内存。与 <see cref="Update"/> 互为逆操作。
+    /// <para>
+    /// <b>区域语义与 <see cref="Update"/> 完全一致</b>：参数默认值（null = 到该 mip 层
+    /// 边界）、mip/数组层编号、长度校验规则都相同。区别只在方向。
+    /// </para>
+    /// <para>
+    /// <b>紧密排列</b>：写入 <paramref name="destination"/> 的数据没有 rowPitch，
+    /// 按像素顺序排列，长度必须恰好等于该区域的字节数（由 <see cref="PixelFormat"/> 与
+    /// 区域尺寸算出）。后端若有行对齐填充（staging 常见 256 字节对齐），须自行逐行拷出。
+    /// </para>
+    /// <para>
+    /// <b>同步</b>：阻塞调用，返回时数据已写入 <paramref name="destination"/>，
+    /// 且已包含此前提交到本设备的工作。因此很贵、会打断管线 ——
+    /// 只应用于迁移、截图、校验等不使用每帧路径的场合。
+    /// </para>
+    /// </summary>
+    /// <param name="destination">
+    /// 目标缓冲；长度必须恰好等于该区域的字节数，不匹配会抛异常。
+    /// </param>
+    /// <param name="x">源区域左上角 X。</param>
+    /// <param name="y">源区域左上角 Y。</param>
+    /// <param name="z">源区域起始深度（三维纹理用）。</param>
+    /// <param name="width">区域宽度；null 表示从 x 到该 mip 层右边界。</param>
+    /// <param name="height">区域高度；null 表示从 y 到该 mip 层下边界。</param>
+    /// <param name="depth">区域深度；null 表示从 z 到该层末尾。</param>
+    /// <param name="mipLevel">源 mip 层。</param>
+    /// <param name="arrayLayer">源数组层。</param>
+    void Read(
+        Span<byte> destination,
+        int x = 0,
+        int y = 0,
+        int z = 0,
+        int? width = null,
+        int? height = null,
+        int? depth = null,
+        uint mipLevel = 0,
+        uint arrayLayer = 0
+    );
 }

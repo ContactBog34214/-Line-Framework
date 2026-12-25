@@ -130,6 +130,132 @@ public sealed class VeldridTexture : ITexture
             arrayLayer
         );
     }
+
+    public void Read(
+        Span<byte> destination,
+        int x = 0,
+        int y = 0,
+        int z = 0,
+        int? width = null,
+        int? height = null,
+        int? depth = null,
+        uint mipLevel = 0,
+        uint arrayLayer = 0
+    )
+    {
+        // 区域归一化与校验与 Update 完全一致（互为逆操作）。
+        uint mipW = MipmapGenerator.GetMipDimension(Width, mipLevel);
+        uint mipH = MipmapGenerator.GetMipDimension(Height, mipLevel);
+        uint mipD = MipmapGenerator.GetMipDimension(Depth, mipLevel);
+
+        if (!width.HasValue)
+            width = (int)mipW - x;
+        if (!height.HasValue)
+            height = (int)mipH - y;
+        if (!depth.HasValue)
+            depth = (int)mipD - z;
+        (int w, int h, int d) size = new(width.Value, height.Value, depth.Value);
+
+        if (x < 0 || y < 0 || z < 0)
+            throw new ArgumentOutOfRangeException(
+                "Position",
+                $"{(x < 0 ? x : "OK")},{(y < 0 ? y : "OK")},{(z < 0 ? z : "OK")}"
+            );
+        if (x + size.w > mipW || y + size.h > mipH || z + size.d > mipD)
+            throw new ArgumentOutOfRangeException(
+                "TextureSize",
+                $"{x + size.w},{y + size.h},{z + size.d} exceeds mip{mipLevel} "
+                    + $"{mipW}x{mipH}x{mipD}"
+            );
+        if (size.w <= 0 || size.h <= 0 || size.d <= 0)
+            throw new ArgumentOutOfRangeException(
+                "TextureSize",
+                $"{size.w},{size.h},{size.d} must be positive."
+            );
+
+        ulong expected = Format.GetByteSize((uint)size.w, (uint)size.h, (uint)size.d);
+        if (expected != (ulong)destination.Length)
+            throw new ArgumentException(
+                $"Destination length {destination.Length} does not match "
+                    + $"{size.w}x{size.h}x{size.d} @ {Format.GetBytesPerPixel()}B/texel = {expected} bytes.",
+                nameof(destination)
+            );
+
+        // Veldrid 的 Map 只能用在 Staging 资源上，且 Staging 不能与其他用途共存，
+        // 因此先建一张同格式的 staging 纹理，把子区域拷过去再逐行读出。
+        // 这也是为什么读回对调用方必须是阻塞的：拉一次拷贝命令并等到它完成。
+        var stagingDesc = new global::Veldrid.TextureDescription(
+            (uint)size.w,
+            (uint)size.h,
+            (uint)size.d,
+            1,
+            1,
+            texture.Format,
+            global::Veldrid.TextureUsage.Staging,
+            texture.Type
+        );
+        using var staging = dev.ResourceFactory.CreateTexture(stagingDesc);
+        using var cmd = dev.ResourceFactory.CreateCommandList();
+        cmd.Begin();
+        cmd.CopyTexture(
+            texture,
+            (uint)x,
+            (uint)y,
+            (uint)z,
+            mipLevel,
+            arrayLayer,
+            staging,
+            0,
+            0,
+            0,
+            0,
+            0,
+            (uint)size.w,
+            (uint)size.h,
+            (uint)size.d,
+            1
+        );
+        cmd.End();
+        dev.SubmitCommands(cmd);
+        // Read 的契约就是「包含此前提交到本设备的工作」，直接打空管线。
+        dev.WaitForIdle();
+
+        var mapped = dev.Map(staging, global::Veldrid.MapMode.Read);
+        try
+        {
+            int bpp = Format.GetBytesPerPixel();
+            int rowBytes = size.w * bpp;
+            ulong rowPitch = mapped.RowPitch;
+            // 2D 纹理的 DepthPitch 可能为 0，按一整层算即可。
+            ulong depthPitch = mapped.DepthPitch != 0 ? mapped.DepthPitch : rowPitch * mipH;
+
+            unsafe
+            {
+                byte* srcBase = (byte*)mapped.Data;
+                fixed (byte* dstBase = destination)
+                {
+                    for (int zz = 0; zz < size.d; zz++)
+                    {
+                        byte* srcSlice = srcBase + (ulong)zz * depthPitch + (ulong)y * rowPitch;
+                        byte* dstSlice = dstBase + (ulong)zz * (ulong)size.h * (ulong)rowBytes;
+                        for (int yy = 0; yy < size.h; yy++)
+                        {
+                            System.Buffer.MemoryCopy(
+                                srcSlice + (ulong)yy * rowPitch,
+                                dstSlice + (ulong)yy * (ulong)rowBytes,
+                                rowBytes,
+                                rowBytes
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            dev.Unmap(staging);
+        }
+    }
 }
 
 public partial class VeldridResourceFactory
