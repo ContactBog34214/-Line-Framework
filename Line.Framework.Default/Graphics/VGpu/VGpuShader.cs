@@ -1,0 +1,26 @@
+using Line.Framework.Graphics;
+
+namespace Line.Framework.Default.Graphics.VGpu;
+
+/// <summary>VGPU 着色器壳。</summary>
+public sealed class VGpuShader : IShader, IVGpuResource
+{
+    private readonly VGpuResourceEntry entry;
+
+    internal VGpuShader(IShader inner, VGpuResourceTable table) =>
+        entry = new VGpuResourceEntry(VGpuResourceKind.Shader, this, inner, table);
+
+    VGpuResourceEntry IVGpuResource.Entry => entry;
+
+    private IShader Inner => (IShader)entry.Resolve();
+
+    public string Name => Inner.Name;
+    public string EntryPoint => Inner.EntryPoint;
+    public ShaderStage Stage => Inner.Stage;
+
+    public void Dispose()
+    {
+        if (entry.Release() is IDisposable inner)
+            inner.Dispose();
+    }
+}

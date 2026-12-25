@@ -1,0 +1,62 @@
+using Line.Framework.Graphics;
+
+namespace Line.Framework.Default.Graphics.VGpu;
+
+/// <summary>
+/// VGPU 交换链壳。
+/// <para>
+/// 交换链本身不可迁移（换卡时按窗口重建），它的 <see cref="RenderTarget"/>
+/// 每帧由驱动轮转、Resize 后还会换实例，因此这里按底层实例缓存一个不登记的壳。
+/// </para>
+/// </summary>
+public sealed class VGpuSwapchain : ISwapchain, IVGpuResource
+{
+    private readonly VGpuResourceEntry entry;
+    private readonly object rtLock = new();
+    private IRenderTarget cachedInner;
+    private VGpuRenderTarget cachedShell;
+
+    internal VGpuSwapchain(ISwapchain inner, VGpuResourceTable table) =>
+        entry = new VGpuResourceEntry(VGpuResourceKind.Swapchain, this, inner, table);
+
+    VGpuResourceEntry IVGpuResource.Entry => entry;
+
+    private ISwapchain Inner => (ISwapchain)entry.Resolve();
+
+    public string Name => Inner.Name;
+
+    public IRenderTarget RenderTarget
+    {
+        get
+        {
+            var innerRt = Inner.RenderTarget;
+            lock (rtLock)
+            {
+                if (!ReferenceEquals(cachedInner, innerRt))
+                {
+                    cachedInner = innerRt;
+                    // 不登记：它是交换链的附属视图，生命周期跟交换链走。
+                    cachedShell = new VGpuRenderTarget(innerRt, null, null, null);
+                }
+
+                return cachedShell;
+            }
+        }
+    }
+
+    public void Resize(int width, int height) => Inner.Resize(width, height);
+
+    public void Swap() => Inner.Swap();
+
+    public bool SyncToVerticalBlank
+    {
+        get => Inner.SyncToVerticalBlank;
+        set => Inner.SyncToVerticalBlank = value;
+    }
+
+    public void Dispose()
+    {
+        if (entry.Release() is IDisposable inner)
+            inner.Dispose();
+    }
+}

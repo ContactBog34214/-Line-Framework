@@ -1,0 +1,30 @@
+using Line.Framework.Graphics;
+
+namespace Line.Framework.Default.Graphics.VGpu;
+
+/// <summary>VGPU 缓冲壳。</summary>
+public sealed class VGpuBuffer : IDeviceBuffer, IVGpuResource
+{
+    private readonly VGpuResourceEntry entry;
+
+    internal VGpuBuffer(IDeviceBuffer inner, VGpuResourceTable table) =>
+        entry = new VGpuResourceEntry(VGpuResourceKind.Buffer, this, inner, table);
+
+    VGpuResourceEntry IVGpuResource.Entry => entry;
+
+    private IDeviceBuffer Inner => (IDeviceBuffer)entry.Resolve();
+
+    public string Name => Inner.Name;
+    public ulong SizeInBytes => Inner.SizeInBytes;
+    public BufferUsage Usage => Inner.Usage;
+
+    public void Update(ulong offset, ReadOnlySpan<byte> source) => Inner.Update(offset, source);
+
+    public void Read(ulong offset, Span<byte> destination) => Inner.Read(offset, destination);
+
+    public void Dispose()
+    {
+        if (entry.Release() is IDisposable inner)
+            inner.Dispose();
+    }
+}
