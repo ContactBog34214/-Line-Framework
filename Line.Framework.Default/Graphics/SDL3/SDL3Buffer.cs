@@ -109,6 +109,94 @@ public sealed class SDL3Buffer : IDeviceBuffer
         }
     }
 
+    public void Read(ulong offset, Span<byte> destination)
+    {
+        if (disposed != 0)
+            throw new ObjectDisposedException(nameof(SDL3Buffer));
+
+        ulong end = offset + (ulong)destination.Length;
+        if (end > sizeInBytes)
+            throw new ArgumentOutOfRangeException(
+                nameof(offset),
+                $"Read range [{offset}, {end}) exceeds buffer size ({sizeInBytes})."
+            );
+
+        if (destination.Length == 0)
+            return;
+
+        // 与 Update 对称：transfer buffer（Download）→ DownloadFromGPUBuffer →
+        // 提交并等 fence → 映射读回。
+        var transferInfo = new GPUTransferBufferCreateInfo
+        {
+            Usage = GPUTransferBufferUsage.Download,
+            Size = (uint)destination.Length,
+        };
+        var transfer = SDL.CreateGPUTransferBuffer(dev, transferInfo);
+        if (transfer == IntPtr.Zero)
+            throw new InvalidOperationException(
+                $"SDL_CreateGPUTransferBuffer failed: {SDL.GetError()}"
+            );
+
+        try
+        {
+            var cmd = SDL.AcquireGPUCommandBuffer(dev);
+            if (cmd == IntPtr.Zero)
+                throw new InvalidOperationException(
+                    $"SDL_AcquireGPUCommandBuffer failed: {SDL.GetError()}"
+                );
+
+            var copy = SDL.BeginGPUCopyPass(cmd);
+
+            var srcRegion = new GPUBufferRegion
+            {
+                Buffer = handle,
+                Offset = (uint)offset,
+                Size = (uint)destination.Length,
+            };
+            var dstLoc = new GPUTransferBufferLocation { TransferBuffer = transfer, Offset = 0 };
+
+            SDL.DownloadFromGPUBuffer(copy, srcRegion, dstLoc);
+
+            SDL.EndGPUCopyPass(copy);
+
+            var fence = SDL.SubmitGPUCommandBufferAndAcquireFence(cmd);
+            if (fence == IntPtr.Zero)
+                throw new InvalidOperationException(
+                    $"SDL_SubmitGPUCommandBufferAndAcquireFence failed: {SDL.GetError()}"
+                );
+
+            try
+            {
+                if (!SDL.WaitForGPUFences(dev, true, [fence], 1))
+                    throw new InvalidOperationException(
+                        $"SDL_WaitForGPUFences failed: {SDL.GetError()}"
+                    );
+            }
+            finally
+            {
+                SDL.ReleaseGPUFence(dev, fence);
+            }
+
+            var ptr = SDL.MapGPUTransferBuffer(dev, transfer, false);
+            if (ptr == IntPtr.Zero)
+                throw new InvalidOperationException(
+                    $"SDL_MapGPUTransferBuffer failed: {SDL.GetError()}"
+                );
+
+            unsafe
+            {
+                var src = new ReadOnlySpan<byte>((void*)ptr, destination.Length);
+                src.CopyTo(destination);
+            }
+
+            SDL.UnmapGPUTransferBuffer(dev, transfer);
+        }
+        finally
+        {
+            SDL.ReleaseGPUTransferBuffer(dev, transfer);
+        }
+    }
+
     public void Dispose()
     {
         // SDL 的 Release 不支持二次释放；这里用标志保证幂等。

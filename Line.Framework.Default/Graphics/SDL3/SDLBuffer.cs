@@ -23,5 +23,10 @@ namespace Line.Framework.Default.Graphics.SDL3
         {
             throw new NotImplementedException();
         }
+
+        public void Read(ulong offset, Span<byte> destination)
+        {
+            throw new NotImplementedException();
+        }
     }
 }
