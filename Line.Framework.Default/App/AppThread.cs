@@ -307,6 +307,11 @@ namespace Line.Framework.Default.App
         /// 提前量最多一个 <see cref="Interval"/>（超出再多也只是「立刻再跑」），
         /// 不会把到期时间推到过去之外更远。
         /// </para>
+        /// <para>
+        /// 是否真的启用这份提前量还受 <see cref="Application.LagCatchUp"/> 约束：
+        /// <see cref="LagCatchUpMode.OneFrame"/>（默认）才补，至多补一帧；
+        /// <see cref="LagCatchUpMode.None"/> 时按正常速度继续，不补。
+        /// </para>
         /// </summary>
         public abstract bool CompensateExtraTime { get; }
 

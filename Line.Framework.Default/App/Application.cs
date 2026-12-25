@@ -862,6 +862,20 @@ namespace Line.Framework.Default.App
 
         private ThreadWaitMode threadWaitMode = ThreadWaitMode.Standard;
 
+        /// <summary>
+        /// 落后之后（压力解除时）是否追补丢下的帧。
+        /// <para>
+        /// <see cref="LagCatchUpMode.OneFrame"/>（默认）：最多补一帧；
+        /// <see cref="LagCatchUpMode.None"/>：只按正常速度继续，不补。
+        /// 无论哪种，都<b>不会</b>把落后期间丢下的整段帧全部追回。
+        /// </para>
+        /// <para>
+        /// 只影响「因上一轮在飞而错过」之后的那一次补偿；单线程模式本来就是同步派发，
+        /// 不涉及追补，本属性对它无效。
+        /// </para>
+        /// </summary>
+        public LagCatchUpMode LagCatchUp { get; set; } = LagCatchUpMode.OneFrame;
+
         public TimeSpan DefaultInterval { get; set; } = TimeSpan.FromMilliseconds(10);
 
         /// <summary>
@@ -1044,9 +1058,14 @@ namespace Line.Framework.Default.App
                         // 只在多线程下做：单线程是同步派发，下一拍本来就以
                         // 「本轮结束」为起点，再提前就会把周期压短。
                         // LastRoundExtra 已夹在 [0, Interval]，所以最长只是
-                        // 「提前一个周期」（等价于立刻再跑）。
+                        // 「提前一个周期」（等价于立刻再跑）—— 也就是最多补一帧。
+                        //
+                        // 「补一帧」还是「完全不补」由 LagCatchUp 决定：
+                        // None 时把 extra 强制为 0，以「现在」为起点按正常速度继续。
                         var extra =
-                            multiThread && i.CompensateExtraTime
+                            multiThread
+                            && i.CompensateExtraTime
+                            && LagCatchUp == LagCatchUpMode.OneFrame
                                 ? i.LastRoundExtra
                                 : TimeSpan.Zero;
 
@@ -1058,12 +1077,20 @@ namespace Line.Framework.Default.App
 
                         i.LastDidTime = stopwatch.Elapsed - extra;
                     }
-                    else
+                    else if (!i.IsRoundInFlight)
                     {
-                        // 没跑成（线程起不来 / 上一轮还在跑）：不补偿 —— 这一拍
-                        // 根本没执行，没有可依据的额外耗时；下一轮会按原节拍再试。
+                        // 线程起不来（罕见，例如尚未创建/已取消）：重置相位，
+                        // 保持原行为，避免在 due 永远为负的情况下空转。
                         i.LastDidTime = stopwatch.Elapsed;
                     }
+                    // else：上一轮还在跑（在飞）。
+                    //
+                    // <b>这里绝对不能把 LastDidTime 重置成「现在」</b>：
+                    // 这一拍不是「没活干」，而是「活还没干完」。保留欠账（不动
+                    // LastDidTime）会让 due 停在过去，worker 一清零 roundInFlight，
+                    // 应用循环当圈就能立刻补发，只等实际帧耗时，不再白等一个完整
+                    // Interval。若重置成现在，帧耗时只要落在 (Interval, 2×Interval)
+                    // 就会稳定塌到 1/(2·Interval) —— 目标 960 实测 480 正是这么来的。
 
                     TimeSpan dueOwn = i.LastDidTime + i.Interval - nowElapsed;
                     if (!haveDue || allowSleep > dueOwn)
