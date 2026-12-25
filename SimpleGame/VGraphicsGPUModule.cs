@@ -29,6 +29,11 @@ public sealed class VGraphicsGPUModule : GPUModule
     private SwapchainCreateInfo? swapchainInfo;
     private int switching;
 
+    // 两个后端设备只创建一次，来回切换时复用（避免反复创建/销毁 Vulkan 实例 ——
+    // NVIDIA 驱动在多实例反复创建/销毁时会崩在原生层）。
+    private IGraphicsDevice? sdl3Device;
+    private IGraphicsDevice? veldridDevice;
+
     protected override IGraphicsDevice CreateDevice(
         SwapchainCreateInfo? info,
         out ISwapchain swapchain
@@ -122,17 +127,30 @@ public sealed class VGraphicsGPUModule : GPUModule
     {
         if (sdl3)
         {
-            if (info is { } i)
-                return new SDL3Device(Backend, i, out swapchain);
+            if (sdl3Device == null)
+            {
+                if (info is { } i)
+                    return sdl3Device = new SDL3Device(Backend, i, out swapchain);
 
-            swapchain = null!;
-            return new SDL3Device(Backend);
+                swapchain = null!;
+                return sdl3Device = new SDL3Device(Backend);
+            }
+
+            // 复用已有设备：只按描述新建一条交换链。
+            swapchain = info is { } ci ? sdl3Device.ResourceFactory.CreateSwapchain(ci) : null!;
+            return sdl3Device;
         }
 
-        if (info is { } v)
-            return new VeldridDevice(Backend, v, out swapchain);
+        if (veldridDevice == null)
+        {
+            if (info is { } v)
+                return veldridDevice = new VeldridDevice(Backend, v, out swapchain);
 
-        swapchain = null!;
-        return new VeldridDevice(Backend);
+            swapchain = null!;
+            return veldridDevice = new VeldridDevice(Backend);
+        }
+
+        swapchain = info is { } vci ? veldridDevice.ResourceFactory.CreateSwapchain(vci) : null!;
+        return veldridDevice;
     }
 }

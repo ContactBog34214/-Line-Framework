@@ -25,7 +25,7 @@ public sealed class VGraphicsDevice
     private readonly VGpuResourceTable table = new();
     private readonly VGpuResourceFactory factory;
     private readonly Lock switchLock = new();
-    private readonly List<IGraphicsDevice> retiredDevices = [];
+    private readonly List<IGraphicsDevice> ownedDevices = [];
     private VGpuFence.FenceEpoch fenceEpoch = new();
     private int disposed;
 
@@ -36,6 +36,7 @@ public sealed class VGraphicsDevice
         current = device ?? throw new ArgumentNullException(nameof(device));
         Name = string.IsNullOrWhiteSpace(name) ? $"V({device.Name})" : name;
         factory = new VGpuResourceFactory(device, table);
+        ownedDevices.Add(device);
     }
 
     /// <summary>当前有效的后端设备（只读；切换只会在最后一刻改它）。</summary>
@@ -126,9 +127,10 @@ public sealed class VGraphicsDevice
                     (d.New as IDisposable)?.Dispose();
                 }
 
-                // 目标设备同样不立刻销毁（双设备并存时立刻销毁会触发驱动崩溃），
+                // 目标设备同样不立刻销毁（多设备并存时立刻销毁会触发驱动崩溃），
                 // 交给退出时统一回收。目标设备的所有权因此始终归本设备。
-                retiredDevices.Add(target);
+                if (!ownedDevices.Contains(target))
+                    ownedDevices.Add(target);
                 throw;
             }
 
@@ -154,11 +156,12 @@ public sealed class VGraphicsDevice
                 }
             }
 
-            // 旧设备先留着不销毁：在部分驱动（NVIDIA Vulkan）上，
-            // 另一个 Vulkan 实例仍在用时销毁旧设备的实例会导致稍后原生层崩溃（139）。
-            // 旧设备上的资源已经全部释放，这里只是保留设备上下文，等项目退出时再销毁。
-            retiredDevices.Add(old);
-            Log.Debug($"[VGraphicsDevice] retired old device '{old.Name}' (dispose deferred to shutdown)");
+            // 旧设备先留着不销毁：在部分驱动（NVIDIA Vulkan）上，多实例并存时销毁设备
+            // 会引发原生层崩溃（139）。旧设备上的资源已全部释放，设备上下文保留到
+            // 本设备 Dispose 时统一销毁 —— 调用方也可以把同一个设备再次交给
+            // Switch 复用（避免反复创建/销毁 Vulkan 实例）。
+            if (!ownedDevices.Contains(old))
+                ownedDevices.Add(old);
             Log.Debug($"[VGraphicsDevice] switch commit done");
         }
     }
@@ -284,21 +287,34 @@ public sealed class VGraphicsDevice
             }
         }
 
-        current.Dispose();
-
-        // 依次销毁被切换下来的旧设备（此时其它设备已释放）。
-        for (int i = retiredDevices.Count - 1; i >= 0; i--)
+        // 释放本设备用过的全部后端设备：当前设备先释放，其余随后
+        //（复用过的设备仍留在 ownedDevices 里，每个只释放一次）。
+        var cur = Volatile.Read(ref current);
+        try
         {
+            cur.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[VGraphicsDevice] '{Name}' backend device dispose failed: {ex}");
+        }
+
+        for (int i = ownedDevices.Count - 1; i >= 0; i--)
+        {
+            if (ReferenceEquals(ownedDevices[i], cur))
+                continue;
+
             try
             {
-                retiredDevices[i].Dispose();
+                ownedDevices[i].Dispose();
             }
             catch (Exception ex)
             {
-                Log.Error($"[VGraphicsDevice] '{Name}' retired device dispose failed: {ex}");
+                Log.Error($"[VGraphicsDevice] '{Name}' backend device dispose failed: {ex}");
             }
         }
-        retiredDevices.Clear();
+
+        ownedDevices.Clear();
     }
 
     private ICommandList UnwrapCommandList(ICommandList commandList)
