@@ -272,6 +272,11 @@ public sealed class DefaultTextLayout : ITextLayout
         Vector2 layoutOffset = options.Offset;
         bool anyGlyphDrawn = false;
 
+        // 是否有字形因「资源没就绪」（纹理/ResourceSet 为 null）而画不出来。
+        // 只有这种才算「不完整」；被视口剔除是合法结果（容器太小/文字跑出可视区），
+        // 不能当成「重试到资源好」——否则一旦放不下就会永久标脏、缓存永远用不了。
+        bool resourceMissing = false;
+
         for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
         {
             string line = lines[lineIndex];
@@ -319,7 +324,10 @@ public sealed class DefaultTextLayout : ITextLayout
 
                         var texture = font.GetGlyphTexture(glyph.GlyphId, fs);
                         if (texture == null)
+                        {
+                            resourceMissing = true;
                             return;
+                        }
 
                         float glyphScale = fs / MathF.Max(texture.FontSize, 1f);
 
@@ -335,7 +343,10 @@ public sealed class DefaultTextLayout : ITextLayout
                         );
 
                         if (texture.ResourceSet == null)
+                        {
+                            resourceMissing = true;
                             return;
+                        }
 
                         result.Glyphs.Add(
                             new TextGlyphPlacement(
@@ -356,7 +367,13 @@ public sealed class DefaultTextLayout : ITextLayout
 
         result.AnyGlyphDrawn = anyGlyphDrawn;
 
-        // 有文字却一个字形都没画出来：调用方不能缓存这次空结果。
-        result.Complete = anyGlyphDrawn || string.IsNullOrWhiteSpace(text);
+        // 有文字却一个字形都没画出来，**且**原因里含有资源缺失：调用方不能缓存这次空结果，
+        // 否则会永远停在空画面。
+        // 但如果只是全部字形被视口剔除（容器太小 / 文字在可视区之外），
+        // 这是合法空结果 —— 缓存它是正确的：尺寸进了缓存键，变大时会自动重建。
+        result.Complete =
+            anyGlyphDrawn
+            || string.IsNullOrWhiteSpace(text)
+            || !resourceMissing;
     }
 }

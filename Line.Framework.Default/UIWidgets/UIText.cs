@@ -590,8 +590,9 @@ public sealed class UIText : UIWidget, ITextFontProvider
 
         if (!_layoutResult.Complete)
         {
-            // 有文字却一个字形都没排出来（字体句柄为空 / 纹理未就绪）：
+            // 字体/字形资源还没就绪、这次排不出字形：
             // 必须让缓存失效重试，否则这一帧的空结果会被永久记住。
+            // （单纯被视口剔除不算不完整，见 TextLayoutResult.Complete 的说明。）
             ContentIncomplete = true;
             if (!_reportedNoGlyph)
             {

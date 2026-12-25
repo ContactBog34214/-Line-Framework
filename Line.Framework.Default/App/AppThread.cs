@@ -307,6 +307,11 @@ namespace Line.Framework.Default.App
         /// 提前量最多一个 <see cref="Interval"/>（超出再多也只是「立刻再跑」），
         /// 不会把到期时间推到过去之外更远。
         /// </para>
+        /// <para>
+        /// 是否真的启用这份提前量还受 <see cref="Application.LagCatchUp"/> 约束：
+        /// <see cref="LagCatchUpMode.OneFrame"/>（默认）才补，至多补一帧；
+        /// <see cref="LagCatchUpMode.None"/> 时按正常速度继续，不补。
+        /// </para>
         /// </summary>
         public abstract bool CompensateExtraTime { get; }
 
@@ -322,6 +327,16 @@ namespace Line.Framework.Default.App
         /// </summary>
         internal TimeSpan LastRoundExtra =>
             TimeSpan.FromTicks(Volatile.Read(ref _lastRoundExtraTicks));
+
+        /// <summary>
+        /// 一轮 <see cref="Do"/> 真正结束时触发（在 worker 线程上；触发时
+        /// <see cref="IsRoundInFlight"/> 已清零）。
+        /// <para>
+        /// 供应用循环做「提前醒来」的信号：在飞的慢轮一结束就立刻补发下一拍，
+        /// 不必让应用循环在过去的 due 上空转、也不用等到某个到期时刻。
+        /// </para>
+        /// </summary>
+        internal event Action RoundFinished;
 
         /// <summary>本轮是否正在跑（防止同一线程叠两轮）。</summary>
         private int roundInFlight;
@@ -618,6 +633,15 @@ namespace Line.Framework.Default.App
 
                         Volatile.Write(ref roundInFlight, 0);
                         roundDone?.TrySetResult();
+
+                        try
+                        {
+                            RoundFinished?.Invoke();
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Error($"[{Name}] RoundFinished handler threw: {ex}");
+                        }
                     }
 
                     if (exit)

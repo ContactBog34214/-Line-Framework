@@ -78,6 +78,7 @@ public static class SimpleGameMain
     static UIRendererModule rendererModule;
     static ResourceModule resourceModule;
     static AudioModule audioModule;
+    static GameUpdateThread updateThread;
 
     static readonly Stopwatch sw = new();
     static readonly float SpinnerBoxSpeed = 3.5f;
@@ -225,6 +226,9 @@ void main()
         Log.EnableConsole(true);
         Log.SetLogFile(null);
         Log.Info("Welcome to -Line-Framework");
+
+        // 启动期性能测试（--perfTest[=秒数]）：预热 + 采样 + 输出报告后自动关窗。
+        PerfTest.Configure(args);
 
         var assembly = Assembly.GetExecutingAssembly();
 
@@ -432,6 +436,15 @@ void main()
                 windowModule.Window?.RequestClose();
             });
         }
+
+        // 启动期性能测试：挂上采样钩子（未启用时 Attach 内部直接返回）。
+        PerfTest.Attach(
+            rendererModule?.RenderThread,
+            updateThread,
+            ui,
+            FramePerSecond,
+            () => windowModule.Window?.RequestClose()
+        );
 
         while (!quit && (windowModule.Window?.Exists ?? false))
             await Task.Delay(10);
@@ -1648,7 +1661,7 @@ void main()
         // 单拍耗时」：既保留尖峰，又让每根柱恰好对应一帧。
         long lastSampledFrame = -1;
         double sampledPeriodMax = 0;
-        var updateThread = new GameUpdateThread(
+        updateThread = new GameUpdateThread(
             period =>
             {
                 // ---- ① 更新耗时：阻尼「单帧原始值」，而不是窗口平均 ----
