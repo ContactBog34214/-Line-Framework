@@ -226,8 +226,9 @@ public sealed class VeldridTexture : ITexture
             int bpp = Format.GetBytesPerPixel();
             int rowBytes = size.w * bpp;
             ulong rowPitch = mapped.RowPitch;
-            // 2D 纹理的 DepthPitch 可能为 0，按一整层算即可。
-            ulong depthPitch = mapped.DepthPitch != 0 ? mapped.DepthPitch : rowPitch * mipH;
+            // 2D 纹理的 DepthPitch 可能为 0；staging 的高度是区域高度 size.h。
+            ulong depthPitch =
+                mapped.DepthPitch != 0 ? mapped.DepthPitch : rowPitch * (ulong)size.h;
 
             unsafe
             {
@@ -236,7 +237,9 @@ public sealed class VeldridTexture : ITexture
                 {
                     for (int zz = 0; zz < size.d; zz++)
                     {
-                        byte* srcSlice = srcBase + (ulong)zz * depthPitch + (ulong)y * rowPitch;
+                        // 拷贝已经把区域摆到了 staging 的 (0,0,0)，
+                        // 不能再叠加源偏移 x/y/z，否则会跳过行、甚至读越界。
+                        byte* srcSlice = srcBase + (ulong)zz * depthPitch;
                         byte* dstSlice = dstBase + (ulong)zz * (ulong)size.h * (ulong)rowBytes;
                         for (int yy = 0; yy < size.h; yy++)
                         {

@@ -50,14 +50,26 @@ public sealed class VeldridBuffer : IDeviceBuffer
             );
 
         // Veldrid 的 Map 只能用在 Staging 资源上，先划一段 staging 拷过去再读。
+        //
+        // <b>Vulkan 的 vkCmdCopyBuffer 要求 offset 与 size 都是 4 字节的倍数</b>：
+        // 调用方给的区间可能是任意字节对齐的（例如读一个 byte 切片），
+        // 所以向 staging 拷一个「按 4 对齐、包含目标区间」的整段，
+        // 再从 staging 里剪出请求的那一段。
+        ulong alignedStart = offset & ~3UL;
+        ulong alignedEnd = (end + 3UL) & ~3UL;
+        if (alignedEnd > SizeInBytes)
+            alignedEnd = (SizeInBytes + 3UL) & ~3UL;
+        uint copySize = (uint)(alignedEnd - alignedStart);
+        uint lead = (uint)(offset - alignedStart);
+
         var stagingDesc = new global::Veldrid.BufferDescription(
-            (uint)destination.Length,
+            copySize,
             global::Veldrid.BufferUsage.Staging
         );
         using var staging = dev.ResourceFactory.CreateBuffer(stagingDesc);
         using var cmd = dev.ResourceFactory.CreateCommandList();
         cmd.Begin();
-        cmd.CopyBuffer(buffer, (uint)offset, staging, 0, (uint)destination.Length);
+        cmd.CopyBuffer(buffer, (uint)alignedStart, staging, 0, copySize);
         cmd.End();
         dev.SubmitCommands(cmd);
         dev.WaitForIdle();
@@ -67,14 +79,10 @@ public sealed class VeldridBuffer : IDeviceBuffer
         {
             unsafe
             {
+                byte* src = (byte*)mapped.Data + lead;
                 fixed (byte* dst = destination)
                 {
-                    System.Buffer.MemoryCopy(
-                        mapped.Data.ToPointer(),
-                        dst,
-                        destination.Length,
-                        destination.Length
-                    );
+                    System.Buffer.MemoryCopy(src, dst, destination.Length, destination.Length);
                 }
             }
         }
