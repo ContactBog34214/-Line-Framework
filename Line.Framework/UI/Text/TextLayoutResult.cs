@@ -54,8 +54,12 @@ public sealed class TextLayoutResult
     public bool AnyGlyphDrawn;
 
     /// <summary>
-    /// 本次排版是否完整。字体/字形未就绪时为 <c>false</c>，
+    /// 本次排版是否完整。字体/字形资源未就绪时为 <c>false</c>，
     /// 调用方不得缓存这一帧的内容。
+    /// <para>
+    /// 注意：<b>全部字形被视口剔除</b>（容器太小 / 文字在可视区外）不是“不完整”，
+    /// 那是合法空结果，应当允许缓存（尺寸变化时自然会重建）。
+    /// </para>
     /// </summary>
     public bool Complete;
 
