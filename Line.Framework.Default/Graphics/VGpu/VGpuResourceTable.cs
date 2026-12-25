@@ -22,6 +22,9 @@ public sealed class VGpuResourceTable
     private readonly ConcurrentDictionary<long, VGpuResourceEntry> entries = new();
     private long nextId;
 
+    /// <summary>归属的 VGraphicsDevice（条目用它判断是否处在切换窗口里）。</summary>
+    internal VGraphicsDevice Device { get; set; }
+
     /// <summary>当前登记的资源数量。</summary>
     public int Count => entries.Count;
 

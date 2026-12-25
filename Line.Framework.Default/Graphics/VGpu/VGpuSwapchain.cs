@@ -47,14 +47,27 @@ public sealed class VGpuSwapchain : ISwapchain, IVGpuResource
         }
     }
 
-    public void Resize(int width, int height) => Inner.Resize(width, height);
+    public void Resize(int width, int height)
+    {
+        Inner.Resize(width, height);
+
+        // 切换窗口内：交换链要到交接时才换，这里记下来在交接时应用到新交换链。
+        if (entry.Owner is { IsSwitching: true })
+            entry.ApplyPendingOp(h => ((ISwapchain)h).Resize(width, height));
+    }
 
     public void Swap() => Inner.Swap();
 
     public bool SyncToVerticalBlank
     {
         get => Inner.SyncToVerticalBlank;
-        set => Inner.SyncToVerticalBlank = value;
+        set
+        {
+            Inner.SyncToVerticalBlank = value;
+
+            if (entry.Owner is { IsSwitching: true })
+                entry.ApplyPendingOp(h => ((ISwapchain)h).SyncToVerticalBlank = value);
+        }
     }
 
     public void Dispose()

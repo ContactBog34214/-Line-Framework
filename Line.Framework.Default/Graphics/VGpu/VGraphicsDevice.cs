@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Line.Framework.Graphics;
 
 namespace Line.Framework.Default.Graphics.VGpu;
@@ -7,13 +8,18 @@ namespace Line.Framework.Default.Graphics.VGpu;
 /// <see cref="IGraphicsDevice"/>；通过它创建的所有资源都是 <c>VGpu*</c> 壳，
 /// 由 <see cref="Resources"/> 这张表统一登记。
 /// <para>
-/// <b>当前阶段（M1）</b>：壳、条目、资源表与转发已经就位，但还没有「切换」——
-/// 所有资源都落在 <see cref="Current"/> 上，壳的每次调用直接转发到底层对象。
-/// 之后加切换时，壳与表这一层不需要动，改的只是条目怎么解析。
+/// <b>切换（异步、分段迁移）</b>：<see cref="Switch"/> 只登记目标并立刻返回，
+/// 之后每帧提交命令后做一小段迁移（<see cref="MigrationSliceMs"/> 时间片），
+/// 期间 <see cref="Current"/> 仍是旧设备、所有渲染与更新照旧落在旧设备上，不会被堵住。
+/// 迁移期间对资源内容的修改（纹理/缓冲的 Update、交换链 Resize / vsync）会照常
+/// 应用到旧设备，并记进队列补到新设备上（资源还没迁完就排队，迁完立刻补放）。
+/// 全部资源准备好后做「交接」（<see cref="CompleteSwitch"/>）：先排空旧设备，
+/// 再把所有待定句柄一次性换成当前句柄（含交换链）、<see cref="Current"/> 换成目标、
+/// 释放旧后端对象 —— 旧设备保持渲染直到这一刻。
 /// </para>
 /// <para>
-/// <b>所有权</b>：本设备拥有传入的后端设备 —— <see cref="Dispose"/> 会先逆序释放
-/// 自己托管的全部资源，再释放后端设备。
+/// <b>所有权</b>：本设备拥有用过的全部后端设备（含被切换走的旧设备）——
+/// <see cref="Dispose"/> 时先逆序释放托管的全部资源，再释放这些设备。
 /// </para>
 /// </summary>
 public sealed class VGraphicsDevice
@@ -21,6 +27,9 @@ public sealed class VGraphicsDevice
         IGraphicsDeviceFences,
         IGraphicsDeviceLifetime
 {
+    /// <summary>每帧迁移时间片（毫秒）：够小才不会明显拖慢帧，够大才迁得完。</summary>
+    private const long MigrationSliceMs = 2;
+
     private IGraphicsDevice current;
     private readonly VGpuResourceTable table = new();
     private readonly VGpuResourceFactory factory;
@@ -29,18 +38,40 @@ public sealed class VGraphicsDevice
     private VGpuFence.FenceEpoch fenceEpoch = new();
     private int disposed;
 
+    // ---- 切换状态机 ----
+    private int switching;
+    private IGraphicsDevice switchTarget;
+    private ISwapchain switchTargetSwapchain;
+    private readonly List<VGpuResourceEntry> switchEntries = [];
+    private readonly List<VGpuResourceEntry> switchSwapchains = [];
+    private int switchCursor;
+
+    /// <summary>正在重建「目标设备上的资源」时为 true（依赖解析应取待定对象）。</summary>
+    [ThreadStatic]
+    internal static bool InMigrationRebuild;
+
     /// <param name="device">真正持有 GPU 上下文的后端设备；本设备接管它的所有权。</param>
     /// <param name="name">诊断用名字；留空时按 <c>V(后端设备名)</c> 生成。</param>
     public VGraphicsDevice(IGraphicsDevice device, string name = null)
     {
         current = device ?? throw new ArgumentNullException(nameof(device));
         Name = string.IsNullOrWhiteSpace(name) ? $"V({device.Name})" : name;
-        factory = new VGpuResourceFactory(device, table);
+        table.Device = this;
+        factory = new VGpuResourceFactory(this, table);
         ownedDevices.Add(device);
     }
 
-    /// <summary>当前有效的后端设备（只读；切换只会在最后一刻改它）。</summary>
+    /// <summary>当前有效的后端设备（切换只会在交接那一刻改它）。</summary>
     public IGraphicsDevice Current => Volatile.Read(ref current);
+
+    /// <summary>是否正处在切换窗口里（迁移中、尚未交接）。</summary>
+    public bool IsSwitching => Volatile.Read(ref switching) != 0;
+
+    /// <summary>切换完成（交接完毕）时触发，参数为新的当前设备。在 GPU 线程上触发。</summary>
+    public event Action<IGraphicsDevice> Switched;
+
+    /// <summary>切换失败（已回滚，<see cref="Current"/> 不变）时触发。在 GPU 线程上触发。</summary>
+    public event Action<Exception> SwitchFailed;
 
     /// <summary>
     /// 接纳一个「设备创建时顺手建出的交换链」：把它包成壳并登记进表，
@@ -55,29 +86,31 @@ public sealed class VGraphicsDevice
         if (inner is null)
             throw new ArgumentNullException(nameof(inner));
 
-        return new VGpuSwapchain(
+        var shell = new VGpuSwapchain(
             inner,
             table,
             (target, _) => target.ResourceFactory.CreateSwapchain(createInfo)
         );
+
+        OnResourceCreated(((IVGpuResource)shell).Entry);
+        return shell;
     }
 
     /// <summary>
-    /// 切换到目标设备：把资源表里所有可迁移资源按依赖顺序重建到目标设备上，
-    /// 成功后 <see cref="Current"/> 换成目标并释放旧设备。
+    /// 开始切换到目标设备：只登记目标并建好迁移队列，立刻返回。
     /// <para>
-    /// <b>调用约定</b>：必须在 GPU 线程上、帧边界（没有正在录制/在飞的命令）调用；
-    /// 本方法内部会先 <see cref="WaitForIdle"/> 排空旧设备。
+    /// 迁移在之后每帧提交命令后的时间片里推进（<see cref="PumpMigration"/>），
+    /// 期间旧设备照常渲染、更新不被打断；全部迁完后自动交接
+    /// （<see cref="Switched"/> 事件）。
     /// </para>
     /// <para>
-    /// <b>失败回滚</b>：任何一个资源重建失败，已重建的会被换回旧句柄并释放，
-    /// <see cref="Current"/> 不变，旧设备保持可用；目标设备由调用方负责释放。
+    /// <b>调用约定</b>：必须在 GPU 线程上调用。本方法会 <see cref="WaitForIdle"/>
+    /// 排空一次旧设备（迁移要读回它的数据），但不等迁移。
     /// </para>
     /// </summary>
     /// <param name="target">目标后端设备（本设备接管所有权）。</param>
     /// <param name="targetSwapchain">
-    /// 目标设备创建时已经建好的交换链（Veldrid 这类必须在建设备时给交换链的后端）；
-    /// 传 <c>null</c> 时交换链按描述在目标上重建。
+    /// 目标设备的交换链（在交接时才会换上）；<c>null</c> 时按描述在目标上重建。
     /// </param>
     public void Switch(IGraphicsDevice target, ISwapchain targetSwapchain = null)
     {
@@ -91,78 +124,278 @@ public sealed class VGraphicsDevice
             if (ReferenceEquals(target, current))
                 return;
 
-            // 先把旧设备排空：保证没有在飞命令还在引用旧后端对象。
+            if (Volatile.Read(ref switching) != 0)
+                throw new InvalidOperationException("A switch is already in progress.");
+
+            // 排空旧设备：迁移读回旧设备的数据要有一个稳定的起点。
+            // 之后它继续渲染，不受影响。
             current.WaitForIdle();
+
+            switchEntries.Clear();
+            switchSwapchains.Clear();
+            switchCursor = 0;
 
             // 按依赖顺序迁移：被依赖的种类先走。
             var entries = table
                 .SnapshotEntries()
                 .Where(e => e.Rebuild != null)
                 .OrderBy(e => SwitchOrderOf(e.Kind))
-                .ThenBy(e => e.Id)
-                .ToArray();
+                .ThenBy(e => e.Id);
 
-            var done = new List<(VGpuResourceEntry Entry, object Old, object New)>(entries.Length);
+            foreach (var entry in entries)
+            {
+                if (entry.Kind == VGpuResourceKind.Swapchain)
+                    switchSwapchains.Add(entry);
+                else
+                    switchEntries.Add(entry);
+            }
 
+            switchTarget = target;
+            switchTargetSwapchain = targetSwapchain;
+            Volatile.Write(ref switching, 1);
+        }
+    }
+
+    /// <summary>
+    /// 切换窗口内新建的资源：也排进迁移队列（创建先落在旧设备上，
+    /// 等队列轮到时再建一份到新设备并拷内容）。
+    /// </summary>
+    internal void OnResourceCreated(VGpuResourceEntry entry)
+    {
+        if (Volatile.Read(ref switching) == 0 || entry.Rebuild == null)
+            return;
+
+        lock (switchLock)
+        {
+            if (Volatile.Read(ref switching) == 0)
+                return;
+
+            if (entry.Kind == VGpuResourceKind.Swapchain)
+                switchSwapchains.Add(entry);
+            else
+                switchEntries.Add(entry);
+        }
+    }
+
+    /// <summary>
+    /// 推进迁移：每帧提交命令后调用，按时间片搬一小段，搬完即交接。
+    /// </summary>
+    private void PumpMigration()
+    {
+        if (Volatile.Read(ref switching) == 0)
+            return;
+
+        var clock = Stopwatch.StartNew();
+
+        while (true)
+        {
+            VGpuResourceEntry entry = null;
+
+            lock (switchLock)
+            {
+                if (Volatile.Read(ref switching) == 0)
+                    return;
+
+                if (switchCursor < switchEntries.Count)
+                    entry = switchEntries[switchCursor++];
+            }
+
+            if (entry == null)
+                break;
+
+            if (entry.IsReleased || entry.HasPendingHandle)
+                continue;
+
+            object newHandle;
+            var target = switchTarget;
+            var oldHandle = entry.Handle;
+
+            InMigrationRebuild = true;
             try
             {
-                foreach (var entry in entries)
-                {
-                    object newHandle =
-                        entry.Kind == VGpuResourceKind.Swapchain && targetSwapchain != null
-                            ? targetSwapchain
-                            : entry.Rebuild(target, entry.Handle);
-
-                    done.Add((entry, entry.SwapHandle(newHandle), newHandle));
-                }
+                newHandle = entry.Rebuild(target, oldHandle);
             }
             catch (Exception ex)
             {
-                Log.Error($"[VGraphicsDevice] migrate failed, rolling back: {ex}");
-                // 回滚：换回旧句柄并释放这次新建的对象（逆序，依赖者先释放）。
-                for (int i = done.Count - 1; i >= 0; i--)
-                {
-                    var d = done[i];
-                    d.Entry.SwapHandle(d.Old);
-                    (d.New as IDisposable)?.Dispose();
-                }
-
-                // 目标设备同样不立刻销毁（多设备并存时立刻销毁会触发驱动崩溃），
-                // 交给退出时统一回收。目标设备的所有权因此始终归本设备。
-                if (!ownedDevices.Contains(target))
-                    ownedDevices.Add(target);
-                throw;
+                FailSwitch(ex);
+                return;
+            }
+            finally
+            {
+                InMigrationRebuild = false;
             }
 
-            var old = current;
-            Volatile.Write(ref current, target);
-            factory.SetDevice(target);
+            // 新设备对象就绪（内容已从旧设备拷过来，含此刻之前的所有修改）：
+            // 之后的操作直接写它；之前排队的操作在这里补放（幂等，重复一次无害）。
+            entry.SetPendingHandle(newHandle);
+            entry.DrainPendingOps();
 
-            // 旧设备的 fence 一律视为已完成（切换前已 WaitForIdle 排空）。
+            if (clock.ElapsedMilliseconds >= MigrationSliceMs)
+                break;
+        }
+
+        bool allDone;
+        lock (switchLock)
+            allDone = switchCursor >= switchEntries.Count;
+
+        if (allDone)
+            CompleteSwitch();
+    }
+
+    /// <summary>
+    /// 交接：交换链换到目标（并补放迁移期间记在它上面的 Resize / vsync）、
+    /// 全部待定句柄一次性换成当前句柄、<see cref="Current"/> 换成目标、
+    /// 释放旧后端对象。旧设备保持渲染直到这里。
+    /// </summary>
+    private void CompleteSwitch()
+    {
+        IGraphicsDevice target;
+        ISwapchain targetSwapchain;
+        VGpuResourceEntry[] swapchains;
+
+        lock (switchLock)
+        {
+            if (Volatile.Read(ref switching) == 0)
+                return;
+
+            target = switchTarget;
+            targetSwapchain = switchTargetSwapchain;
+            swapchains = [.. switchSwapchains];
+        }
+
+        try
+        {
+            // 1) 交换链：最后一个步骤。把目标交换链设为待定句柄，
+            //    并补放迁移期间对交换链记下的操作（Resize / vsync）。
+            for (int i = 0; i < swapchains.Length; i++)
+            {
+                var entry = swapchains[i];
+                if (entry.IsReleased || entry.HasPendingHandle)
+                    continue;
+
+                object newSwapchain =
+                    i == 0 && targetSwapchain != null
+                        ? targetSwapchain
+                        : entry.Rebuild(target, entry.Handle);
+
+                entry.SetPendingHandle(newSwapchain);
+                entry.DrainPendingOps();
+            }
+
+            // 2) 排空旧设备：最后一帧还可能在旧设备上跑着，旧句柄要等它跑完才能释放。
+            current.WaitForIdle();
+
+            // 3) 一次性交接：所有待定句柄换成当前句柄，收集旧句柄。
+            var oldHandles = new List<(long Id, IDisposable Handle)>();
+            foreach (var entry in table.SnapshotEntries())
+            {
+                var old = entry.CommitPending();
+                if (old is IDisposable d)
+                    oldHandles.Add((entry.Id, d));
+            }
+
+            // 4) Current 换成目标；旧设备 fence 视为已完成。
+            var oldDevice = current;
+            Volatile.Write(ref current, target);
+            if (!ownedDevices.Contains(target))
+                ownedDevices.Add(target);
+
             var oldEpoch = fenceEpoch;
             fenceEpoch = new VGpuFence.FenceEpoch();
             oldEpoch.Retire();
 
-            // 旧后端对象已无人引用（设备已排空）：逆序释放，然后释放旧设备。
-            for (int i = done.Count - 1; i >= 0; i--)
+            // 5) 释放旧后端对象（逆创建序：依赖者先释放）。
+            oldHandles.Sort((a, b) => b.Id.CompareTo(a.Id));
+            foreach (var (_, handle) in oldHandles)
             {
                 try
                 {
-                    (done[i].Old as IDisposable)?.Dispose();
+                    handle.Dispose();
                 }
                 catch (Exception ex)
                 {
-                    Log.Warning($"[VGraphicsDevice] '{Name}' old resource dispose failed: {ex.Message}");
+                    Log.Warning(
+                        $"[VGraphicsDevice] '{Name}' old resource dispose failed: {ex.Message}"
+                    );
                 }
             }
 
-            // 旧设备先留着不销毁：在部分驱动（NVIDIA Vulkan）上，多实例并存时销毁设备
-            // 会引发原生层崩溃（139）。旧设备上的资源已全部释放，设备上下文保留到
-            // 本设备 Dispose 时统一销毁 —— 调用方也可以把同一个设备再次交给
-            // Switch 复用（避免反复创建/销毁 Vulkan 实例）。
-            if (!ownedDevices.Contains(old))
-                ownedDevices.Add(old);
-            Log.Debug($"[VGraphicsDevice] switch commit done");
+            // 旧设备保留在 ownedDevices 里（资源已清空，设备上下文留到 Dispose
+            // —— 也可以再次交给 Switch 复用，避免反复创建/销毁 Vulkan 实例）。
+            if (!ownedDevices.Contains(oldDevice))
+                ownedDevices.Add(oldDevice);
+        }
+        catch (Exception ex)
+        {
+            FailSwitch(ex);
+            return;
+        }
+
+        ResetSwitchState();
+
+        try
+        {
+            Switched?.Invoke(target);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[VGraphicsDevice] '{Name}' Switched subscriber failed: {ex}");
+        }
+    }
+
+    /// <summary>切换失败：丢弃待定对象，<see cref="Current"/> 保持旧设备不变。</summary>
+    private void FailSwitch(Exception ex)
+    {
+        Log.Error($"[VGraphicsDevice] '{Name}' switch failed, rolled back: {ex}");
+
+        IGraphicsDevice target;
+
+        lock (switchLock)
+        {
+            target = switchTarget;
+
+            // 丢弃已经建好的待定对象。
+            foreach (var entry in table.SnapshotEntries())
+            {
+                if (entry.TakePendingHandle() is IDisposable d)
+                {
+                    try
+                    {
+                        d.Dispose();
+                    }
+                    catch (Exception dex)
+                    {
+                        Log.Warning($"[VGraphicsDevice] rollback dispose failed: {dex.Message}");
+                    }
+                }
+            }
+
+            if (target != null && !ownedDevices.Contains(target))
+                ownedDevices.Add(target);
+        }
+
+        ResetSwitchState();
+
+        try
+        {
+            SwitchFailed?.Invoke(ex);
+        }
+        catch (Exception sub)
+        {
+            Log.Error($"[VGraphicsDevice] '{Name}' SwitchFailed subscriber failed: {sub}");
+        }
+    }
+
+    private void ResetSwitchState()
+    {
+        lock (switchLock)
+        {
+            switchEntries.Clear();
+            switchSwapchains.Clear();
+            switchCursor = 0;
+            switchTarget = null;
+            switchTargetSwapchain = null;
+            Volatile.Write(ref switching, 0);
         }
     }
 
@@ -214,6 +447,9 @@ public sealed class VGraphicsDevice
     {
         ThrowIfDisposed();
         current.SubmitCommands(UnwrapCommandList(commandList));
+
+        // 帧边界：推进切换（时间片）。
+        PumpMigration();
     }
 
     /// <inheritdoc/>
@@ -226,8 +462,14 @@ public sealed class VGraphicsDevice
                 $"Backend device '{current.Name}' does not implement {nameof(IGraphicsDeviceFences)}."
             );
 
+        // fence 属于这次提交（旧设备）：先记下它属于哪个代次，再推进切换
+        //（切换可能在这次调用里就交接，旧代次随之退役）。
+        var epoch = fenceEpoch;
         var fence = fences.SubmitCommandsAndAcquireFence(UnwrapCommandList(commandList));
-        return fence == null ? null : new VGpuFence(fence, fenceEpoch);
+
+        PumpMigration();
+
+        return fence == null ? null : new VGpuFence(fence, epoch);
     }
 
     /// <inheritdoc/>
@@ -258,6 +500,8 @@ public sealed class VGraphicsDevice
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0)
             return;
+
+        Volatile.Write(ref switching, 0);
 
         try
         {

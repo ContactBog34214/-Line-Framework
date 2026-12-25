@@ -22,6 +22,13 @@ internal sealed class VGpuResourceEntry
     private object handle;
     private int released;
 
+    // ---- 切换（异步迁移）期间的「待定后端对象」与待补放操作 ----
+    // 迁移期间旧句柄继续给旧卡用（渲染不中断）；新后端对象先存在这里，
+    // 到交接那一刻再统一换成当前句柄。
+    private object pendingHandle;
+
+    private List<Action<object>> pendingOps;
+
     /// <param name="kind">资源种类。</param>
     /// <param name="shell">对应的资源壳（表查询时用）。</param>
     /// <param name="inner">后端对象。</param>
@@ -44,6 +51,7 @@ internal sealed class VGpuResourceEntry
         this.table = table;
         this.rebuild = rebuild;
         Name = inner?.Name ?? kind.ToString();
+        Owner = table?.Device;
 
         if (table != null)
             Id = table.Add(this);
@@ -60,6 +68,9 @@ internal sealed class VGpuResourceEntry
 
     /// <summary>创建时的名字（释放后仍可读，用于诊断/异常信息）。</summary>
     public string Name { get; }
+
+    /// <summary>所属的 VGraphicsDevice（不登记的条目为 <c>null</c>）。</summary>
+    internal VGraphicsDevice Owner { get; }
 
     /// <summary>是否已经释放。</summary>
     public bool IsReleased => Volatile.Read(ref released) != 0;
@@ -87,6 +98,73 @@ internal sealed class VGpuResourceEntry
         return Volatile.Read(ref handle);
     }
 
+    /// <summary>是否已经为「正在进行的切换」建好了待定后端对象。</summary>
+    internal bool HasPendingHandle => Volatile.Read(ref pendingHandle) != null;
+
+    /// <summary>登记待定后端对象（迁移完成、尚未交接）。</summary>
+    internal void SetPendingHandle(object newHandle) => Volatile.Write(ref pendingHandle, newHandle);
+
+    /// <summary>丢弃待定后端对象（失败回滚用），返回它以便调用方释放。</summary>
+    internal object TakePendingHandle()
+    {
+        pendingOps?.Clear();
+        return Interlocked.Exchange(ref pendingHandle, null);
+    }
+
+    /// <summary>
+    /// 交接：把待定后端对象换成当前句柄，返回旧句柄（没有待定对象时返回 <c>null</c>）。
+    /// </summary>
+    internal object CommitPending()
+    {
+        var pending = Interlocked.Exchange(ref pendingHandle, null);
+        if (pending == null)
+            return null;
+
+        pendingOps?.Clear();
+        return Interlocked.Exchange(ref handle, pending);
+    }
+
+    /// <summary>
+    /// 迁移期解析依赖用：优先待定对象（它已经在新设备上），否则退回当前句柄。
+    /// 只应在重建新后端对象的上下文里用（见 <see cref="VGpuUnwrap.Res{T}"/>）。
+    /// </summary>
+    internal object ResolvePending()
+    {
+        if (Volatile.Read(ref released) != 0)
+            throw new ObjectDisposedException(Name);
+
+        return Volatile.Read(ref pendingHandle) ?? Volatile.Read(ref handle);
+    }
+
+    /// <summary>
+    /// 把一次「会改资源内容的操作」补到新后端上：
+    /// 该资源已经有待定对象就立刻应用，否则先排队（迁完立刻补放）。
+    /// </summary>
+    internal void ApplyPendingOp(Action<object> op)
+    {
+        var pending = Volatile.Read(ref pendingHandle);
+        if (pending != null)
+        {
+            op(pending);
+            return;
+        }
+
+        (pendingOps ??= []).Add(op);
+    }
+
+    /// <summary>迁移完成后补放迁移期间排队的操作。</summary>
+    internal void DrainPendingOps()
+    {
+        var pending = Volatile.Read(ref pendingHandle);
+        if (pending == null || pendingOps is not { Count: > 0 } ops)
+            return;
+
+        foreach (var op in ops)
+            op(pending);
+
+        ops.Clear();
+    }
+
     /// <summary>
     /// 置为已释放（终态）并交出后端对象的所有权。
     /// </summary>
@@ -95,6 +173,9 @@ internal sealed class VGpuResourceEntry
     {
         if (Interlocked.Exchange(ref released, 1) != 0)
             return null;
+
+        pendingOps?.Clear();
+        (Interlocked.Exchange(ref pendingHandle, null) as IDisposable)?.Dispose();
 
         var inner = Interlocked.Exchange(ref handle, null);
         table?.Remove(Id);

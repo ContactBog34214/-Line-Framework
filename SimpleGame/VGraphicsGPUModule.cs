@@ -28,6 +28,7 @@ public sealed class VGraphicsGPUModule : GPUModule
 
     private SwapchainCreateInfo? swapchainInfo;
     private int switching;
+    private int pendingToSdl3;
 
     // 两个后端设备只创建一次，来回切换时复用（避免反复创建/销毁 Vulkan 实例 ——
     // NVIDIA 驱动在多实例反复创建/销毁时会崩在原生层）。
@@ -45,6 +46,18 @@ public sealed class VGraphicsGPUModule : GPUModule
         IGraphicsDevice real = CreateBackend(sdl3: true, info, out var rawSwapchain);
         var v = new VGraphicsDevice(real, "SimpleGame.VGraphicsDevice");
         VDevice = v;
+
+        // 切换是异步的（分段迁移，交接完成才触发 Switched）。
+        v.Switched += _ =>
+        {
+            bool sdl3Now = Volatile.Read(ref pendingToSdl3) != 0;
+            Volatile.Write(ref onSdl3, sdl3Now ? 1 : 0);
+            Log.Info(
+                $"[VGpu test] switched to {(sdl3Now ? "SDL3" : "Veldrid")} "
+                    + $"(tracked resources: {v.Resources.Count})"
+            );
+        };
+        v.SwitchFailed += ex => Log.Error($"[VGpu test] switch failed: {ex}");
 
         // 把设备创建时顺手建出的交换链包成壳（切换时按描述在目标上重建）。
         swapchain = rawSwapchain != null ? v.AdoptSwapchain(rawSwapchain, info!.Value) : null!;
@@ -85,23 +98,17 @@ public sealed class VGraphicsGPUModule : GPUModule
 
                     Log.Info($"[VGpu test] switching to {(toSdl3 ? "SDL3" : "Veldrid")} ...");
 
-                    var target = CreateBackend(toSdl3, swapchainInfo, out var targetSwapchain);
-                    try
+                    if (VDevice.IsSwitching)
                     {
-                        VDevice.Switch(target, targetSwapchain);
-                    }
-                    catch (Exception ex)
-                    {
-                        // 失败时目标设备的销毁由 VGraphicsDevice 接管（延迟到退出时，避免驱动在双设备并存时崩）。
-                        Log.Error($"[VGpu test] switch failed: {ex}");
-                        throw;
+                        Log.Debug("[VGpu test] a switch is still in progress; request ignored.");
+                        return;
                     }
 
-                    Volatile.Write(ref onSdl3, toSdl3 ? 1 : 0);
-                    Log.Info(
-                        $"[VGpu test] switched to {(toSdl3 ? "SDL3" : "Veldrid")} "
-                            + $"(tracked resources: {VDevice.Resources.Count})"
-                    );
+                    var target = CreateBackend(toSdl3, swapchainInfo, out var targetSwapchain);
+                    Volatile.Write(ref pendingToSdl3, toSdl3 ? 1 : 0);
+
+                    // 异步：只登记目标并开迁移队列，之后每帧片段推进；交接完成时触发 Switched。
+                    VDevice.Switch(target, targetSwapchain);
                 }
                 catch (Exception ex)
                 {

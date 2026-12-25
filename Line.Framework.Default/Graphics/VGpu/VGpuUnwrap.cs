@@ -21,7 +21,12 @@ internal static class VGpuUnwrap
             return null;
 
         if (resource is IVGpuResource handled)
-            return (T)handled.Entry.Resolve();
+        {
+            // 迁移重建期间：依赖要解析到「它在目标设备上的对象」而不是当前（旧）句柄。
+            return VGraphicsDevice.InMigrationRebuild
+                ? (T)handled.Entry.ResolvePending()
+                : (T)handled.Entry.Resolve();
+        }
 
         return resource;
     }

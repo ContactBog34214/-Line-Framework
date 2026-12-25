@@ -21,7 +21,17 @@ public sealed class VGpuBuffer : IDeviceBuffer, IVGpuResource
     public ulong SizeInBytes => Inner.SizeInBytes;
     public BufferUsage Usage => Inner.Usage;
 
-    public void Update(ulong offset, ReadOnlySpan<byte> source) => Inner.Update(offset, source);
+    public void Update(ulong offset, ReadOnlySpan<byte> source)
+    {
+        Inner.Update(offset, source);
+
+        // 切换窗口内：这次更新同样要补到新设备上（见 VGpuTexture.Update）。
+        if (entry.Owner is { IsSwitching: true })
+        {
+            var copy = source.ToArray();
+            entry.ApplyPendingOp(h => ((IDeviceBuffer)h).Update(offset, copy));
+        }
+    }
 
     public void Read(ulong offset, Span<byte> destination) => Inner.Read(offset, destination);
 

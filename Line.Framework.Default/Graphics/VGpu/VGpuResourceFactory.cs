@@ -16,19 +16,24 @@ namespace Line.Framework.Default.Graphics.VGpu;
 /// </summary>
 internal sealed class VGpuResourceFactory : IResourceFactory
 {
-    private IGraphicsDevice device;
+    private readonly VGraphicsDevice owner;
     private readonly VGpuResourceTable table;
 
-    internal VGpuResourceFactory(IGraphicsDevice device, VGpuResourceTable table)
+    internal VGpuResourceFactory(VGraphicsDevice owner, VGpuResourceTable table)
     {
-        this.device = device;
+        this.owner = owner;
         this.table = table;
     }
 
-    /// <summary>切换完成后把「当前设备」换到目标（之后新建的资源落在目标上）。</summary>
-    internal void SetDevice(IGraphicsDevice target) => device = target;
+    private IResourceFactory Inner => owner.Current.ResourceFactory;
 
-    private IResourceFactory Inner => device.ResourceFactory;
+    /// <summary>新壳登记到所属设备（切换窗口内会被排进迁移队列）。</summary>
+    private T Register<T>(T shell)
+        where T : class
+    {
+        owner.OnResourceCreated(((IVGpuResource)shell).Entry);
+        return shell;
+    }
 
     // ---------------------------------------------------------------- 拆壳（描述）
 
@@ -156,41 +161,41 @@ internal sealed class VGpuResourceFactory : IResourceFactory
     public IDeviceBuffer CreateBuffer(BufferCreateInfo createInfo)
     {
         var inner = Inner.CreateBuffer(createInfo);
-        return new VGpuBuffer(
+        return Register(new VGpuBuffer(
             inner,
             table,
             (target, current) => RebuildBuffer(target, createInfo, (IDeviceBuffer)current)
-        );
+        ));
     }
 
     public ITexture CreateTexture(TextureCreateInfo createInfo)
     {
         var inner = Inner.CreateTexture(createInfo);
-        return new VGpuTexture(
+        return Register(new VGpuTexture(
             inner,
             table,
             (target, current) => RebuildTexture(target, createInfo, (ITexture)current)
-        );
+        ));
     }
 
     public ISampler CreateSampler(SamplerCreateInfo createInfo)
     {
         var inner = Inner.CreateSampler(createInfo);
-        return new VGpuSampler(
+        return Register(new VGpuSampler(
             inner,
             table,
             (target, _) => target.ResourceFactory.CreateSampler(createInfo)
-        );
+        ));
     }
 
     public IShader CreateShader(ShaderCreateInfo createInfo)
     {
         var inner = Inner.CreateShader(Unwrap(createInfo));
-        return new VGpuShader(
+        return Register(new VGpuShader(
             inner,
             table,
             (target, _) => target.ResourceFactory.CreateShader(Unwrap(createInfo))
-        );
+        ));
     }
 
     public IRenderTarget CreateRenderTarget(RenderTargetCreateInfo createInfo)
@@ -258,14 +263,14 @@ internal sealed class VGpuResourceFactory : IResourceFactory
             var depthShell = ci.DepthTexture;
 
             var inner = Inner.CreateRenderTarget(Unwrap(ci));
-            return new VGpuRenderTarget(
+            return Register(new VGpuRenderTarget(
                 inner,
                 colorShells,
                 depthShell,
                 ownedShells.Count > 0 ? [.. ownedShells] : null,
                 table,
                 (target, _) => target.ResourceFactory.CreateRenderTarget(Unwrap(ci))
-            );
+            ));
         }
         catch
         {
@@ -280,12 +285,12 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         var layoutShells = createInfo.ResourceLayouts;
 
         var inner = Inner.CreatePipeline(Unwrap(createInfo));
-        return new VGpuPipeline(
+        return Register(new VGpuPipeline(
             inner,
             layoutShells,
             table,
             (target, _) => target.ResourceFactory.CreatePipeline(Unwrap(createInfo))
-        );
+        ));
     }
 
     public ITextureView CreateTextureView(TextureViewCreateInfo createInfo)
@@ -293,22 +298,22 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         var targetShell = createInfo.TargetTexture;
 
         var inner = Inner.CreateTextureView(Unwrap(createInfo));
-        return new VGpuTextureView(
+        return Register(new VGpuTextureView(
             inner,
             targetShell,
             table,
             (target, _) => target.ResourceFactory.CreateTextureView(Unwrap(createInfo))
-        );
+        ));
     }
 
     public IResourceLayout CreateResourceLayout(ResourceLayoutCreateInfo createInfo)
     {
         var inner = Inner.CreateResourceLayout(createInfo);
-        return new VGpuResourceLayout(
+        return Register(new VGpuResourceLayout(
             inner,
             table,
             (target, _) => target.ResourceFactory.CreateResourceLayout(createInfo)
-        );
+        ));
     }
 
     public IResourceSet CreateResourceSet(ResourceSetCreateInfo createInfo)
@@ -316,31 +321,31 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         var layoutShell = createInfo.Layout;
 
         var inner = Inner.CreateResourceSet(Unwrap(createInfo));
-        return new VGpuResourceSet(
+        return Register(new VGpuResourceSet(
             inner,
             layoutShell,
             table,
             (target, _) => target.ResourceFactory.CreateResourceSet(Unwrap(createInfo))
-        );
+        ));
     }
 
     public ICommandList CreateCommandList(string Name = null)
     {
         var inner = Inner.CreateCommandList(Name);
-        return new VGpuCommandList(
+        return Register(new VGpuCommandList(
             inner,
             table,
             (target, _) => target.ResourceFactory.CreateCommandList(Name)
-        );
+        ));
     }
 
     public ISwapchain CreateSwapchain(SwapchainCreateInfo createInfo)
     {
         var inner = Inner.CreateSwapchain(createInfo);
-        return new VGpuSwapchain(
+        return Register(new VGpuSwapchain(
             inner,
             table,
             (target, _) => target.ResourceFactory.CreateSwapchain(createInfo)
-        );
+        ));
     }
 }

@@ -43,7 +43,21 @@ public sealed class VGpuTexture : ITexture, IVGpuResource
         int? depth = null,
         uint mipLevel = 0,
         uint arrayLayer = 0
-    ) => Inner.Update(source, x, y, z, width, height, depth, mipLevel, arrayLayer);
+    )
+    {
+        // 旧设备（当前设备）照常更新 —— 切换窗口内渲染仍落在旧设备上。
+        Inner.Update(source, x, y, z, width, height, depth, mipLevel, arrayLayer);
+
+        // 切换窗口内：把这次更新也补到新设备上。资源还没迁完就排队（迁完立刻补放），
+        // 已迁完则直接写新后端 —— 新设备的数据必须和交接时的旧设备一致。
+        if (entry.Owner is { IsSwitching: true })
+        {
+            var copy = source.ToArray();
+            entry.ApplyPendingOp(
+                h => ((ITexture)h).Update(copy, x, y, z, width, height, depth, mipLevel, arrayLayer)
+            );
+        }
+    }
 
     public void Read(
         Span<byte> destination,
