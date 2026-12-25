@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using Line.Framework;
 using Line.Framework.Default.App;
 using Line.Framework.Default.App.Modules.UI;
@@ -60,7 +61,16 @@ internal static class PerfTest
             const string measurePrefix = "--perfTest=";
             if (arg.StartsWith(measurePrefix, StringComparison.Ordinal))
             {
-                if (double.TryParse(arg[measurePrefix.Length..], out double secs) && secs > 0)
+                // 固定用不变文化：逗号小数点的 locale 下 "3.5" 会被当成 35。
+                if (
+                    double.TryParse(
+                        arg[measurePrefix.Length..],
+                        NumberStyles.Float,
+                        CultureInfo.InvariantCulture,
+                        out double secs
+                    )
+                    && secs > 0
+                )
                 {
                     enabled = true;
                     measure = secs;
@@ -71,7 +81,15 @@ internal static class PerfTest
             const string warmupPrefix = "--perfWarmup=";
             if (arg.StartsWith(warmupPrefix, StringComparison.Ordinal))
             {
-                if (double.TryParse(arg[warmupPrefix.Length..], out double secs) && secs >= 0)
+                if (
+                    double.TryParse(
+                        arg[warmupPrefix.Length..],
+                        NumberStyles.Float,
+                        CultureInfo.InvariantCulture,
+                        out double secs
+                    )
+                    && secs >= 0
+                )
                     warmup = secs;
             }
         }
@@ -200,6 +218,21 @@ internal static class PerfTest
             $"[PerfTest] duration={elapsedSec:0.00}s  target={targetFps:0.#}fps "
                 + $"(T={targetIntervalMs:0.###}ms)"
         );
+
+        // 达到采样上限后回调就不再记录：后面的报告不能把「被截断的样本数 / 完整时长」
+        // 当作真实速率，否则 FPS 看上去偏低。
+        bool anyTruncated =
+            frames.Length >= MaxSamples
+            || renderTicks.Length >= MaxSamples
+            || updateTicks.Length >= MaxSamples;
+        if (anyTruncated)
+        {
+            Log.Info(
+                $"[PerfTest] NOTE: sample cap reached (MaxSamples={MaxSamples}) — "
+                    + "rates are capped-count / full duration (underestimate) and "
+                    + "percentiles cover only the capped samples."
+            );
+        }
 
         LogSeries("render frame (ui.OnRender dt)", frames, elapsedSec, "frames");
         LogSeries("render tick (thread Do interval)", renderTicks, elapsedSec, "ticks");

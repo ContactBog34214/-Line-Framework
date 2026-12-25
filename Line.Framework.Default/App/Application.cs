@@ -320,6 +320,11 @@ namespace Line.Framework.Default.App
             {
                 loopTicks++;
 
+                // 清掉上一轮的「worker 跑完一轮」信号：本轮的 OnProcess 或
+                // 等待期间若有 worker 完成，它会重新 Set，把下面的等待提前唤醒。
+                // 必须在 OnProcess 之前清：否则「先 Set 后 Reset」会把唤醒丢掉。
+                roundFinishedWake.Reset();
+
                 // 待办优先：装配 / 拆除都是「先做完再继续跑」。
                 DrainAppQueue();
 
@@ -355,16 +360,29 @@ namespace Line.Framework.Default.App
 
                 // 按全局档位等待：即时/标准会在临近目标时自旋，
                 // 避免 Thread.Sleep 的定时器粒度把节拍拖成 1/2ms 交替。
-                target += st;
-                if (target < clock.Elapsed)
+                //
+                // 若上一轮目标是「提前唤醒」结束的（现在还没到旧 target），
+                // 不能继续沿用旧相位：旧 target 还在未来，再累加 st 会把下一拍
+                // 继续往后推。这种情况下从「现在 + st」重新起相位。
+                bool wokeEarly = clock.Elapsed < target;
+                if (wokeEarly)
+                {
                     target = clock.Elapsed + st;
+                }
+                else
+                {
+                    target += st;
+                    if (target < clock.Elapsed)
+                        target = clock.Elapsed + st;
+                }
 
                 if (
                     !ThreadWaiter.Until(
                         clock,
                         target,
                         ThreadWaiter.SpinThresholdOf(threadWaitMode),
-                        cancellationToken.Token
+                        cancellationToken.Token,
+                        roundFinishedWake
                     )
                 )
                     break;
@@ -660,6 +678,17 @@ namespace Line.Framework.Default.App
         protected readonly Lock threadsLock = new();
 
         /// <summary>
+        /// 「某条线程跑完一轮」的唤醒信号：worker 侧 Set，应用循环等待时用。
+        /// <para>
+        /// 在飞的慢轮一结束就立刻唤醒应用循环补发下一拍，
+        /// 既不用让循环在过去的 due 上空转，也不用睡到下一个到期时刻。
+        /// </para>
+        /// </summary>
+        private readonly ManualResetEventSlim roundFinishedWake = new(false);
+
+        private void OnThreadRoundFinished() => roundFinishedWake.Set();
+
+        /// <summary>
         /// 已注册的线程（<see cref="threadsLock"/> 保护）。
         /// <para>
         /// 之前是按 <c>Interval</c> 分桶的 <c>ConcurrentDictionary</c>：每次
@@ -739,6 +768,9 @@ namespace Line.Framework.Default.App
                 // 那种模块自己调 StartWorker（例如 GPU 模块要在渲染线程上建设备）。
                 t.OnStart();
 
+                t.RoundFinished -= OnThreadRoundFinished;
+                t.RoundFinished += OnThreadRoundFinished;
+
                 lock (threadsLock)
                 {
                     threads.Add(t);
@@ -783,6 +815,8 @@ namespace Line.Framework.Default.App
                 threads.Remove(thread);
                 RebuildThreadSnapshot();
             }
+
+            thread.RoundFinished -= OnThreadRoundFinished;
         }
 
         /// <summary>
@@ -1091,13 +1125,12 @@ namespace Line.Framework.Default.App
                     // 应用循环当圈就能立刻补发，只等实际帧耗时，不再白等一个完整
                     // Interval。若重置成现在，帧耗时只要落在 (Interval, 2×Interval)
                     // 就会稳定塌到 1/(2·Interval) —— 目标 960 实测 480 正是这么来的。
-
-                    TimeSpan dueOwn = i.LastDidTime + i.Interval - nowElapsed;
-                    if (!haveDue || allowSleep > dueOwn)
-                    {
-                        allowSleep = dueOwn;
-                        haveDue = true;
-                    }
+                    //
+                    // <b>在飞期间不参与睡眠计算</b>：这一拍 RunRound 一定会被挡回，
+                    // 而 LastDidTime 故意不动、due 已经停在过去 —— 若把它算进
+                    // allowSleep，应用循环会以 0 睡眠空转，和 worker 抢 CPU。
+                    // 这期间等的是「它跑完」：由 AppThread.RoundFinished 经
+                    // roundFinishedWake 唤醒应用循环（见 RunLoop）。
 
                     continue;
                 }
@@ -1201,6 +1234,12 @@ namespace Line.Framework.Default.App
             foreach (var t in snapshot)
             {
                 if (t._disposed)
+                    continue;
+
+                // 在飞（自己的线程上一轮还没结束）：LastDidTime 故意不更新，
+                // remaining 是「过去的欠账」。不能拿它决定睡眠 —— 会变成 0 睡眠空转。
+                // 这期间等的是它跑完（RoundFinished → roundFinishedWake 唤醒）。
+                if (t.IsRoundInFlight)
                     continue;
 
                 var remaining = t.LastDidTime + t.Interval - nowElapsed;

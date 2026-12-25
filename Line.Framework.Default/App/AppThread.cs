@@ -328,6 +328,16 @@ namespace Line.Framework.Default.App
         internal TimeSpan LastRoundExtra =>
             TimeSpan.FromTicks(Volatile.Read(ref _lastRoundExtraTicks));
 
+        /// <summary>
+        /// 一轮 <see cref="Do"/> 真正结束时触发（在 worker 线程上；触发时
+        /// <see cref="IsRoundInFlight"/> 已清零）。
+        /// <para>
+        /// 供应用循环做「提前醒来」的信号：在飞的慢轮一结束就立刻补发下一拍，
+        /// 不必让应用循环在过去的 due 上空转、也不用等到某个到期时刻。
+        /// </para>
+        /// </summary>
+        internal event Action RoundFinished;
+
         /// <summary>本轮是否正在跑（防止同一线程叠两轮）。</summary>
         private int roundInFlight;
 
@@ -623,6 +633,15 @@ namespace Line.Framework.Default.App
 
                         Volatile.Write(ref roundInFlight, 0);
                         roundDone?.TrySetResult();
+
+                        try
+                        {
+                            RoundFinished?.Invoke();
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Error($"[{Name}] RoundFinished handler threw: {ex}");
+                        }
                     }
 
                     if (exit)

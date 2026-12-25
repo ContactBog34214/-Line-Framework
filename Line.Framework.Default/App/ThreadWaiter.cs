@@ -43,12 +43,17 @@ namespace Line.Framework.Default.App
         /// <param name="target">目标时刻（相对于 <paramref name="clock"/>）。</param>
         /// <param name="spinThreshold">进入自旋的距离；<see cref="TimeSpan.Zero"/> 表示不自旋。</param>
         /// <param name="token">取消令牌；自旋中也会检查。</param>
-        /// <returns><c>true</c> 表示已到达目标；<c>false</c> 表示被取消。</returns>
+        /// <param name="wakeup">
+        /// 可选的提前唤醒信号：置位就立即返回（即使还没到 <paramref name="target"/>）。
+        /// 调用方负责在本次等待前 <see cref="ManualResetEventSlim.Reset"/>。
+        /// </param>
+        /// <returns><c>true</c> 表示已到达目标（或被提前唤醒）；<c>false</c> 表示被取消。</returns>
         public static bool Until(
             System.Diagnostics.Stopwatch clock,
             TimeSpan target,
             TimeSpan spinThreshold,
-            CancellationToken token
+            CancellationToken token,
+            ManualResetEventSlim wakeup = null
         )
         {
             // 不自旋：直接睡到点，全程不碰 CPU。
@@ -59,6 +64,9 @@ namespace Line.Framework.Default.App
                     if (token.IsCancellationRequested)
                         return false;
 
+                    if (wakeup != null && wakeup.IsSet)
+                        return true;
+
                     var remaining = target - clock.Elapsed;
                     if (remaining <= TimeSpan.Zero)
                         return true;
@@ -68,7 +76,15 @@ namespace Line.Framework.Default.App
                         // 不足 1ms 的部分没法用 Sleep 表达（Sleep 只有整毫秒）——
                         // 请求 0 会直接返回、请求 1 又会过冲，所以让出去后立刻重判。
                         int ms = (int)remaining.TotalMilliseconds;
-                        Thread.Sleep(ms > 0 ? ms : 0);
+                        if (wakeup != null)
+                        {
+                            if (wakeup.Wait(ms > 0 ? ms : 0))
+                                return true;
+                        }
+                        else
+                        {
+                            Thread.Sleep(ms > 0 ? ms : 0);
+                        }
                     }
                     catch (ThreadInterruptedException)
                     {
@@ -85,6 +101,9 @@ namespace Line.Framework.Default.App
             {
                 if (token.IsCancellationRequested)
                     return false;
+
+                if (wakeup != null && wakeup.IsSet)
+                    return true;
 
                 var remaining = target - clock.Elapsed;
                 if (remaining <= TimeSpan.Zero)
@@ -104,7 +123,15 @@ namespace Line.Framework.Default.App
                     {
                         try
                         {
-                            Thread.Sleep(ms);
+                            if (wakeup != null)
+                            {
+                                if (wakeup.Wait(ms))
+                                    return true;
+                            }
+                            else
+                            {
+                                Thread.Sleep(ms);
+                            }
                         }
                         catch (ThreadInterruptedException)
                         {
@@ -135,6 +162,9 @@ namespace Line.Framework.Default.App
                 {
                     if (token.IsCancellationRequested)
                         return false;
+
+                    if (wakeup != null && wakeup.IsSet)
+                        return true;
 
                     Thread.SpinWait(pause);
                     if (pause < 64)
