@@ -20,6 +20,9 @@ public sealed class VGpuTexture : ITexture, IVGpuResource
 
     VGpuResourceEntry IVGpuResource.Entry => entry;
 
+    /// <summary>资源表里的唯一标识（配合 <see cref="VGpuResourceTable.TryGet{T}"/> 使用）。</summary>
+    public long Id => entry.Id;
+
     private ITexture Inner => (ITexture)entry.Resolve();
 
     public string Name => Inner.Name;

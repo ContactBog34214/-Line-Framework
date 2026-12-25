@@ -59,7 +59,13 @@ public sealed class VGpuResourceTable
         return result;
     }
 
-    /// <summary>按 id 查资源壳；已释放或 id 不存在时返回 <c>false</c>。</summary>
+    /// <summary>
+    /// 按 id 查资源壳；已释放或 id 不存在时返回 <c>false</c>。
+    /// <para>
+    /// id 来自各资源壳的 <c>Id</c> 属性（例如 <c>texture.Id</c>），先 <see cref="GetAll{T}"/>
+    /// 枚举到壳、再拿它的 <c>Id</c> 反查即可。
+    /// </para>
+    /// </summary>
     public bool TryGet<T>(long id, out T shell)
         where T : class
     {
