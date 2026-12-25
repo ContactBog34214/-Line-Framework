@@ -84,6 +84,8 @@ public class UIContainer : UIWidget
 
     public UIContainer()
     {
+        Context = new UIContext(this);
+
         LayoutPipeline = new Pipeline<LayoutContext>();
         LayoutPipeline.OnUpdate += _ => LayoutDirty = true;
 
@@ -125,6 +127,16 @@ public class UIContainer : UIWidget
                 AddChild(value[i]);
         }
     }
+
+    /// <summary>
+    /// 本容器独有的上下文（<see cref="UIContext"/>）。
+    /// <para>
+    /// 用来统一「一个根下的属性」：<c>Context.Set&lt;IWindow&gt;(window)</c> 之后，
+    /// 本容器与它的所有后代都能 <c>Context.Get&lt;IWindow&gt;()</c> 取到；
+    /// 本容器没有的会沿父容器链往上问，直到根容器。
+    /// </para>
+    /// </summary>
+    public UIContext Context { get; }
 
     /// <summary>布局管线。任何增删或环节更新都会把 <see cref="LayoutDirty"/> 置真。</summary>
     public Pipeline<LayoutContext> LayoutPipeline { get; }
