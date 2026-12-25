@@ -117,6 +117,9 @@ internal sealed class VGpuResourceEntry
     /// <summary>是否已经为「正在进行的切换」建好了待定后端对象。</summary>
     internal bool HasPendingHandle => Volatile.Read(ref pendingHandle) != null;
 
+    /// <summary>待定后端对象（尚未交接时为 null）。</summary>
+    internal object PendingHandle => Volatile.Read(ref pendingHandle);
+
     /// <summary>登记待定后端对象（迁移完成、尚未交接）。</summary>
     internal void SetPendingHandle(object newHandle) => Volatile.Write(ref pendingHandle, newHandle);
 

@@ -56,7 +56,15 @@ public sealed class VGpuSwapchain : ISwapchain, IVGpuResource
             entry.ApplyPendingOp(h => ((ISwapchain)h).Resize(width, height));
     }
 
-    public void Swap() => Inner.Swap();
+    public void Swap()
+    {
+        Inner.Swap();
+
+        // 帧已完整呈现（Veldrid 的呈现就是这次 Swap）：如果迁移早就准备完，
+        // 在这里才交接 —— 否则交接提前到「提交之后、Swap 之前」会让这一帧的
+        // Swap 落到新交换链上（显示空白/旧内容），旧交换链那一帧却没呈现。
+        entry.Owner?.OnSwapchainSwapped();
+    }
 
     public bool SyncToVerticalBlank
     {

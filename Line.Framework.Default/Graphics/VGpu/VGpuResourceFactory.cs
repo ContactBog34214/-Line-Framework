@@ -119,6 +119,33 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         }
     }
 
+    /// <summary>
+    /// 纹理内容拷贝：按 mip / 数组层从 <paramref name="from"/> 读回并上传到 <paramref name="to"/>。
+    /// 多重采样纹理不支持读回，跳过。
+    /// </summary>
+    internal static void CopyTextureContent(ITexture from, ITexture to)
+    {
+        if (from.SampleCount != SampleCount.Count1)
+            return;
+
+        for (uint layer = 0; layer < from.ArrayLayers; layer++)
+        {
+            for (uint mip = 0; mip < from.MipLevels; mip++)
+            {
+                uint w = MipmapGenerator.GetMipDimension(from.Width, mip);
+                uint h = MipmapGenerator.GetMipDimension(from.Height, mip);
+                uint d = MipmapGenerator.GetMipDimension(from.Depth, mip);
+                int size = (int)from.Format.GetByteSize(w, h, d);
+                if (size == 0)
+                    continue;
+
+                var tmp = new byte[size];
+                from.Read(tmp, 0, 0, 0, (int)w, (int)h, (int)d, mip, layer);
+                to.Update(tmp, 0, 0, 0, (int)w, (int)h, (int)d, mip, layer);
+            }
+        }
+    }
+
     private static ITexture RebuildTexture(
         IGraphicsDevice target,
         TextureCreateInfo desc,
@@ -128,27 +155,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         var texture = target.ResourceFactory.CreateTexture(desc);
         try
         {
-            // 多重采样纹理不支持读回/更新，只重建空壳。
-            if (old.SampleCount == SampleCount.Count1)
-            {
-                for (uint layer = 0; layer < old.ArrayLayers; layer++)
-                {
-                    for (uint mip = 0; mip < old.MipLevels; mip++)
-                    {
-                        uint w = MipmapGenerator.GetMipDimension(old.Width, mip);
-                        uint h = MipmapGenerator.GetMipDimension(old.Height, mip);
-                        uint d = MipmapGenerator.GetMipDimension(old.Depth, mip);
-                        int size = (int)old.Format.GetByteSize(w, h, d);
-                        if (size == 0)
-                            continue;
-
-                        var tmp = new byte[size];
-                        old.Read(tmp, 0, 0, 0, (int)w, (int)h, (int)d, mip, layer);
-                        texture.Update(tmp, 0, 0, 0, (int)w, (int)h, (int)d, mip, layer);
-                    }
-                }
-            }
-
+            CopyTextureContent(old, texture);
             return texture;
         }
         catch

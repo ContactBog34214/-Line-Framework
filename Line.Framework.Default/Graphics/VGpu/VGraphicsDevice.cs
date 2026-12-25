@@ -45,6 +45,7 @@ public sealed class VGraphicsDevice
     private readonly List<VGpuResourceEntry> switchEntries = [];
     private readonly List<VGpuResourceEntry> switchSwapchains = [];
     private int switchCursor;
+    private int commitReady;
 
     /// <summary>正在重建「目标设备上的资源」时为 true（依赖解析应取待定对象）。</summary>
     [ThreadStatic]
@@ -280,8 +281,37 @@ public sealed class VGraphicsDevice
         lock (switchLock)
             allDone = switchCursor >= switchEntries.Count;
 
-        if (allDone)
-            CompleteSwitch();
+        if (!allDone)
+            return;
+
+        // 有交换链时：不在这里直接交接（此刻还在「提交之后、Swap 之前」）——
+        // 交接早了，这一帧的 Swap 会落到新交换链上（显示空白/旧内容），
+        // 旧交换链那一帧也没呈现（Veldrid 的呈现靠 Swap）。
+        // 标记 ready，等这一帧的 Swap 完成后由 OnSwapchainSwapped 触发交接。
+        if (switchSwapchains.Count > 0)
+        {
+            Volatile.Write(ref commitReady, 1);
+            return;
+        }
+
+        CompleteSwitch();
+    }
+
+    /// <summary>
+    /// 交换链 Swap 之后的通知：迁移已就绪时在这里做交接（帧边界、上一帧已呈现）。
+    /// </summary>
+    internal void OnSwapchainSwapped()
+    {
+        if (Volatile.Read(ref switching) == 0 || Volatile.Read(ref commitReady) == 0)
+            return;
+
+        lock (switchLock)
+        {
+            if (switchCursor < switchEntries.Count)
+                return;
+        }
+
+        CompleteSwitch();
     }
 
     /// <summary>
@@ -326,6 +356,11 @@ public sealed class VGraphicsDevice
 
             // 2) 排空旧设备：最后一帧还可能在旧设备上跑着，旧句柄要等它跑完才能释放。
             current.WaitForIdle();
+
+            // 2.5) 渲染目标的内容在迁移期间被旧设备继续画过（GPU 写入，操作日志记不到）：
+            //      交接前把它们的最新内容从旧设备拷到新设备，否则新设备第一帧会显示
+            //      迁移那一刻的旧内容（「一帧内容是前几帧的画面」）。
+            RefreshRenderTargetTextures();
 
             // 3) 一次性交接：所有待定句柄换成当前句柄，收集旧句柄。
             var oldHandles = new List<(long Id, IDisposable Handle)>();
@@ -385,6 +420,59 @@ public sealed class VGraphicsDevice
         }
     }
 
+    /// <summary>
+    /// 把各 RenderTarget 的颜色附件纹理的最新内容从旧设备同步到待定（新设备）纹理上。
+    /// <para>
+    /// 纹理/缓冲在迁移期间的修改靠操作队列补放；但渲染目标的内容是 GPU 直接写的，
+    /// 没法记操作 —— 交接前统一重拷一次。
+    /// </para>
+    /// </summary>
+    private void RefreshRenderTargetTextures()
+    {
+        HashSet<VGpuResourceEntry> done = null;
+
+        foreach (var entry in table.SnapshotEntries())
+        {
+            if (entry.IsReleased || entry.Shell is not VGpuRenderTarget rt)
+                continue;
+            if (rt.ColorShells is not { Length: > 0 } shells)
+                continue;
+
+            foreach (var shell in shells)
+            {
+                if (shell is not IVGpuResource res)
+                    continue;
+
+                var texEntry = res.Entry;
+                if (texEntry.IsReleased || texEntry.HasPendingHandle == false)
+                    continue;
+                if (texEntry.PendingHandle is not ITexture newTex)
+                    continue;
+                if (texEntry.Handle is not ITexture oldTex)
+                    continue;
+                if (oldTex.SampleCount != SampleCount.Count1)
+                    continue;
+
+                // 多个 RT 可能共用同一张纹理：只同步一次。
+                if (done != null && !done.Add(texEntry))
+                    continue;
+                if (done == null)
+                    done = [texEntry];
+
+                try
+                {
+                    VGpuResourceFactory.CopyTextureContent(oldTex, newTex);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(
+                        $"[VGraphicsDevice] '{Name}' render target texture resync failed: {ex.Message}"
+                    );
+                }
+            }
+        }
+    }
+
     /// <summary>切换失败：丢弃待定对象，<see cref="Current"/> 保持旧设备不变。</summary>
     private void FailSwitch(Exception ex)
     {
@@ -437,6 +525,7 @@ public sealed class VGraphicsDevice
             switchCursor = 0;
             switchTarget = null;
             switchTargetSwapchain = null;
+            Volatile.Write(ref commitReady, 0);
             Volatile.Write(ref switching, 0);
         }
     }

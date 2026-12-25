@@ -35,6 +35,9 @@ public sealed class VGpuRenderTarget : IRenderTarget, IVGpuResource
     /// <summary>本目标拥有（随目标一起释放）的纹理壳；没有则为 null。</summary>
     internal ITexture[] OwnedShells => ownedShells;
 
+    /// <summary>颜色附件的壳（可能是调用方给的，也可能是自己建的）。</summary>
+    internal ITexture[] ColorShells => colorShells;
+
     VGpuResourceEntry IVGpuResource.Entry => entry;
 
     private IRenderTarget Inner => (IRenderTarget)entry.Resolve();
