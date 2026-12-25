@@ -12,7 +12,7 @@ public sealed class VGpuResourceSet : IResourceSet, IVGpuResource
         IResourceSet inner,
         IResourceLayout layoutShell,
         VGpuResourceTable table,
-        Func<IGraphicsDevice, object> rebuild = null
+        Func<IGraphicsDevice, object, object> rebuild = null
     )
     {
         this.layoutShell = layoutShell;

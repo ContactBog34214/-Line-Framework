@@ -30,8 +30,13 @@ public sealed class SDL3ResourceSet : IResourceSet
     public IResourceLayout Layout { get; }
     public string Name { get; internal set; } = "SDL3ResourceSet";
 
-    internal GPUTextureSamplerBinding[] VertexSamplers { get; }
-    internal GPUTextureSamplerBinding[] FragmentSamplers { get; }
+    /// <summary>
+    /// 各阶段的纹理 + 采样器配对。存对象而不是原始句柄 ——
+    /// 句柄在绑定时现取（<see cref="SDL3Texture.HandleOrThrow"/>），
+    /// 被绑定的资源已释放时会抛托管异常，而不是把旧句柄交给 SDL 崩在原生层。
+    /// </summary>
+    internal (SDL3Texture Texture, SDL3Sampler Sampler)[] VertexSamplers { get; }
+    internal (SDL3Texture Texture, SDL3Sampler Sampler)[] FragmentSamplers { get; }
 
     /// <summary>
     /// 按声明顺序排列的 uniform。绑定时使用的 binding 是
@@ -49,8 +54,8 @@ public sealed class SDL3ResourceSet : IResourceSet
 
     internal SDL3ResourceSet(
         IResourceLayout layout,
-        GPUTextureSamplerBinding[] vertexSamplers,
-        GPUTextureSamplerBinding[] fragmentSamplers,
+        (SDL3Texture Texture, SDL3Sampler Sampler)[] vertexSamplers,
+        (SDL3Texture Texture, SDL3Sampler Sampler)[] fragmentSamplers,
         SDL3UniformBuffer[] vertexUniforms,
         SDL3UniformBuffer[] fragmentUniforms,
         int[] vertexUniformBindings,
@@ -64,6 +69,13 @@ public sealed class SDL3ResourceSet : IResourceSet
         FragmentUniforms = fragmentUniforms;
         VertexUniformBindings = vertexUniformBindings;
         FragmentUniformBindings = fragmentUniformBindings;
+    }
+
+    /// <summary>已释放时抛 <see cref="ObjectDisposedException"/>（不再把它的绑定状态交给 SDL）。</summary>
+    internal void ThrowIfDisposed()
+    {
+        if (disposed != 0)
+            throw new ObjectDisposedException(Name);
     }
 
     public void Dispose()
@@ -117,6 +129,14 @@ public sealed class SDL3Pipeline : IPipeline
     private readonly IntPtr dev;
     internal IntPtr Handle;
     private int disposed;
+
+    /// <summary>取当前有效句柄；已释放时抛 <see cref="ObjectDisposedException"/>（不把空句柄交给 SDL）。</summary>
+    internal IntPtr HandleOrThrow()
+    {
+        if (disposed != 0 || Handle == IntPtr.Zero)
+            throw new ObjectDisposedException(Name);
+        return Handle;
+    }
 
     public PipelineType Type { get; }
     public OutputFormatDescription Outputs { get; }

@@ -21,8 +21,10 @@ public sealed class VGraphicsGPUModule : GPUModule
     /// <summary>对外暴露的 VGraphicsDevice；<see cref="GPUModule.Device"/> 就是它。</summary>
     public VGraphicsDevice? VDevice { get; private set; }
 
+    private int onSdl3;
+
     /// <summary>当前后端是否是 SDL3（否则是 Veldrid）。</summary>
-    public bool OnSDL3 { get; private set; }
+    public bool OnSDL3 => Volatile.Read(ref onSdl3) != 0;
 
     private SwapchainCreateInfo? swapchainInfo;
     private int switching;
@@ -33,7 +35,7 @@ public sealed class VGraphicsGPUModule : GPUModule
     )
     {
         swapchainInfo = info;
-        OnSDL3 = true;
+        Volatile.Write(ref onSdl3, 1);
 
         IGraphicsDevice real = CreateBackend(sdl3: true, info, out var rawSwapchain);
         var v = new VGraphicsDevice(real, "SimpleGame.VGraphicsDevice");
@@ -83,15 +85,14 @@ public sealed class VGraphicsGPUModule : GPUModule
                     {
                         VDevice.Switch(target, targetSwapchain);
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // Switch 失败时目标设备归调用方（这里）负责释放。
-                        (targetSwapchain as IDisposable)?.Dispose();
-                        target.Dispose();
+                        // 失败时目标设备的销毁由 VGraphicsDevice 接管（延迟到退出时，避免驱动在双设备并存时崩）。
+                        Log.Error($"[VGpu test] switch failed: {ex}");
                         throw;
                     }
 
-                    OnSDL3 = toSdl3;
+                    Volatile.Write(ref onSdl3, toSdl3 ? 1 : 0);
                     Log.Info(
                         $"[VGpu test] switched to {(toSdl3 ? "SDL3" : "Veldrid")} "
                             + $"(tracked resources: {VDevice.Resources.Count})"
@@ -109,6 +110,9 @@ public sealed class VGraphicsGPUModule : GPUModule
             "vgpu switch"
         );
     }
+
+    /// <summary>请求在 SDL3 / Veldrid 之间来回切换（测试钩子用）。</summary>
+    public void RequestToggle() => RequestSwitchTo(!OnSDL3);
 
     private IGraphicsDevice CreateBackend(
         bool sdl3,

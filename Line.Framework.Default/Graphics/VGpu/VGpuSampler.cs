@@ -10,7 +10,7 @@ public sealed class VGpuSampler : ISampler, IVGpuResource
     internal VGpuSampler(
         ISampler inner,
         VGpuResourceTable table,
-        Func<IGraphicsDevice, object> rebuild = null
+        Func<IGraphicsDevice, object, object> rebuild = null
     ) => entry = new VGpuResourceEntry(VGpuResourceKind.Sampler, this, inner, table, rebuild);
 
     VGpuResourceEntry IVGpuResource.Entry => entry;

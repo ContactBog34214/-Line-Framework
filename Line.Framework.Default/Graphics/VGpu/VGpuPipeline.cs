@@ -12,7 +12,7 @@ public sealed class VGpuPipeline : IPipeline, IVGpuResource
         IPipeline inner,
         IResourceLayout[] layoutShells,
         VGpuResourceTable table,
-        Func<IGraphicsDevice, object> rebuild = null
+        Func<IGraphicsDevice, object, object> rebuild = null
     )
     {
         this.layoutShells = layoutShells;

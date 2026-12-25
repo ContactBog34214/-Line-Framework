@@ -159,7 +159,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         return new VGpuBuffer(
             inner,
             table,
-            target => RebuildBuffer(target, createInfo, inner)
+            (target, current) => RebuildBuffer(target, createInfo, (IDeviceBuffer)current)
         );
     }
 
@@ -169,7 +169,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         return new VGpuTexture(
             inner,
             table,
-            target => RebuildTexture(target, createInfo, inner)
+            (target, current) => RebuildTexture(target, createInfo, (ITexture)current)
         );
     }
 
@@ -179,7 +179,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         return new VGpuSampler(
             inner,
             table,
-            target => target.ResourceFactory.CreateSampler(createInfo)
+            (target, _) => target.ResourceFactory.CreateSampler(createInfo)
         );
     }
 
@@ -189,24 +189,90 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         return new VGpuShader(
             inner,
             table,
-            target => target.ResourceFactory.CreateShader(Unwrap(createInfo))
+            (target, _) => target.ResourceFactory.CreateShader(Unwrap(createInfo))
         );
     }
 
     public IRenderTarget CreateRenderTarget(RenderTargetCreateInfo createInfo)
     {
-        // 记住调用方给的壳：壳的 ColorTextures / DepthTexture 要把它们原样还回去。
-        var colorShells = createInfo.ColorTextures;
-        var depthShell = createInfo.DepthTexture;
+        var ci = createInfo;
+        var ownedShells = new List<ITexture>();
 
-        var inner = Inner.CreateRenderTarget(Unwrap(createInfo));
-        return new VGpuRenderTarget(
-            inner,
-            colorShells,
-            depthShell,
-            table,
-            target => target.ResourceFactory.CreateRenderTarget(Unwrap(createInfo))
-        );
+        try
+        {
+            // 按格式创建时：后端本来会自己建纹理（归 RT 所有、且不是壳 —— 那它们就
+            // 不在资源表里、也没法迁移，绑到资源集里换卡后会指着旧后端的对象）。
+            // 这里先通过本工厂把纹理建成壳，再以「提交已有纹理」的方式交给后端：
+            // 这样 ColorTextures / DepthTexture 依然是可登记、可迁移的壳，
+            // 而所有权仍按约定跟着 RT —— RT 壳释放时一并释放它们。
+            if (ci.ColorTextures is not { Length: > 0 } && ci.ColorFormats is { Length: > 0 } formats)
+            {
+                if (ci.Width == 0 || ci.Height == 0)
+                    throw new ArgumentException(
+                        "RenderTargetCreateInfo needs explicit Width/Height when creating "
+                            + $"textures from formats, got {ci.Width}x{ci.Height}.",
+                        nameof(createInfo)
+                    );
+
+                var colorTextures = new ITexture[formats.Length];
+                for (int i = 0; i < formats.Length; i++)
+                {
+                    colorTextures[i] = CreateTexture(
+                        new TextureCreateInfo
+                        {
+                            Width = ci.Width,
+                            Height = ci.Height,
+                            Format = formats[i],
+                            Usage = TextureUsage.ColorTarget | TextureUsage.Sampled,
+                            SampleCount = ci.SampleCount,
+                            MipLevels = 1,
+                            ArrayLayers = 1,
+                        }
+                    );
+                    ownedShells.Add(colorTextures[i]);
+                }
+
+                ci.ColorTextures = colorTextures;
+            }
+
+            if (ci.DepthTexture is null && ci.DepthFormat is { } depthFormat)
+            {
+                var depthTexture = CreateTexture(
+                    new TextureCreateInfo
+                    {
+                        Width = ci.Width,
+                        Height = ci.Height,
+                        Format = depthFormat,
+                        Usage = TextureUsage.DepthStencilTarget,
+                        SampleCount = ci.SampleCount,
+                        MipLevels = 1,
+                        ArrayLayers = 1,
+                    }
+                );
+                ownedShells.Add(depthTexture);
+                ci.DepthTexture = depthTexture;
+            }
+
+            // 记住调用方给的（或上面自建的）壳：ColorTextures / DepthTexture 原样还回去。
+            var colorShells = ci.ColorTextures;
+            var depthShell = ci.DepthTexture;
+
+            var inner = Inner.CreateRenderTarget(Unwrap(ci));
+            return new VGpuRenderTarget(
+                inner,
+                colorShells,
+                depthShell,
+                ownedShells.Count > 0 ? [.. ownedShells] : null,
+                table,
+                (target, _) => target.ResourceFactory.CreateRenderTarget(Unwrap(ci))
+            );
+        }
+        catch
+        {
+            foreach (var t in ownedShells)
+                t.Dispose();
+            throw;
+        }
     }
 
     public IPipeline CreatePipeline(PipelineCreateInfo createInfo)
@@ -218,7 +284,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
             inner,
             layoutShells,
             table,
-            target => target.ResourceFactory.CreatePipeline(Unwrap(createInfo))
+            (target, _) => target.ResourceFactory.CreatePipeline(Unwrap(createInfo))
         );
     }
 
@@ -231,7 +297,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
             inner,
             targetShell,
             table,
-            target => target.ResourceFactory.CreateTextureView(Unwrap(createInfo))
+            (target, _) => target.ResourceFactory.CreateTextureView(Unwrap(createInfo))
         );
     }
 
@@ -241,7 +307,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         return new VGpuResourceLayout(
             inner,
             table,
-            target => target.ResourceFactory.CreateResourceLayout(createInfo)
+            (target, _) => target.ResourceFactory.CreateResourceLayout(createInfo)
         );
     }
 
@@ -254,7 +320,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
             inner,
             layoutShell,
             table,
-            target => target.ResourceFactory.CreateResourceSet(Unwrap(createInfo))
+            (target, _) => target.ResourceFactory.CreateResourceSet(Unwrap(createInfo))
         );
     }
 
@@ -264,7 +330,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         return new VGpuCommandList(
             inner,
             table,
-            target => target.ResourceFactory.CreateCommandList(Name)
+            (target, _) => target.ResourceFactory.CreateCommandList(Name)
         );
     }
 
@@ -274,7 +340,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         return new VGpuSwapchain(
             inner,
             table,
-            target => target.ResourceFactory.CreateSwapchain(createInfo)
+            (target, _) => target.ResourceFactory.CreateSwapchain(createInfo)
         );
     }
 }

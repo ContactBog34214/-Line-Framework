@@ -14,6 +14,20 @@ public sealed class SDL3Texture : ITexture
     internal IntPtr handle;
     private int disposed;
 
+    /// <summary>
+    /// 取当前有效句柄；已释放时抛 <see cref="ObjectDisposedException"/>。
+    /// <para>
+    /// SDL 的 Release 会把句柄清零，再把它交给原生层是未定义行为（实测直接 139）。
+    /// 所有把句柄交给 SDL 的地方都走这里 —— 「用已释放资源」应当是托管异常而不是崩进程。
+    /// </para>
+    /// </summary>
+    internal IntPtr HandleOrThrow()
+    {
+        if (disposed != 0 || handle == IntPtr.Zero)
+            throw new ObjectDisposedException(Name);
+        return handle;
+    }
+
     public uint Width { get; }
     public uint Height { get; }
     public uint ArrayLayers { get; }
@@ -320,6 +334,13 @@ public sealed class SDL3Sampler : ISampler
     private readonly IntPtr dev;
     internal IntPtr handle;
     private int disposed;
+
+    internal IntPtr HandleOrThrow()
+    {
+        if (disposed != 0 || handle == IntPtr.Zero)
+            throw new ObjectDisposedException(Name);
+        return handle;
+    }
 
     public string Name { get; internal set; } = "SDL3Sampler";
 

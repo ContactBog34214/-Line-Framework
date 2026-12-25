@@ -363,11 +363,7 @@ public sealed class SDL3CommandList : ICommandList
                 break;
 
             case SDL3RenderTarget rt:
-                if (rt.PrimaryColorHandle == IntPtr.Zero)
-                    throw new ObjectDisposedException(
-                        nameof(SDL3RenderTarget),
-                        "The render target's color texture has been released."
-                    );
+                rt.ThrowIfDisposed();
                 targetColor = rt.PrimaryColorHandle;
                 targetDepth = rt.DepthHandle;
                 break;
@@ -552,7 +548,7 @@ public sealed class SDL3CommandList : ICommandList
         if (renderPass == IntPtr.Zero)
             return;
 
-        SDL.BindGPUGraphicsPipeline(renderPass, pl.Handle);
+        SDL.BindGPUGraphicsPipeline(renderPass, pl.HandleOrThrow());
 
         // viewport / scissor 保持 SDL3 默认值（= 整个 color target）。
         //
@@ -577,7 +573,7 @@ public sealed class SDL3CommandList : ICommandList
         if (renderPass == IntPtr.Zero)
             return;
 
-        GPUBufferBinding[] bindings = [new GPUBufferBinding { Buffer = bf.handle, Offset = 0 }];
+        GPUBufferBinding[] bindings = [new GPUBufferBinding { Buffer = bf.HandleOrThrow(), Offset = 0 }];
         SDL.BindGPUVertexBuffers(renderPass, slot, bindings, 1);
     }
 
@@ -610,7 +606,7 @@ public sealed class SDL3CommandList : ICommandList
         //   SDL_BindGPUIndexBuffer   收 (pass, 单个绑定, 元素宽度)
         // 第二个参数在 C 侧是 const SDL_GPUBufferBinding*，绑定层生成为 in 参数
         // （同 SDL_SetGPUScissor 的 rect），因此直接传变量即可，无需 ref/in 关键字。
-        var binding = new GPUBufferBinding { Buffer = bf.handle, Offset = (uint)offset };
+        var binding = new GPUBufferBinding { Buffer = bf.HandleOrThrow(), Offset = (uint)offset };
         SDL.BindGPUIndexBuffer(
             renderPass,
             binding,
@@ -627,6 +623,8 @@ public sealed class SDL3CommandList : ICommandList
                 $"Resource set {resourceSet?.GetType().Name ?? "null"} is not a SDL3ResourceSet.",
                 nameof(resourceSet)
             );
+
+        rs.ThrowIfDisposed();
 
         if (!recording || cmd == IntPtr.Zero)
             throw new InvalidOperationException(
@@ -689,19 +687,34 @@ public sealed class SDL3CommandList : ICommandList
         var slot = pendingSlot;
 
         if (rs.VertexSamplers.Length > 0)
-            SDL.BindGPUVertexSamplers(
-                renderPass,
-                slot,
-                rs.VertexSamplers,
-                (uint)rs.VertexSamplers.Length
-            );
+        {
+            // 句柄现取：被绑定的纹理/采样器若已释放，这里抛托管异常而不是把旧句柄交给 SDL。
+            var bindings = new GPUTextureSamplerBinding[rs.VertexSamplers.Length];
+            for (int i = 0; i < bindings.Length; i++)
+            {
+                var (texture, sampler) = rs.VertexSamplers[i];
+                bindings[i] = new GPUTextureSamplerBinding
+                {
+                    Texture = texture.HandleOrThrow(),
+                    Sampler = sampler.HandleOrThrow(),
+                };
+            }
+            SDL.BindGPUVertexSamplers(renderPass, slot, bindings, (uint)bindings.Length);
+        }
         if (rs.FragmentSamplers.Length > 0)
-            SDL.BindGPUFragmentSamplers(
-                renderPass,
-                slot,
-                rs.FragmentSamplers,
-                (uint)rs.FragmentSamplers.Length
-            );
+        {
+            var bindings = new GPUTextureSamplerBinding[rs.FragmentSamplers.Length];
+            for (int i = 0; i < bindings.Length; i++)
+            {
+                var (texture, sampler) = rs.FragmentSamplers[i];
+                bindings[i] = new GPUTextureSamplerBinding
+                {
+                    Texture = texture.HandleOrThrow(),
+                    Sampler = sampler.HandleOrThrow(),
+                };
+            }
+            SDL.BindGPUFragmentSamplers(renderPass, slot, bindings, (uint)bindings.Length);
+        }
     }
 
     public void SetViewport(

@@ -18,7 +18,7 @@ namespace Line.Framework.Default.Graphics.VGpu;
 internal sealed class VGpuResourceEntry
 {
     private readonly VGpuResourceTable table;
-    private readonly Func<IGraphicsDevice, object> rebuild;
+    private readonly Func<IGraphicsDevice, object, object> rebuild;
     private object handle;
     private int released;
 
@@ -35,7 +35,7 @@ internal sealed class VGpuResourceEntry
         object shell,
         IName inner,
         VGpuResourceTable table,
-        Func<IGraphicsDevice, object> rebuild = null
+        Func<IGraphicsDevice, object, object> rebuild = null
     )
     {
         Kind = kind;
@@ -68,7 +68,7 @@ internal sealed class VGpuResourceEntry
     public object Handle => Volatile.Read(ref handle);
 
     /// <summary>迁移用的重建入口（<c>null</c> = 不可迁移）。</summary>
-    internal Func<IGraphicsDevice, object> Rebuild => rebuild;
+    internal Func<IGraphicsDevice, object, object> Rebuild => rebuild;
 
     /// <summary>
     /// 把当前有效后端对象换成 <paramref name="newHandle"/>，返回旧对象（切换时用）。

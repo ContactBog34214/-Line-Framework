@@ -15,19 +15,25 @@ public sealed class VGpuRenderTarget : IRenderTarget, IVGpuResource
     private readonly VGpuResourceEntry entry;
     private readonly ITexture[] colorShells;
     private readonly ITexture depthShell;
+    private readonly ITexture[] ownedShells;
 
     internal VGpuRenderTarget(
         IRenderTarget inner,
         ITexture[] colorShells,
         ITexture depthShell,
+        ITexture[] ownedShells,
         VGpuResourceTable table,
-        Func<IGraphicsDevice, object> rebuild = null
+        Func<IGraphicsDevice, object, object> rebuild = null
     )
     {
         this.colorShells = colorShells;
         this.depthShell = depthShell;
+        this.ownedShells = ownedShells;
         entry = new VGpuResourceEntry(VGpuResourceKind.RenderTarget, this, inner, table, rebuild);
     }
+
+    /// <summary>本目标拥有（随目标一起释放）的纹理壳；没有则为 null。</summary>
+    internal ITexture[] OwnedShells => ownedShells;
 
     VGpuResourceEntry IVGpuResource.Entry => entry;
 
@@ -47,5 +53,12 @@ public sealed class VGpuRenderTarget : IRenderTarget, IVGpuResource
     {
         if (entry.Release() is IDisposable inner)
             inner.Dispose();
+
+        // 「释放目标即释放纹理」：按格式创建时纹理由本目标拥有。
+        if (ownedShells is { Length: > 0 })
+        {
+            foreach (var t in ownedShells)
+                t?.Dispose();
+        }
     }
 }

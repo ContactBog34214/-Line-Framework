@@ -428,6 +428,43 @@ void main()
         bool quit = false;
         windowModule.Window.CloseRequested += () => quit = true;
 
+        // 测试钩子：--vgpuSwitchAfter=<毫秒> 到点自动切一次后端（SDL3 → Veldrid）；
+        // --vgpuToggleMs=<毫秒> 每隔这么久来回切一次（自动化测试用）。
+        if (gpuModule is VGraphicsGPUModule vgpuAuto)
+        {
+            var switchArg = args.FirstOrDefault(a => a.StartsWith("--vgpuSwitchAfter="));
+            if (
+                switchArg != null
+                && int.TryParse(switchArg["--vgpuSwitchAfter=".Length..], out int switchMs)
+            )
+            {
+                Log.Info($"[VGpu test] auto-switch to Veldrid in {switchMs}ms (test hook).");
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(switchMs);
+                    vgpuAuto.RequestSwitchTo(false);
+                });
+            }
+
+            var toggleArg = args.FirstOrDefault(a => a.StartsWith("--vgpuToggleMs="));
+            if (
+                toggleArg != null
+                && int.TryParse(toggleArg["--vgpuToggleMs=".Length..], out int toggleMs)
+                && toggleMs > 0
+            )
+            {
+                Log.Info($"[VGpu test] auto-toggling backend every {toggleMs}ms (test hook).");
+                _ = Task.Run(async () =>
+                {
+                    while (true)
+                    {
+                        await Task.Delay(toggleMs);
+                        vgpuAuto.RequestToggle();
+                    }
+                });
+            }
+        }
+
         // 测试钩子：--exitAfter=<毫秒> 到点自动关窗，
         // 让进程走完整的 app.Dispose() 路径（而不是被信号直接杀掉），
         // 这样才能观察虚拟设备的资源回收。

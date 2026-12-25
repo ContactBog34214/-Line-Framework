@@ -19,7 +19,7 @@ public sealed class VGpuSwapchain : ISwapchain, IVGpuResource
     internal VGpuSwapchain(
         ISwapchain inner,
         VGpuResourceTable table,
-        Func<IGraphicsDevice, object> rebuild = null
+        Func<IGraphicsDevice, object, object> rebuild = null
     ) => entry = new VGpuResourceEntry(VGpuResourceKind.Swapchain, this, inner, table, rebuild);
 
     VGpuResourceEntry IVGpuResource.Entry => entry;
@@ -39,7 +39,7 @@ public sealed class VGpuSwapchain : ISwapchain, IVGpuResource
                 {
                     cachedInner = innerRt;
                     // 不登记：它是交换链的附属视图，生命周期跟交换链走。
-                    cachedShell = new VGpuRenderTarget(innerRt, null, null, null);
+                    cachedShell = new VGpuRenderTarget(innerRt, null, null, null, null);
                 }
 
                 return cachedShell;

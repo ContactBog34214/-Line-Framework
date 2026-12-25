@@ -10,7 +10,7 @@ public sealed class VGpuResourceLayout : IResourceLayout, IVGpuResource
     internal VGpuResourceLayout(
         IResourceLayout inner,
         VGpuResourceTable table,
-        Func<IGraphicsDevice, object> rebuild = null
+        Func<IGraphicsDevice, object, object> rebuild = null
     ) => entry = new VGpuResourceEntry(VGpuResourceKind.ResourceLayout, this, inner, table, rebuild);
 
     VGpuResourceEntry IVGpuResource.Entry => entry;

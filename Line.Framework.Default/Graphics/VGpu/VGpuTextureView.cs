@@ -12,7 +12,7 @@ public sealed class VGpuTextureView : ITextureView, IVGpuResource
         ITextureView inner,
         ITexture targetShell,
         VGpuResourceTable table,
-        Func<IGraphicsDevice, object> rebuild = null
+        Func<IGraphicsDevice, object, object> rebuild = null
     )
     {
         this.targetShell = targetShell;

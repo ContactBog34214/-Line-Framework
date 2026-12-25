@@ -701,8 +701,8 @@ public sealed partial class SDL3ResourceFactory : IResourceFactory
         //   samplers → SDL_BindGPU{Vertex,Fragment}Samplers
         //   uniforms → SDL_PushGPU{Vertex,Fragment}UniformData（绑定那一刻推送）
         // 组内顺序 = 布局里的出现顺序，必须与 shader 中的声明顺序一致。
-        var vertexSamplers = new List<GPUTextureSamplerBinding>(elements.Length);
-        var fragmentSamplers = new List<GPUTextureSamplerBinding>(elements.Length);
+        var vertexSamplers = new List<(SDL3Texture, SDL3Sampler)>(elements.Length);
+        var fragmentSamplers = new List<(SDL3Texture, SDL3Sampler)>(elements.Length);
         var vertexUniforms = new List<SDL3UniformBuffer>(elements.Length);
         var fragmentUniforms = new List<SDL3UniformBuffer>(elements.Length);
         var vertexUniformBindings = new List<int>(elements.Length);
@@ -782,11 +782,8 @@ public sealed partial class SDL3ResourceFactory : IResourceFactory
                             nameof(createInfo)
                         );
 
-                    var pair = new GPUTextureSamplerBinding
-                    {
-                        Texture = texture.handle,
-                        Sampler = sampler.handle,
-                    };
+                    // 存对象而不是原始句柄：句柄在绑定时现取并校验未释放（见 SDL3ResourceSet）。
+                    var pair = (texture, sampler);
 
                     if ((e.Stages & ShaderStage.Vertex) != 0)
                         vertexSamplers.Add(pair);

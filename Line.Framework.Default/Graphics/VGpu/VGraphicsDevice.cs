@@ -25,6 +25,7 @@ public sealed class VGraphicsDevice
     private readonly VGpuResourceTable table = new();
     private readonly VGpuResourceFactory factory;
     private readonly Lock switchLock = new();
+    private readonly List<IGraphicsDevice> retiredDevices = [];
     private VGpuFence.FenceEpoch fenceEpoch = new();
     private int disposed;
 
@@ -56,7 +57,7 @@ public sealed class VGraphicsDevice
         return new VGpuSwapchain(
             inner,
             table,
-            target => target.ResourceFactory.CreateSwapchain(createInfo)
+            (target, _) => target.ResourceFactory.CreateSwapchain(createInfo)
         );
     }
 
@@ -109,13 +110,14 @@ public sealed class VGraphicsDevice
                     object newHandle =
                         entry.Kind == VGpuResourceKind.Swapchain && targetSwapchain != null
                             ? targetSwapchain
-                            : entry.Rebuild(target);
+                            : entry.Rebuild(target, entry.Handle);
 
                     done.Add((entry, entry.SwapHandle(newHandle), newHandle));
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Log.Error($"[VGraphicsDevice] migrate failed, rolling back: {ex}");
                 // 回滚：换回旧句柄并释放这次新建的对象（逆序，依赖者先释放）。
                 for (int i = done.Count - 1; i >= 0; i--)
                 {
@@ -124,6 +126,9 @@ public sealed class VGraphicsDevice
                     (d.New as IDisposable)?.Dispose();
                 }
 
+                // 目标设备同样不立刻销毁（双设备并存时立刻销毁会触发驱动崩溃），
+                // 交给退出时统一回收。目标设备的所有权因此始终归本设备。
+                retiredDevices.Add(target);
                 throw;
             }
 
@@ -149,7 +154,12 @@ public sealed class VGraphicsDevice
                 }
             }
 
-            old.Dispose();
+            // 旧设备先留着不销毁：在部分驱动（NVIDIA Vulkan）上，
+            // 另一个 Vulkan 实例仍在用时销毁旧设备的实例会导致稍后原生层崩溃（139）。
+            // 旧设备上的资源已经全部释放，这里只是保留设备上下文，等项目退出时再销毁。
+            retiredDevices.Add(old);
+            Log.Debug($"[VGraphicsDevice] retired old device '{old.Name}' (dispose deferred to shutdown)");
+            Log.Debug($"[VGraphicsDevice] switch commit done");
         }
     }
 
@@ -224,6 +234,13 @@ public sealed class VGraphicsDevice
 
         if (resource is IVGpuResource handled)
         {
+            // 渲染目标若拥有纹理（按格式创建），它们随目标一起释放。
+            if (resource is VGpuRenderTarget rt && rt.OwnedShells is { Length: > 0 } owned)
+            {
+                foreach (var t in owned)
+                    DisposeWhenIdle(t);
+            }
+
             // 「延迟释放」对外语义不变：壳立即失活（终态），后端对象交给设备去延迟回收。
             if (handled.Entry.Release() is IDisposable inner)
                 current.DisposeWhenIdle(inner);
@@ -268,6 +285,20 @@ public sealed class VGraphicsDevice
         }
 
         current.Dispose();
+
+        // 依次销毁被切换下来的旧设备（此时其它设备已释放）。
+        for (int i = retiredDevices.Count - 1; i >= 0; i--)
+        {
+            try
+            {
+                retiredDevices[i].Dispose();
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[VGraphicsDevice] '{Name}' retired device dispose failed: {ex}");
+            }
+        }
+        retiredDevices.Clear();
     }
 
     private ICommandList UnwrapCommandList(ICommandList commandList)
