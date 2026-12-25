@@ -10,8 +10,9 @@ public sealed class VGpuShader : IShader, IVGpuResource
     internal VGpuShader(
         IShader inner,
         VGpuResourceTable table,
-        Func<IGraphicsDevice, object, object> rebuild = null
-    ) => entry = new VGpuResourceEntry(VGpuResourceKind.Shader, this, inner, table, rebuild);
+        Func<IGraphicsDevice, object, object> rebuild = null,
+        Action prewarm = null
+    ) => entry = new VGpuResourceEntry(VGpuResourceKind.Shader, this, inner, table, rebuild, prewarm);
 
     VGpuResourceEntry IVGpuResource.Entry => entry;
 

@@ -42,7 +42,8 @@ internal sealed class VGpuResourceEntry
         object shell,
         IName inner,
         VGpuResourceTable table,
-        Func<IGraphicsDevice, object, object> rebuild = null
+        Func<IGraphicsDevice, object, object> rebuild = null,
+        Action prewarm = null
     )
     {
         Kind = kind;
@@ -50,6 +51,7 @@ internal sealed class VGpuResourceEntry
         handle = inner;
         this.table = table;
         this.rebuild = rebuild;
+        Prewarm = prewarm;
         Name = inner?.Name ?? kind.ToString();
         Owner = table?.Device;
 
@@ -80,6 +82,20 @@ internal sealed class VGpuResourceEntry
 
     /// <summary>迁移用的重建入口（<c>null</c> = 不可迁移）。</summary>
     internal Func<IGraphicsDevice, object, object> Rebuild => rebuild;
+
+    /// <summary>
+    /// 迁移前的后台预热（可空）。目前用于着色器：把 GLSL→SPIR-V 的编译挪到后台，
+    /// 避免迁移分片里出现一次 100ms 级的编译卡顿。
+    /// </summary>
+    internal Action Prewarm { get; }
+
+    private int prewarmDone;
+
+    /// <summary>后台预热是否已完成（见 <see cref="Prewarm"/>）。</summary>
+    internal bool PrewarmDone => Volatile.Read(ref prewarmDone) != 0;
+
+    /// <summary>标记后台预热完成（可开始迁移本条目）。</summary>
+    internal void MarkPrewarmDone() => Volatile.Write(ref prewarmDone, 1);
 
     /// <summary>
     /// 把当前有效后端对象换成 <paramref name="newHandle"/>，返回旧对象（切换时用）。

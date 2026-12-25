@@ -524,7 +524,7 @@ public sealed partial class SDL3ResourceFactory : IResourceFactory
     /// 因此不需要任何翻转。此参数保留给将来可能出现的后端差异。
     /// </para>
     /// </param>
-    private static byte[] CompileGlslToSpirv(ShaderCreateInfo createInfo, bool flipY)
+    internal static byte[] CompileGlslToSpirv(ShaderCreateInfo createInfo, bool flipY)
     {
         // 去掉可能存在的 BOM，glslang 不接受
         var span = createInfo.Bytes.AsSpan();
@@ -541,20 +541,13 @@ public sealed partial class SDL3ResourceFactory : IResourceFactory
         // 详见 RemapDescriptorSets 的注释。
         source = RemapDescriptorSets(source, createInfo.Stage);
 
-        var stage =
-            createInfo.Stage == ShaderStage.Vertex
-                ? global::Veldrid.ShaderStages.Vertex
-                : global::Veldrid.ShaderStages.Fragment;
-
         try
         {
-            var result = global::Veldrid.SPIRV.SpirvCompilation.CompileGlslToSpirv(
-                source,
-                fileName: null,
-                stage,
-                global::Veldrid.SPIRV.GlslCompileOptions.Default
+            // 走共享缓存：同一份（处理后的）源码只编一次（切回 SDL3 时命中）。
+            return Line.Framework.Default.Graphics.SpirvCompileCache.CompileOrGet(
+                createInfo.Stage,
+                source
             );
-            return result.SpirvBytes;
         }
         catch (Exception ex)
         {

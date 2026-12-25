@@ -1,4 +1,6 @@
 using Line.Framework.Graphics;
+using Line.Framework.Default.Graphics.SDL3;
+using Line.Framework.Default.Graphics.Veldrid;
 
 namespace Line.Framework.Default.Graphics.VGpu;
 
@@ -194,8 +196,39 @@ internal sealed class VGpuResourceFactory : IResourceFactory
         return Register(new VGpuShader(
             inner,
             table,
-            (target, _) => target.ResourceFactory.CreateShader(Unwrap(createInfo))
+            (target, _) => target.ResourceFactory.CreateShader(Unwrap(createInfo)),
+            CreateShaderPrewarm(createInfo)
         ));
+    }
+
+    /// <summary>
+    /// 着色器迁移的后台预热：把 GLSL→SPIR-V 的编译（glslang，约 100ms/个）挪出迁移分片。
+    /// 两种后端的编译产物不同（SDL3 会先重写 descriptor set 编号），都预先编好并进缓存。
+    /// </summary>
+    private static Action CreateShaderPrewarm(ShaderCreateInfo createInfo)
+    {
+        if (createInfo.Bytes is not { Length: > 0 })
+            return null;
+        if (ShaderFormatSniffer.Detect(createInfo.Bytes) != ShaderFormatSniffer.Kind.Glsl)
+            return null;
+
+        return () =>
+        {
+            try
+            {
+                VeldridResourceFactory.CompileGlslToSpirv(createInfo);
+            }
+            catch
+            {
+                // 预热失败不要紧：真正迁移时会再试并抛出原始错误。
+            }
+
+            try
+            {
+                SDL3ResourceFactory.CompileGlslToSpirv(createInfo, false);
+            }
+            catch { }
+        };
     }
 
     public IRenderTarget CreateRenderTarget(RenderTargetCreateInfo createInfo)

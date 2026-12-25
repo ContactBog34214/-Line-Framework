@@ -28,7 +28,7 @@ public sealed class VGraphicsDevice
         IGraphicsDeviceLifetime
 {
     /// <summary>每帧迁移时间片（毫秒）：够小才不会明显拖慢帧，够大才迁得完。</summary>
-    private const long MigrationSliceMs = 2;
+    private const double MigrationSliceMs = 0.5;
 
     private IGraphicsDevice current;
     private readonly VGpuResourceTable table = new();
@@ -150,6 +150,34 @@ public sealed class VGraphicsDevice
                     switchEntries.Add(entry);
             }
 
+            // 后台预编译着色器（glslang 约 100ms/个，放迁移分片里会卡帧）。
+            // 迁移分片走到着色器时如果已经编好就直接命中缓存。
+            List<VGpuResourceEntry> prewarmEntries = null;
+            foreach (var e in switchEntries)
+            {
+                if (e.Prewarm != null)
+                    (prewarmEntries ??= []).Add(e);
+            }
+
+            if (prewarmEntries != null)
+            {
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    foreach (var e in prewarmEntries)
+                    {
+                        try
+                        {
+                            e.Prewarm();
+                        }
+                        catch { }
+                        finally
+                        {
+                            e.MarkPrewarmDone();
+                        }
+                    }
+                });
+            }
+
             switchTarget = target;
             switchTargetSwapchain = targetSwapchain;
             Volatile.Write(ref switching, 1);
@@ -186,9 +214,14 @@ public sealed class VGraphicsDevice
             return;
 
         var clock = Stopwatch.StartNew();
+        int migrated = 0;
 
         while (true)
         {
+            // 时间片用完就留给下一帧（至少做一条，避免永远原地不动）。
+            if (migrated > 0 && clock.Elapsed.TotalMilliseconds >= MigrationSliceMs)
+                break;
+
             VGpuResourceEntry entry = null;
 
             lock (switchLock)
@@ -197,7 +230,16 @@ public sealed class VGraphicsDevice
                     return;
 
                 if (switchCursor < switchEntries.Count)
-                    entry = switchEntries[switchCursor++];
+                {
+                    entry = switchEntries[switchCursor];
+
+                    // 预热还没做完（着色器还在后台编译）：这一帧先停在这里，
+                    // 游标不推进 —— 否则就要在帧里同步等编译（100ms 级卡顿）。
+                    if (entry.Prewarm != null && !entry.PrewarmDone)
+                        return;
+
+                    switchCursor++;
+                }
             }
 
             if (entry == null)
@@ -229,10 +271,10 @@ public sealed class VGraphicsDevice
             // 之后的操作直接写它；之前排队的操作在这里补放（幂等，重复一次无害）。
             entry.SetPendingHandle(newHandle);
             entry.DrainPendingOps();
+            migrated++;
 
-            if (clock.ElapsedMilliseconds >= MigrationSliceMs)
-                break;
         }
+
 
         bool allDone;
         lock (switchLock)

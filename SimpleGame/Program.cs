@@ -430,6 +430,10 @@ void main()
 
         // 测试钩子：--vgpuSwitchAfter=<毫秒> 到点自动切一次后端（SDL3 → Veldrid）；
         // --vgpuToggleMs=<毫秒> 每隔这么久来回切一次（自动化测试用）。
+        // 退出时用 hookStop 取消：否则定时器可能在 app.Dispose() 之后还发切换请求
+        //（对着已销毁的设备建设备 / 交换链 → 原生层崩）。
+        var hookStop = new CancellationTokenSource();
+
         if (gpuModule is VGraphicsGPUModule vgpuAuto)
         {
             var switchArg = args.FirstOrDefault(a => a.StartsWith("--vgpuSwitchAfter="));
@@ -441,8 +445,12 @@ void main()
                 Log.Info($"[VGpu test] auto-switch to Veldrid in {switchMs}ms (test hook).");
                 _ = Task.Run(async () =>
                 {
-                    await Task.Delay(switchMs);
-                    vgpuAuto.RequestSwitchTo(false);
+                    try
+                    {
+                        await Task.Delay(switchMs, hookStop.Token);
+                        vgpuAuto.RequestSwitchTo(false);
+                    }
+                    catch (OperationCanceledException) { }
                 });
             }
 
@@ -456,11 +464,15 @@ void main()
                 Log.Info($"[VGpu test] auto-toggling backend every {toggleMs}ms (test hook).");
                 _ = Task.Run(async () =>
                 {
-                    while (true)
+                    try
                     {
-                        await Task.Delay(toggleMs);
-                        vgpuAuto.RequestToggle();
+                        while (!hookStop.IsCancellationRequested)
+                        {
+                            await Task.Delay(toggleMs, hookStop.Token);
+                            vgpuAuto.RequestToggle();
+                        }
                     }
+                    catch (OperationCanceledException) { }
                 });
             }
         }
@@ -489,6 +501,10 @@ void main()
 
         while (!quit && (windowModule.Window?.Exists ?? false))
             await Task.Delay(10);
+
+        // 停掉测试钩子的定时器，再开始拆除（避免拆除期间又发切换请求）。
+        hookStop.Cancel();
+        hookStop.Dispose();
 
         app.Dispose();
     }

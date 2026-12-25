@@ -62,6 +62,15 @@ public sealed class VGraphicsGPUModule : GPUModule
         // 把设备创建时顺手建出的交换链包成壳（切换时按描述在目标上重建）。
         swapchain = rawSwapchain != null ? v.AdoptSwapchain(rawSwapchain, info!.Value) : null!;
 
+        // 预创建另一个后端设备（Veldrid 建 Vulkan 设备 + 交换链要 100ms 以上）：
+        // 第一次切到它时不再在帧里卡这一下。
+        if (info is { } preInfo)
+        {
+            veldridDevice = new VeldridDevice(Backend, preInfo, out var initialSwapchain);
+            (initialSwapchain as IDisposable)?.Dispose();
+        }
+
+
         Log.Debug(
             $"[VGpu test] started on SDL3: device='{v.Name}', "
                 + $"swapchain={(rawSwapchain != null ? "ok" : "none")}"
@@ -76,7 +85,7 @@ public sealed class VGraphicsGPUModule : GPUModule
     /// <param name="toSdl3"><c>true</c> 切到 SDL3；<c>false</c> 切到 Veldrid。</param>
     public void RequestSwitchTo(bool toSdl3)
     {
-        if (VDevice == null)
+        if (VDevice is null or { IsDisposed: true })
             return;
 
         if (Interlocked.Exchange(ref switching, 1) != 0)
