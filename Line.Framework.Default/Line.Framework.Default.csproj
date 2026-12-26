@@ -128,7 +128,7 @@
   <ItemGroup>
     <None Remove="nativeLibs/**/*" />
     <None Include="nativeLibs/**/*" Exclude="nativeLibs/ios/**" Pack="true" PackagePath="runtimes/%(RecursiveDir)%(Filename)%(Extension)" />
-    <None Include="nativeLibs/ios/**/*" Pack="true" PackagePath="native/ios/%(RecursiveDir)%(Filename)%(Extension)" />
+    <None Include="nativeLibs/ios/**/*" Pack="true" PackagePath="native/ios" />
     <None Remove="buildTransitive/Line.Framework.Default.targets" />
     <None Include="buildTransitive/Line.Framework.Default.targets" Pack="true" PackagePath="buildTransitive/" />
   </ItemGroup>
