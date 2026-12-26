@@ -8,9 +8,35 @@ namespace Line.Framework.Default.Audio;
 
 /// <summary>
 /// miniaudio 可选的输出后端（数值与 miniaudio 的 ma_backend 枚举一致）。
+/// <para>
+/// 各平台可用的后端不同：Windows 用 WASAPI/DirectSound/WinMM，macOS/iOS 用 CoreAudio，
+/// Android 用 AAudio/OpenSL ES，Linux 用 PulseAudio/ALSA/JACK。
+/// 默认顺序由平台决定（见 <see cref="DefaultBackends"/>）。
+/// </para>
 /// </summary>
 public enum MiniaudioBackend
 {
+    /// <summary>WASAPI（Windows Vista+）。</summary>
+    WASAPI = 0,
+
+    /// <summary>DirectSound（Windows XP+）。</summary>
+    DirectSound = 1,
+
+    /// <summary>WinMM（Windows 95+）。</summary>
+    WinMM = 2,
+
+    /// <summary>Core Audio（macOS / iOS）。</summary>
+    CoreAudio = 3,
+
+    /// <summary>sndio（OpenBSD）。</summary>
+    Sndio = 4,
+
+    /// <summary>audio(4)（NetBSD / OpenBSD）。</summary>
+    Audio4 = 5,
+
+    /// <summary>OSS（FreeBSD）。</summary>
+    Oss = 6,
+
     /// <summary>PulseAudio（兼容 pipewire-pulse）。</summary>
     PulseAudio = 7,
 
@@ -19,6 +45,21 @@ public enum MiniaudioBackend
 
     /// <summary>JACK。</summary>
     Jack = 9,
+
+    /// <summary>AAudio（Android 8+）。</summary>
+    AAudio = 10,
+
+    /// <summary>OpenSL ES（Android，API 16+）。</summary>
+    OpenSl = 11,
+
+    /// <summary>Web Audio（Emscripten）。</summary>
+    WebAudio = 12,
+
+    /// <summary>自定义后端。</summary>
+    Custom = 13,
+
+    /// <summary>空后端（无音频 I/O，调试/测试用）。</summary>
+    Null = 14,
 }
 
 /// <summary>
@@ -29,8 +70,10 @@ public enum MiniaudioBackend
 /// </para>
 /// <para>
 /// <b>多后端</b>：每个后端一个 <c>ma_context</c>，按构造时给定的顺序探测可用后端
-///（默认 PulseAudio → ALSA → JACK，可用环境变量 <c>LF_AUDIO_BACKEND</c> 或构造参数改）。
-/// 设备标识是 <c>后端:设备名</c>（如 <c>PulseAudio:Default</c>、<c>ALSA:Default</c>）。
+///（默认按平台：Windows → WASAPI → DirectSound → WinMM；macOS/iOS → CoreAudio；
+/// Android → AAudio → OpenSL ES；Linux → PulseAudio → ALSA → JACK；
+/// 可用环境变量 <c>LF_AUDIO_BACKEND</c> 或构造参数改）。
+/// 设备标识是 <c>后端:设备名</c>（如 <c>PulseAudio:Default</c>、<c>ALSA:Default</c>、<c>WASAPI:Default</c>）。
 /// </para>
 /// <para>
 /// <b>进程级引擎共享</b>：每个后端的 context 用静态引用计数管理——第一个用到它的系统
@@ -99,7 +142,7 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
     {
         List<MiniaudioBackend> wanted = backends?.Distinct().ToList() ?? ResolveDefaultBackends();
         if (wanted.Count == 0)
-            wanted = [MiniaudioBackend.PulseAudio, MiniaudioBackend.Alsa, MiniaudioBackend.Jack];
+            wanted = DefaultBackends();
 
         lock (engineGate)
         {
@@ -149,6 +192,22 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
             if (list.Count > 0)
                 return list;
         }
+        return DefaultBackends();
+    }
+
+    /// <summary>
+    /// 按当前平台选默认后端优先级（miniaudio 各平台可用的后端不同）：
+    /// Windows → WASAPI → DirectSound → WinMM；macOS/iOS → CoreAudio；
+    /// Android → AAudio → OpenSL ES；其余（Linux 等）→ PulseAudio → ALSA → JACK。
+    /// </summary>
+    private static List<MiniaudioBackend> DefaultBackends()
+    {
+        if (OperatingSystem.IsWindows())
+            return [MiniaudioBackend.WASAPI, MiniaudioBackend.DirectSound, MiniaudioBackend.WinMM];
+        if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS() || OperatingSystem.IsTvOS())
+            return [MiniaudioBackend.CoreAudio];
+        if (OperatingSystem.IsAndroid())
+            return [MiniaudioBackend.AAudio, MiniaudioBackend.OpenSl];
         return [MiniaudioBackend.PulseAudio, MiniaudioBackend.Alsa, MiniaudioBackend.Jack];
     }
 
@@ -166,6 +225,43 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
             case "jack":
                 backend = MiniaudioBackend.Jack;
                 return true;
+            case "wasapi":
+                backend = MiniaudioBackend.WASAPI;
+                return true;
+            case "directsound":
+            case "dsound":
+                backend = MiniaudioBackend.DirectSound;
+                return true;
+            case "winmm":
+                backend = MiniaudioBackend.WinMM;
+                return true;
+            case "coreaudio":
+            case "core":
+                backend = MiniaudioBackend.CoreAudio;
+                return true;
+            case "aaudio":
+                backend = MiniaudioBackend.AAudio;
+                return true;
+            case "opensl":
+            case "opensles":
+            case "opensl_es":
+                backend = MiniaudioBackend.OpenSl;
+                return true;
+            case "sndio":
+                backend = MiniaudioBackend.Sndio;
+                return true;
+            case "audio4":
+                backend = MiniaudioBackend.Audio4;
+                return true;
+            case "oss":
+                backend = MiniaudioBackend.Oss;
+                return true;
+            case "webaudio":
+                backend = MiniaudioBackend.WebAudio;
+                return true;
+            case "null":
+                backend = MiniaudioBackend.Null;
+                return true;
             default:
                 backend = default;
                 return false;
@@ -175,9 +271,15 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
     private static string DisplayName(MiniaudioBackend backend) =>
         backend switch
         {
+            MiniaudioBackend.WASAPI => "WASAPI",
+            MiniaudioBackend.DirectSound => "DirectSound",
+            MiniaudioBackend.WinMM => "WinMM",
+            MiniaudioBackend.CoreAudio => "CoreAudio",
             MiniaudioBackend.PulseAudio => "PulseAudio",
             MiniaudioBackend.Alsa => "ALSA",
             MiniaudioBackend.Jack => "JACK",
+            MiniaudioBackend.AAudio => "AAudio",
+            MiniaudioBackend.OpenSl => "OpenSL ES",
             _ => backend.ToString(),
         };
 
@@ -263,8 +365,45 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
 
     public override IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null)
     {
-        ResolveDevice(info?.DeviceId, false, out IntPtr context, out int backendIndex, out int deviceIndex, out string id, out string name);
+        // 未指定设备（默认设备）：按后端优先级依次尝试 —— 某个后端 context 建得起来、
+        // 但默认设备打不开时（被独占等），继续试后面的后端，而不是直接失败。
+        // 指定了 DeviceId 则只试它指定的那一个后端。
+        if (string.IsNullOrWhiteSpace(info?.DeviceId) && backends.Count > 1)
+        {
+            Exception first = null;
+            for (int i = 0; i < backends.Count; i++)
+            {
+                try
+                {
+                    return CreateDeviceOnBackend(
+                        contexts[i],
+                        -1,
+                        $"{DisplayName(backends[i])}:Default",
+                        "Default",
+                        info
+                    );
+                }
+                catch (Exception ex)
+                {
+                    first ??= ex;
+                }
+            }
 
+            throw first ?? new InvalidOperationException("miniaudio 打开默认设备失败：所有后端都不可用。");
+        }
+
+        ResolveDevice(info?.DeviceId, false, out IntPtr context, out _, out int deviceIndex, out string id, out string name);
+        return CreateDeviceOnBackend(context, deviceIndex, id, name, info);
+    }
+
+    private MiniaudioAudioDevice CreateDeviceOnBackend(
+        IntPtr context,
+        int deviceIndex,
+        string id,
+        string name,
+        AudioDeviceCreateInfo info
+    )
+    {
         MiniaudioAudioDevice device;
         lock (Sync)
         {
