@@ -365,8 +365,45 @@ public sealed class MiniaudioAudioSystem : SoftwareAudioSystem
 
     public override IAudioDevice CreateDevice(AudioDeviceCreateInfo info = null)
     {
-        ResolveDevice(info?.DeviceId, false, out IntPtr context, out int backendIndex, out int deviceIndex, out string id, out string name);
+        // 未指定设备（默认设备）：按后端优先级依次尝试 —— 某个后端 context 建得起来、
+        // 但默认设备打不开时（被独占等），继续试后面的后端，而不是直接失败。
+        // 指定了 DeviceId 则只试它指定的那一个后端。
+        if (string.IsNullOrWhiteSpace(info?.DeviceId) && backends.Count > 1)
+        {
+            Exception first = null;
+            for (int i = 0; i < backends.Count; i++)
+            {
+                try
+                {
+                    return CreateDeviceOnBackend(
+                        contexts[i],
+                        -1,
+                        $"{DisplayName(backends[i])}:Default",
+                        "Default",
+                        info
+                    );
+                }
+                catch (Exception ex)
+                {
+                    first ??= ex;
+                }
+            }
 
+            throw first ?? new InvalidOperationException("miniaudio 打开默认设备失败：所有后端都不可用。");
+        }
+
+        ResolveDevice(info?.DeviceId, false, out IntPtr context, out _, out int deviceIndex, out string id, out string name);
+        return CreateDeviceOnBackend(context, deviceIndex, id, name, info);
+    }
+
+    private MiniaudioAudioDevice CreateDeviceOnBackend(
+        IntPtr context,
+        int deviceIndex,
+        string id,
+        string name,
+        AudioDeviceCreateInfo info
+    )
+    {
         MiniaudioAudioDevice device;
         lock (Sync)
         {

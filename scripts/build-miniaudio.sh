@@ -138,7 +138,13 @@ build_target() {
             OUT="$OUT_DIR/liblf_audio.so"
             FLAGS=(-O2 -fPIC -shared)
             LIBS=(-lpthread -ldl -lm)
-            if ! pick_first_cc x86_64-linux-gnu-gcc x86_64-unknown-linux-gnu-gcc gcc cc; then
+            # 只有宿主本身就是 x86_64 时才允许落到 gcc/cc 上：
+            # 在 ARM 宿主上裸 gcc 会编出 ARM ELF 放进 linux-x64 目录（架构错但构建成功）。
+            local host_candidates=()
+            if [ "$(uname -m)" = "x86_64" ]; then
+                host_candidates=(gcc cc)
+            fi
+            if ! pick_first_cc x86_64-linux-gnu-gcc x86_64-unknown-linux-gnu-gcc "${host_candidates[@]}"; then
                 zig_or_fail "x86_64-linux-gnu" "x86_64 Linux" || return 1
             fi
             ;;

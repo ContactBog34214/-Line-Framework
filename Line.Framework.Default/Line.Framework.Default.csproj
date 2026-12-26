@@ -100,6 +100,13 @@
     <MiniaudioNativeOutput Condition="$([MSBuild]::IsOSPlatform('Linux'))">$(MiniaudioNativeDir)/liblf_audio.so</MiniaudioNativeOutput>
     <MiniaudioNativeOutput Condition="$([MSBuild]::IsOSPlatform('OSX'))">$(MiniaudioNativeDir)/liblf_audio.dylib</MiniaudioNativeOutput>
     <MiniaudioNativeOutput Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(MiniaudioNativeDir)/lf_audio.dll</MiniaudioNativeOutput>
+
+    <!-- 宿主 RID 与对应文件名；nativeLibs 里已有宿主那一份时不再 BeforeBuild 编译（无需编译器/网络） -->
+    <MiniaudioHostRid>$(NETCoreSdkRuntimeIdentifier)</MiniaudioHostRid>
+    <MiniaudioHostNativeFile Condition="$([MSBuild]::IsOSPlatform('Linux'))">liblf_audio.so</MiniaudioHostNativeFile>
+    <MiniaudioHostNativeFile Condition="$([MSBuild]::IsOSPlatform('OSX'))">liblf_audio.dylib</MiniaudioHostNativeFile>
+    <MiniaudioHostNativeFile Condition="$([MSBuild]::IsOSPlatform('Windows'))">lf_audio.dll</MiniaudioHostNativeFile>
+    <MiniaudioUseCollected Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioHostRid)' != '' and '$(MiniaudioHostNativeFile)' != '' and Exists('nativeLibs/$(MiniaudioHostRid)/native/$(MiniaudioHostNativeFile)')">true</MiniaudioUseCollected>
   </PropertyGroup>
 
   <Target
@@ -107,7 +114,7 @@
     BeforeTargets="BeforeBuild"
     Inputs="$(MiniaudioNativeSource);$(MiniaudioNativeHeader);$(MiniaudioNativeScript)"
     Outputs="$(MiniaudioNativeOutput)"
-    Condition="'$(MiniaudioNativeOutput)' != '' and Exists('$(MiniaudioNativeSource)') and Exists('$(MiniaudioNativeScript)')"
+    Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioUseCollected)' != 'true' and '$(MiniaudioNativeOutput)' != '' and Exists('$(MiniaudioNativeSource)') and Exists('$(MiniaudioNativeScript)')"
   >
     <Exec Command="bash &quot;$(MiniaudioNativeScript)&quot;" />
   </Target>
@@ -123,16 +130,19 @@
     <Content Include="nativeLibs/$(RuntimeIdentifier)/native/*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- 本地（未指定 RuntimeIdentifier）构建：宿主编译产物作为 Content 随输出复制（不入包） -->
-  <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Linux'))">
+  <!-- 本地（未指定 RuntimeIdentifier）构建：nativeLibs 里有宿主那一份就直接用（免编译），否则走 BeforeBuild 的宿主编译产物 -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioUseCollected)' == 'true'">
+    <Content Include="nativeLibs/$(MiniaudioHostRid)/native/$(MiniaudioHostNativeFile)" Link="$(MiniaudioHostNativeFile)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioUseCollected)' != 'true' and $([MSBuild]::IsOSPlatform('Linux'))">
     <None Remove="Audio/Native/liblf_audio.so" />
     <Content Include="Audio/Native/liblf_audio.so" Link="liblf_audio.so" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-  <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioUseCollected)' != 'true' and $([MSBuild]::IsOSPlatform('OSX'))">
     <None Remove="Audio/Native/liblf_audio.dylib" />
     <Content Include="Audio/Native/liblf_audio.dylib" Link="liblf_audio.dylib" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
-  <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioUseCollected)' != 'true' and $([MSBuild]::IsOSPlatform('Windows'))">
     <None Remove="Audio/Native/lf_audio.dll" />
     <Content Include="Audio/Native/lf_audio.dll" Link="lf_audio.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

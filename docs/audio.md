@@ -203,11 +203,14 @@ IAudioSystem（根：相当于 IGraphicsDevice）
   上游单头文件 `miniaudio.h`（v0.11.22，约 4MB）**不入库**：`scripts/build-miniaudio.sh` 首次构建时
   按固定上游 tag（`mackron/miniaudio@0.11.22`）拉取并校验 SHA-256，缓存在 `Audio/Native/miniaudio.h`（gitignore）。
 
-  **全平台预编译库收集在 `nativeLibs/<rid>/native/`（入仓）**：Linux `liblf_audio.so`、Windows `lf_audio.dll`、
-  macOS `liblf_audio.dylib`（各平台/架构一份，逐格式见 `docs/native-build.md`）。
-  - `dotnet pack` 时全部作为 `runtimes/<rid>/native/` 进 NuGet 包；
-  - 本地开发（未指定 RuntimeIdentifier）构建时，`Line.Framework.Default.csproj` 里的 `BuildMiniaudioNative` 目标
-    在 **BeforeBuild** 自动按宿主 OS 调脚本编译，产物随输出复制（Link 到输出根目录，不入包）；
+  **预编译库收集在 `nativeLibs/<rid>/native/`（入仓，当前 8 个平台）**：Linux `liblf_audio.so`
+  （linux-x64 / linux-arm64）、Windows `lf_audio.dll`（win-x64 / win-x86 / win-arm64）、
+  Android `liblf_audio.so`（android-arm64 / android-arm / android-x64）。逐格式与生成方式见 `docs/native-build.md`。
+  **macOS（osx-x64 / osx-arm64）与 iOS 尚未收录**（需要 macOS + Xcode 环境，方案见 `docs/native-build.md` §11）。
+  - `dotnet pack` 时 nativeLibs 全部作为 `runtimes/<rid>/native/` 进 NuGet 包；
+  - 本地开发（未指定 RuntimeIdentifier）：nativeLibs 里有宿主那一份就直接用（免编译）；没有（例如 macOS）
+    才由 `Line.Framework.Default.csproj` 的 `BuildMiniaudioNative` 目标在 **BeforeBuild** 按宿主 OS 调脚本编译，
+    产物随输出复制（Link 到输出根目录，不入包）；
   - 重新生成某个目标：`scripts/build-miniaudio.sh --target <rid>`（宿主构建不带参数就是）。
   宿主编译产物与缓存的头文件被 gitignore，不入库。
 - C# 侧：`MiniaudioNative`（P/Invoke）、`MiniaudioDecodeStream`（增量解码会话：按需解一块并追加进
