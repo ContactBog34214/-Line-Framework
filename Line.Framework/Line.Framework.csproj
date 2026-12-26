@@ -13,6 +13,7 @@
     <Authors>SmellyFish</Authors>
     <Description>A Game Framework</Description>
     <PackageOutputPath>./nupkg</PackageOutputPath>
+    <PackageReadmeFile>readme.md</PackageReadmeFile>
     <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
     <RestoreLockedMode>false</RestoreLockedMode>
   </PropertyGroup>
@@ -23,4 +24,7 @@
     这样 Core + 任意新后端（含 Browser / 无头校验）都能直接组合。
     音频已移到 Default；剪贴板通过 IHost 抽象，不再在 Core 里直接调 SDL3。
   -->
+  <ItemGroup>
+    <None Include="../readme.md" Pack="true" PackagePath="\" Link="readme.md" />
+  </ItemGroup>
 </Project>

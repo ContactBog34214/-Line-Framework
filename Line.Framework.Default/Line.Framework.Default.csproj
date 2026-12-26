@@ -12,6 +12,7 @@
     <Authors>SmellyFish</Authors>
     <Description>Something based on -Line-Framework</Description>
     <PackageOutputPath>./nupkg</PackageOutputPath>
+    <PackageReadmeFile>readme.md</PackageReadmeFile>
     <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
     <RestoreLockedMode>false</RestoreLockedMode>
   </PropertyGroup>
@@ -116,5 +117,8 @@
   <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
     <None Remove="Audio/Native/lf_audio.dll" />
     <Content Include="Audio/Native/lf_audio.dll" Link="lf_audio.dll" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="runtimes/win-x64/native/" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="../readme.md" Pack="true" PackagePath="\" Link="readme.md" />
   </ItemGroup>
 </Project>
