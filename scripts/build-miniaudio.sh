@@ -126,6 +126,137 @@ pick_first_cc() {
     return 1
 }
 
+NATIVE_LIBS_DIR="$ROOT/Line.Framework.Default/nativeLibs"
+
+# 交叉编译目标：目标 → 输出文件名 / 编译 flags / 链接库。编译器在这些函数里各自探测。
+build_target() {
+    local T="$1"
+    CMD=()
+    OUT_DIR="$NATIVE_LIBS_DIR/$T/native"
+    case "$T" in
+        linux-x64)
+            OUT="$OUT_DIR/liblf_audio.so"
+            FLAGS=(-O2 -fPIC -shared)
+            LIBS=(-lpthread -ldl -lm)
+            if ! pick_first_cc x86_64-linux-gnu-gcc x86_64-unknown-linux-gnu-gcc gcc cc; then
+                zig_or_fail "x86_64-linux-gnu" "x86_64 Linux" || return 1
+            fi
+            ;;
+        linux-arm64)
+            OUT="$OUT_DIR/liblf_audio.so"
+            FLAGS=(-O2 -fPIC -shared)
+            LIBS=(-lpthread -ldl -lm)
+            if ! pick_first_cc aarch64-linux-gnu-gcc aarch64-unknown-linux-gnu-gcc; then
+                zig_or_fail "aarch64-linux-gnu" "aarch64 Linux" || return 1
+            fi
+            ;;
+        win-x64)
+            OUT="$OUT_DIR/lf_audio.dll"
+            FLAGS=(-O2 -shared)
+            LIBS=(-lole32 -lwinmm -ldbghelp)
+            if ! pick_first_cc x86_64-w64-mingw32-gcc; then
+                zig_or_fail "x86_64-windows-gnu" "Windows x64" || return 1
+            fi
+            ;;
+        win-x86)
+            OUT="$OUT_DIR/lf_audio.dll"
+            FLAGS=(-O2 -shared)
+            LIBS=(-lole32 -lwinmm -ldbghelp)
+            if ! pick_first_cc i686-w64-mingw32-gcc; then
+                zig_or_fail "x86-windows-gnu" "Windows x86" || return 1
+            fi
+            ;;
+        win-arm64)
+            OUT="$OUT_DIR/lf_audio.dll"
+            FLAGS=(-O2 -shared)
+            LIBS=(-lole32 -lwinmm -ldbghelp)
+            if ! pick_first_cc aarch64-w64-mingw32-gcc; then
+                zig_or_fail "aarch64-windows-gnu" "Windows arm64" || return 1
+            fi
+            ;;
+        osx-x64|osx-arm64)
+            local arch="x86_64"
+            [ "$T" = "osx-arm64" ] && arch="arm64"
+            OUT="$OUT_DIR/liblf_audio.dylib"
+            FLAGS=(-O2 -fPIC -dynamiclib)
+            LIBS=(-lpthread -lm)
+            if [ -n "${CC:-}" ]; then
+                # shellcheck disable=SC2206
+                CMD=($CC)
+            elif [ "$(uname -s)" = "Darwin" ]; then
+                CMD=(clang -arch "$arch")
+            else
+                # macOS 目标需要 Apple SDK 的系统头（CoreAudio 等），zig 不捆绑；
+                # 只能在 macOS 上编（CI 用 macos runner），或由调用方用 CC 指定 osxcross 等工具链。
+                echo "build-miniaudio: macOS target '$T' needs the Apple SDK (build it on macOS, or set CC)" >&2
+                return 1
+            fi
+            ;;
+        android-arm64|android-arm|android-x64)
+            OUT="$OUT_DIR/liblf_audio.so"
+            FLAGS=(-O2 -fPIC -shared)
+            LIBS=(-ldl -lm)
+            local ndk_clang=""
+            local ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+            if [ -n "$ndk" ]; then
+                local ndk_bin
+                ndk_bin="$(ls -d "$ndk"/toolchains/llvm/prebuilt/*/bin 2>/dev/null | head -1 || true)"
+                case "$T" in
+                    android-arm64) ndk_clang="$ndk_bin/aarch64-linux-android21-clang" ;;
+                    android-arm)   ndk_clang="$ndk_bin/armv7a-linux-androideabi21-clang" ;;
+                    android-x64)   ndk_clang="$ndk_bin/x86_64-linux-android21-clang" ;;
+                esac
+            fi
+            if [ -n "${CC:-}" ]; then
+                # shellcheck disable=SC2206
+                CMD=($CC)
+            elif [ -n "$ndk_clang" ] && [ -x "$ndk_clang" ]; then
+                CMD=("$ndk_clang")
+            else
+                local zt=""
+                case "$T" in
+                    android-arm64) zt="aarch64-linux-android" ;;
+                    android-arm)   zt="arm-linux-androideabi" ;;
+                    android-x64)   zt="x86_64-linux-android" ;;
+                esac
+                zig_or_fail "$zt" "Android $T" || return 1
+            fi
+            ;;
+        *)
+            echo "build-miniaudio: target '$T' is not implemented yet" >&2
+            return 2
+            ;;
+    esac
+
+    mkdir -p "$OUT_DIR"
+    "${CMD[@]}" "${FLAGS[@]}" -std=c11 \
+        -I"$NATIVE_DIR" \
+        "$SRC" \
+        -o "$OUT" \
+        "${LIBS[@]}"
+
+    # zig cc 在 Windows 目标下会额外产出导入库 / 调试符号（.lib/.pdb），只需要 DLL。
+    case "$T" in
+        win-*) rm -f "$OUT_DIR"/*.pdb "$OUT_DIR"/*.lib ;;
+    esac
+
+    echo "built [$T] $OUT"
+}
+
+# 找不到专用交叉编译器时用 zig cc 兜底：zig_or_fail <zig-target> <显示名>
+zig_or_fail() {
+    local zig_target="$1"
+    local label="$2"
+    if command -v zig >/dev/null 2>&1; then
+        CMD=(zig cc -target "$zig_target")
+        return 0
+    fi
+    echo "build-miniaudio: no $label compiler found (need a cross gcc/NDK or zig, or set CC)" >&2
+    return 1
+}
+
+ALL_TARGETS="linux-x64 linux-arm64 win-x64 win-x86 win-arm64 osx-x64 osx-arm64 android-arm64 android-arm android-x64"
+
 if [ -z "$TARGET" ]; then
     # ---- 宿主构建（本地开发，产物放 Audio/Native/ 根） ----
     OUT_DIR="$NATIVE_DIR"
@@ -153,66 +284,19 @@ if [ -z "$TARGET" ]; then
             LIBS=(-lpthread -ldl -lm)
             ;;
     esac
+
+    "${CMD[@]}" "${FLAGS[@]}" -std=c11 \
+        -I"$NATIVE_DIR" \
+        "$SRC" \
+        -o "$OUT" \
+        "${LIBS[@]}"
+    echo "built $OUT"
+elif [ "$TARGET" = "all" ]; then
+    failed=0
+    for t in $ALL_TARGETS; do
+        build_target "$t" || { echo "build-miniaudio: target $t FAILED" >&2; failed=1; }
+    done
+    exit "$failed"
 else
-    # ---- 交叉编译（按目标 RID，产物放 runtimes/<rid>/native/） ----
-    OUT_DIR="$NATIVE_DIR/runtimes/$TARGET/native"
-    case "$TARGET" in
-        linux-x64)
-            OUT="$OUT_DIR/liblf_audio.so"
-            FLAGS=(-O2 -fPIC -shared)
-            LIBS=(-lpthread -ldl -lm)
-            if ! pick_first_cc x86_64-linux-gnu-gcc x86_64-unknown-linux-gnu-gcc gcc cc; then
-                if command -v zig >/dev/null 2>&1; then
-                    CMD=(zig cc -target x86_64-linux-gnu)
-                else
-                    echo "build-miniaudio: no x86_64 Linux compiler found (need x86_64-linux-gnu-gcc or zig, or set CC)" >&2
-                    exit 1
-                fi
-            fi
-            ;;
-        linux-arm64)
-            OUT="$OUT_DIR/liblf_audio.so"
-            FLAGS=(-O2 -fPIC -shared)
-            LIBS=(-lpthread -ldl -lm)
-            if ! pick_first_cc aarch64-linux-gnu-gcc aarch64-unknown-linux-gnu-gcc; then
-                if command -v zig >/dev/null 2>&1; then
-                    CMD=(zig cc -target aarch64-linux-gnu)
-                else
-                    echo "build-miniaudio: no aarch64 cross compiler found (need aarch64-linux-gnu-gcc or zig, or set CC)" >&2
-                    exit 1
-                fi
-            fi
-            ;;
-        win-x64)
-            OUT="$OUT_DIR/lf_audio.dll"
-            FLAGS=(-O2 -shared)
-            LIBS=(-lole32 -lwinmm -ldbghelp)
-            if ! pick_first_cc x86_64-w64-mingw32-gcc; then
-                if command -v zig >/dev/null 2>&1; then
-                    CMD=(zig cc -target x86_64-windows-gnu)
-                else
-                    echo "build-miniaudio: no Windows x64 cross compiler found (need x86_64-w64-mingw32-gcc or zig, or set CC)" >&2
-                    exit 1
-                fi
-            fi
-            ;;
-        *)
-            echo "build-miniaudio: target '$TARGET' is not implemented yet (supported: linux-x64, linux-arm64, win-x64)" >&2
-            exit 2
-            ;;
-    esac
-    mkdir -p "$OUT_DIR"
-fi
-
-"${CMD[@]}" "${FLAGS[@]}" -std=c11 \
-    -I"$NATIVE_DIR" \
-    "$SRC" \
-    -o "$OUT" \
-    "${LIBS[@]}"
-
-echo "built $OUT"
-
-# zig cc 在 Windows 目标下会额外产出导入库 / 调试符号（.lib/.pdb），只需要 DLL。
-if [ "$TARGET" = "win-x64" ]; then
-    rm -f "$OUT_DIR"/*.pdb "$OUT_DIR"/*.lib
+    build_target "$TARGET"
 fi
