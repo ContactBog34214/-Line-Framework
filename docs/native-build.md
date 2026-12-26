@@ -43,7 +43,7 @@ miniaudio 0.11.22 文档（`miniaudio.h` §2）给的各平台前提：
 | win-arm64 | llvm-mingw（`aarch64-w64-mingw32-gcc`） | 同 mingw | 可选，优先级低 |
 | osx x64+arm64 | macOS runner | `clang -O2 -fPIC -dynamiclib -arch x86_64 -arch arm64 -std=c11 -lpthread -lm` → fat dylib | Apple **公证**：默认 miniaudio 运行时 `dlopen` 链接框架可能过不了公证；要合规就加 `-DMA_NO_RUNTIME_LINKING` 并链 `-framework CoreFoundation -framework CoreAudio -framework AudioToolbox`（老 iOS 可能要换 `-framework AudioUnit`） |
 | android | ubuntu + Android NDK（r26/r27） | `clang --target=aarch64-linux-android21 -O2 -fPIC -shared`（armv7a / x86_64 同理） | AAudio 要 Android 8+（API 26），更老走 OpenSL ES（API 16+）；默认运行时 `dlopen`，无需 `-lOpenSLES`；个别设备 `dlopen` 失败才需 `MA_NO_RUNTIME_LINKING` + `-lOpenSLES`；产出要 strip |
-| ios | macOS runner + Xcode | **必须按 Objective-C 编译**（`-x objective-c`）+ 链 framework；`-arch arm64 -miphoneos-version-min=…`；模拟器 `-arch arm64 -arch x86_64 -siPhoneSimulator` | 最麻烦的一块：静态库/xcframework 打包、`.NET iOS` 的 `NativeReference`、静态链接时 `DllImport("lf_audio")` 的解析 |
+| ios | macOS runner + Xcode | **必须按 Objective-C 编译**（`-x objective-c`）+ 链 framework；真机 `-isysroot $(xcrun --sdk iphoneos --show-sdk-path) -arch arm64 -miphoneos-version-min=12.2`；模拟器 `-isysroot $(xcrun --sdk iphonesimulator --show-sdk-path) -arch arm64 -arch x86_64 -mios-simulator-version-min=12.2`（不要用不存在的 `-siPhoneSimulator`） | 最麻烦的一块：静态库/xcframework 打包、`.NET iOS` 的 `NativeReference`、静态链接时 `DllImport("lf_audio")` 的解析 |
 
 ## 4. 托管侧要补的东西（不然白编）
 
