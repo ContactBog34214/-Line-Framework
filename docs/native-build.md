@@ -126,7 +126,11 @@ miniaudio 0.11.22 文档（`miniaudio.h` §2）给的各平台前提：
 ### 9.1 脚本目标参数
 
 `scripts/build-miniaudio.sh [--target <rid>]`：不带参数 = 按 `uname` 探测宿主（保持现有行为、本地开发零感知）；
-带 `--target` 时按下表编，产物写 `Line.Framework.Default/Audio/Native/runtimes/<rid>/native/`。
+带 `--target` 时按下表编，产物写 `Line.Framework.Default/nativeLibs/<rid>/native/`（入仓，供打包）。
+
+> **已实现（2026-12-26，分支 feat/miniaudio-cross-build）**：linux-x64、linux-arm64、win-x64、win-x86、
+> win-arm64、android-arm64、android-arm、android-x64 已编好收集进 `nativeLibs/`；`pack` 会全部作为
+> `runtimes/<rid>/native/` 进 NuGet。macOS 目标需要 Apple SDK（只能在 macOS 上编），iOS 未做。
 
 | target | 编译器（CI 上） | 关键参数 | 产物 |
 |---|---|---|---|
@@ -163,15 +167,17 @@ miniaudio 0.11.22 文档（`miniaudio.h` §2）给的各平台前提：
 | `windows-latest` | win-x64（MSYS2）、可选 win-arm64（llvm-mingw） |
 | `macos-latest` | osx universal dylib、iOS（xcodebuild 出 xcframework） |
 
-- 每个 job 上传 artifact `native-<rid>`；汇总 job 下载后摆成 `Audio/Native/runtimes/<rid>/native/` 再 `dotnet pack`；
+- 每个 job 上传 artifact `native-<rid>`；汇总 job 下载后摆成 `Line.Framework.Default/nativeLibs/<rid>/native/` 再 `dotnet pack`；
 - `build.yml`（PR）只编宿主目标（快）；`publish.yml` / 手动 workflow 编全矩阵；
 - 头文件仍由脚本拉取 + SHA-256 校验；可用 `actions/cache` 缓存在 `Audio/Native/miniaudio.h`。
 
 ### 9.4 打包（csproj）
 
-- 加属性 `NativeRuntimesDir`（默认 `Audio/Native/runtimes`）：`pack` 时把 `runtimes/<rid>/native/*`
-  全量作为一个 `None ... Pack=true PackagePath="runtimes/%(RecursiveDir)...` 收进包；
-- 本地开发仍保留 BeforeBuild 编译宿主那一份并 Link 到输出根；
+- **已实现**：`nativeLibs/**/*` 在 `pack` 时全部作为 `runtimes/<rid>/native/` 收进包
+  （`<None Include="nativeLibs/**/*" Pack="true" PackagePath="runtimes/%(RecursiveDir)%(Filename)%(Extension)" />`）；
+- 指定 `RuntimeIdentifier` 的构建把 `nativeLibs/<rid>/native/*` 拷到输出根（注：dotnet publish -r 时
+  RID **不会**传给 ProjectReference，项目引用方式跨 RID publish 需手动拷或改走 NuGet 包）；
+- 本地（无 RID）开发仍保留 BeforeBuild 编译宿主那一份并 Link 到输出根（不再 `Pack`，避免与 nativeLibs 重复）；
 - iOS：`native/ios/lf_audio.xcframework` + `buildTransitive` targets（照 Xanadu 的写法：
   `TargetPlatformIdentifier == 'ios'` 时加 `NativeReference Kind="Framework"`，缺库时告警）；
   `DllImport("lf_audio")` 在 iOS 动态 framework 下的解析要实测（不行就用 `NativeLibrary.SetDllImportResolver` 或改名/`__Internal`）。
