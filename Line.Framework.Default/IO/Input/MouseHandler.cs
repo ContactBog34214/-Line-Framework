@@ -92,7 +92,9 @@ public class MouseHandler : MouseState
         {
             base.Position = value;
 
-            if (CursorHost is { } host)
+            // 锁定光标（相对鼠标模式）时系统光标本来就被捕获，这里只改「虚拟位置」、不挪指针；
+            // 未锁定时才把系统光标也移过去。
+            if (CursorHost is { } host && !host.EnableMouseRelative)
             {
                 float scale = host.Scale > 0f ? host.Scale : 1f;
                 host.SetCursorPosition(value / scale);
