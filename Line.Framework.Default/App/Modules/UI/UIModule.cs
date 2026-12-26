@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 using Line.Framework.Default.App.Modules.IO;
 using Line.Framework.Default.App.Modules.Resource;
@@ -36,6 +37,9 @@ namespace Line.Framework.Default.App.Modules.UI
         private InputManager pointerSource;
         private MouseHandler pointerMouse;
         private TouchHandler pointerTouch;
+
+        // 应用线程投递的 Context 写入（UIContext 是不加锁的渲染线程数据，必须在渲染线程落地）。
+        private readonly ConcurrentQueue<Action> pendingContextOps = new();
 
         /// <summary>
         /// 输入门面 —— <b>由 <see cref="InputModule"/> 创建并持有</b>，这里只是转发，
@@ -233,6 +237,10 @@ namespace Line.Framework.Default.App.Modules.UI
         /// <b>幂等，可在模块顺序确定后重复调用</b>：<c>ResourceModule.Init</c> 在
         /// UI 模块之后挂载时也会反过来调它（模块先后不定）。
         /// </para>
+        /// <para>
+        /// 注意：<c>ResourceModule.Init</c> 是在它自己注册进模块表<b>之前</b>跑的，
+        /// 那里不能靠本方法反查（会查不到），应直接调 <see cref="BindResourceProvider"/>。
+        /// </para>
         /// </summary>
         public void BindContextServices()
         {
@@ -244,7 +252,45 @@ namespace Line.Framework.Default.App.Modules.UI
                 && rm.Inited
                 && rm.Resource != null
             )
-                Root.Context.Set<IResourceProvider>(rm.Resource);
+                BindResourceProvider(rm.Resource);
+        }
+
+        /// <summary>
+        /// 把资源提供者挂到 <see cref="Root"/> 的 Context（以 <see cref="IResourceProvider"/> 为键）。
+        /// <para>
+        /// <b>写入会排到渲染线程</b>（下一个 <see cref="RaiseRender"/> 开头执行）：
+        /// <see cref="UIContext"/> 是不加锁的渲染线程数据，而本方法在模块 Init/Dispose 时
+        /// 可能被应用线程调用 —— 在那边直接写会与控件在渲染线程上的查找竞争。
+        /// 因为 <see cref="RaiseRender"/> 在每帧合成前跑，所以控件本帧就能看到新值。
+        /// </para>
+        /// </summary>
+        public void BindResourceProvider(IResourceProvider provider)
+        {
+            if (Root == null || provider == null)
+                return;
+
+            var root = Root;
+            pendingContextOps.Enqueue(() => root.Context.Set<IResourceProvider>(provider));
+        }
+
+        /// <summary>
+        /// 摘掉之前用 <see cref="BindResourceProvider"/> 挂的提供者（只在 Context 里仍指向它时）。
+        /// 同样排到渲染线程执行。
+        /// </summary>
+        public void UnbindResourceProvider(IResourceProvider provider)
+        {
+            if (Root == null || provider == null)
+                return;
+
+            var root = Root;
+            pendingContextOps.Enqueue(() =>
+            {
+                if (
+                    root.Context.TryGet<IResourceProvider>(out var bound)
+                    && ReferenceEquals(bound, provider)
+                )
+                    root.Context.Remove<IResourceProvider>();
+            });
         }
 
         /// <summary>
@@ -392,6 +438,11 @@ namespace Line.Framework.Default.App.Modules.UI
         /// </summary>
         public void RaiseRender(double milliseconds)
         {
+            // 应用线程投递的 Context 写入（BindResourceProvider / UnbindResourceProvider）：
+            // UIContext 是不加锁的渲染线程数据，写入必须在这里落地。
+            while (pendingContextOps.TryDequeue(out var contextOp))
+                contextOp();
+
             // 输入来源可能被换过（Root.SourceIM）：每帧比对一次引用，换源即重连。
             SyncRootInput();
 

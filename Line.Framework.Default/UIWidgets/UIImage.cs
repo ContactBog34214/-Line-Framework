@@ -39,6 +39,9 @@ public class UIImage : UIWidget
     /// </summary>
     private IResourceLease _lease;
 
+    /// <summary>当前租约是从哪个提供者拿的（提供者变了要重拿，否则新提供者的纹理没被 pin）。</summary>
+    private IResourceProvider _leaseProvider;
+
     /// <summary>诊断日志去重（每实例只报一次）。</summary>
     private bool _reportedNoHandle;
     private bool _reportedError;
@@ -171,22 +174,36 @@ public class UIImage : UIWidget
         return TryGetContextCapability(out provider);
     }
 
-    /// <summary>让租约与当前 <see cref="TextureId"/> 保持一致。</summary>
+    /// <summary>
+    /// 让租约与当前（提供者 + <see cref="TextureId"/>）保持一致。
+    /// <para>
+    /// 租约身份包含提供者：同一个 TextureId 换了一个提供者解析（换根 / Context 改了），
+    /// 旧租约管的是旧提供者的资源，必须重新向新提供者拿。
+    /// </para>
+    /// </summary>
     private void SyncLease(IResourceProvider provider)
     {
-        if (_lease != null && string.Equals(_lease.Id, _textureId, StringComparison.Ordinal))
+        if (
+            _lease != null
+            && ReferenceEquals(_leaseProvider, provider)
+            && string.Equals(_lease.Id, _textureId, StringComparison.Ordinal)
+        )
             return;
 
         ReleaseLease();
 
         if (!string.IsNullOrEmpty(_textureId))
+        {
             _lease = provider.AcquireLease(_textureId);
+            _leaseProvider = provider;
+        }
     }
 
     private void ReleaseLease()
     {
         _lease?.Dispose();
         _lease = null;
+        _leaseProvider = null;
     }
 
     /// <inheritdoc/>

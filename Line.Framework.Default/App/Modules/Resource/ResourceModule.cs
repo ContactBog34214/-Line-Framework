@@ -88,10 +88,11 @@ namespace Line.Framework.Default.App.Modules.Resource
                 audio.TryRegisterResourceType();
 
             // 把资源管理器作为 Context 能力挂到 UI 根容器（控件从 Context 取，不再构造注入）。
-            // UI 模块先于本模块 Init（常见顺序）时它拿不到 Resource，这里补报一次；
+            // ⚠️ 这里必须直接传 Resource：本模块此时还没被 AddModuleCore 注册进模块表，
+            // 走 UIModule.BindContextServices() 反查会查不到（常见顺序：UI 先于本模块）。
             // 反过来（本模块先 Init）时 UIModule.Init 自己会挂。
             if (TargetApplication.TryGetModule<UIModule>(out var ui) && ui.Inited)
-                ui.BindContextServices();
+                ui.BindResourceProvider(Resource);
 
             if (!RegisterDefaultTypes)
                 return;
@@ -109,14 +110,13 @@ namespace Line.Framework.Default.App.Modules.Resource
         {
             // 把之前挂到 UI 根 Context 的能力摘掉，避免 Context 里留下已释放的 ResourceManager。
             // （此时本模块已从应用的模块表里摸除，但 UIModule 还在，查得到。）
+            // 摘除同样排到渲染线程执行（见 UIModule.UnbindResourceProvider）。
             if (
                 TargetApplication != null
                 && TargetApplication.TryGetModule<UIModule>(out var ui)
-                && ui.Root != null
-                && ui.Root.Context.TryGet<IResourceProvider>(out var bound)
-                && ReferenceEquals(bound, Resource)
+                && ui.Inited
             )
-                ui.Root.Context.Remove<IResourceProvider>();
+                ui.UnbindResourceProvider(Resource);
 
             // 先摘掉封送通道：否则定时器可能在拆除期间又投一批释放进来，
             // 而那时我们正在整体释放。

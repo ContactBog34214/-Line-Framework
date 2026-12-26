@@ -466,12 +466,14 @@ void main()
         // 内嵌的 _label 是个没挂在容器上的独立 UIText（ParentContainer 为 null），
         // 自己看不到本控件的 Context —— 在这里把解析到的资源提供者转交给它
         // （每帧重新解析，跟着 Context 的变化走；构造注入的显式覆盖则不覆盖）。
-        if (
-            !labelHasExplicitProvider
-            && TryGetContextCapability(out IResourceProvider provider)
-            && !ReferenceEquals(_label.ResourceProvider, provider)
-        )
-            _label.ResourceProvider = provider;
+        // 取不到时 ContextCapabilities 已记过警告（每种能力一次），此时 provider 为 null，
+        // 要把标签的旧提供者也清掉 —— 否则它会继续用上下文外的（甚至已释放的）资源管理器。
+        if (!labelHasExplicitProvider)
+        {
+            TryGetContextCapability(out IResourceProvider provider);
+            if (!ReferenceEquals(_label.ResourceProvider, provider))
+                _label.ResourceProvider = provider;
+        }
 
         bool enableMark = EnableMark.Value;
         bool enableBaseline = EnableBaseline.Value;

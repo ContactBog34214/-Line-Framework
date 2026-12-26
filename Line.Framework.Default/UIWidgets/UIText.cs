@@ -377,12 +377,35 @@ public sealed class UIText : UIWidget, ITextFontProvider
         return null;
     }
 
-    private Font TryGetFont(string id)
+    /// <summary>
+    /// 上次解析到的资源提供者。用于检测「换了提供者」并清掉旧的字形缓存
+    /// （缓存里的 <see cref="Font"/> 属于旧提供者，旧提供者被释放后就失效了）。
+    /// </summary>
+    private IResourceProvider cacheProvider;
+
+    /// <summary>
+    /// 解析当前资源提供者：显式提供者优先，否则从所属容器的 Context 取
+    /// （取不到时 <see cref="ContextCapabilities"/> 已记过警告，返回 null）。
+    /// </summary>
+    private IResourceProvider ResolveProvider()
     {
-        // 显式提供者优先；否则从所属容器的 Context 取（取不到时 ContextCapabilities 已记过警告）。
-        // 没有提供者时返回 null：上层会按「没有可用字体」处理（不渲染 + 重试）。
         IResourceProvider provider = ResourceProvider;
         if (provider == null && !TryGetContextCapability(out provider))
+            provider = null;
+
+        if (!ReferenceEquals(provider, cacheProvider))
+        {
+            cacheProvider = provider;
+            _charCache.Clear();
+        }
+
+        return provider;
+    }
+
+    private Font TryGetFont(string id)
+    {
+        var provider = ResolveProvider();
+        if (provider == null)
             return null;
 
         try
