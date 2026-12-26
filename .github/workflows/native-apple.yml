@@ -45,6 +45,9 @@ jobs:
             echo "$f -> $archs"
             echo "$archs" | grep -q x86_64
             echo "$archs" | grep -q arm64
+            echo "--- build version ---"
+            vtool -show-build "$f"
+            vtool -show-build "$f" | grep -q "minos 11.0"
           done
 
           xcf=Line.Framework.Default/nativeLibs/ios/lf_audio.xcframework

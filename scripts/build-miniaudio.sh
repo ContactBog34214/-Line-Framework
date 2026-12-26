@@ -187,8 +187,11 @@ build_target() {
         osx-x64|osx-arm64)
             # 两个 osx 目标都出同一份 universal fat dylib（x86_64 + arm64），各放一份到自己的 RID 目录。
             # -DMA_NO_RUNTIME_LINKING：直接链框架（默认运行时 dlopen 过不了 Apple 公证）。
+            # 必须显式给 macOS 部署目标：不写就取 SDK 默认值（新 SDK 会写成 minos 26.0，
+            # 老 macOS 上直接加载失败）。arm64 最低就是 macOS 11（Big Sur）。
+            local macos_min="${MACOS_MIN:-11.0}"
             OUT="$OUT_DIR/liblf_audio.dylib"
-            FLAGS=(-O2 -fPIC -dynamiclib -arch x86_64 -arch arm64 -DMA_NO_RUNTIME_LINKING)
+            FLAGS=(-O2 -fPIC -dynamiclib -arch x86_64 -arch arm64 -mmacosx-version-min="$macos_min" -DMA_NO_RUNTIME_LINKING)
             LIBS=(-lpthread -lm -framework CoreFoundation -framework CoreAudio -framework AudioToolbox)
             if [ -n "${CC:-}" ]; then
                 # shellcheck disable=SC2206
