@@ -93,8 +93,11 @@ public class UIImage : UIWidget
 
         // 没有资源提供者：警告已由 ContextCapabilities 记过（每种能力只一次）。
         // 本帧不渲染，并置 ContentIncomplete 让下一帧重试 —— 之后 Context 补上就能恢复。
+        // 旧提供者的租约要在这里放掉：已经没有缓存顶点在采样它了，
+        // 不放就是白白 pin 住那张纹理（自动回收永远收不了）。
         if (!TryResolveProvider(out var provider))
         {
+            ReleaseLease();
             ContentIncomplete = true;
             return;
         }

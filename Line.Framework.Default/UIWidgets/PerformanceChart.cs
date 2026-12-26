@@ -477,7 +477,13 @@ void main()
         {
             TryGetContextCapability(out IResourceProvider provider);
             if (!ReferenceEquals(_label.ResourceProvider, provider))
+            {
                 _label.ResourceProvider = provider;
+
+                // 刻度顶点缓存里烘进了旧提供者的字形顶点，而 DecorKey 不含提供者身份：
+                // 不把缓存作废的话，换完提供者还会接着用旧字形的顶点。
+                _decorValid = false;
+            }
         }
 
         bool enableBaseline = EnableBaseline.Value;

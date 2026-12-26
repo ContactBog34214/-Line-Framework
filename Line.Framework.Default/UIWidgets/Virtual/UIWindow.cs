@@ -1144,14 +1144,29 @@ void main()
     protected override void OnAttached()
     {
         base.OnAttached();
-        Root.Context.Fallback = ParentContainer?.Context;
+
+        var fallback = ParentContainer?.Context;
+        if (ReferenceEquals(Root.Context.Fallback, fallback))
+            return;
+
+        // 回退换了一个环境（首次挂载 / 换父）：内部 Root 的缓存可能来自旧环境（旧提供者），
+        // 必须失效重建。
+        Root.Context.Fallback = fallback;
+        Root.InvalidateContentSubtree();
     }
 
     /// <inheritdoc/>
     protected override void OnDetached()
     {
         // 回退链里存的是父容器的 Context：摘下来后必须断掉，否则旧环境泄漏。
-        Root.Context.Fallback = null;
+        // 窗口脱离父树后仍可能被渲染（不可见的窗口也会跑嵌套渲染），
+        // 所以同样要让内部 Root 的缓存失效，不能继续用旧环境建的顶点。
+        if (Root.Context.Fallback != null)
+        {
+            Root.Context.Fallback = null;
+            Root.InvalidateContentSubtree();
+        }
+
         base.OnDetached();
     }
 

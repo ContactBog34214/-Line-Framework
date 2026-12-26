@@ -160,8 +160,24 @@ public sealed class UIText : UIWidget, ITextFontProvider
     /// 宿主控件（<see cref="PerformanceChart"/>）内嵌的 <see cref="UIText"/> 没挂在容器上
     /// （<c>ParentContainer</c> 为 null），拿不到 Context，需要由宿主把解析到的提供者转交给它。
     /// </para>
+    /// <para>
+    /// 换提供者（引用变了）会让本控件的内容缓存失效：已排好的字形顶点属于旧提供者，
+    /// 不重排的话换完还是显旧字。
+    /// </para>
     /// </summary>
-    public IResourceProvider ResourceProvider { get; set; }
+    public IResourceProvider ResourceProvider
+    {
+        get => resourceProvider;
+        set
+        {
+            if (ReferenceEquals(resourceProvider, value))
+                return;
+            resourceProvider = value;
+            InvalidateContent();
+        }
+    }
+
+    private IResourceProvider resourceProvider;
 
     /// <summary>当前使用的排版器（诊断/替换用）。</summary>
     public ITextLayout Layout => _layout;
