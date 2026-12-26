@@ -494,6 +494,9 @@ public class UIContainer : UIWidget
             view.HasClip = false;
         }
 
+        SelfHasClip = false;
+        SelfClipRect = default;
+
         _layoutContext.Container = this;
         _layoutContext.ContainerSize = size;
         _layoutContext.ContentRect = new UIRect(Vector2.Zero, size);
@@ -830,6 +833,51 @@ public class UIContainer : UIWidget
 
     #region 命中测试
 
+    private readonly List<Func<Vector2, UIWidget, bool>> hitTestFilters = [];
+
+    /// <summary>
+    /// 命中检测的追加条件（检测流程）：<c>+= lambda</c> 添加、<c>-= lambda</c> 删除。
+    /// <para>
+    /// 每个候选命中在返回前依次调用这些回调；任一返回 <c>false</c> 就把这次候选作废，
+    /// HitTest 当作没命中、继续找下一个候选（兄弟 / 更下层），不会返回被否决的控件。
+    /// </para>
+    /// <para>
+    /// 回调参数：<c>point</c> 是<b>本容器坐标系</b>下的待测点，<c>widget</c> 是候选控件
+    /// （可能是嵌套容器里的子控件，也可能是本容器自身）。嵌套容器自己的过滤器收到的
+    /// 是它自己坐标系下的点。
+    /// </para>
+    /// </summary>
+    public event Func<Vector2, UIWidget, bool> HitTestFilter
+    {
+        add
+        {
+            if (value != null)
+                hitTestFilters.Add(value);
+        }
+        remove
+        {
+            if (value != null)
+                hitTestFilters.Remove(value);
+        }
+    }
+
+    /// <summary>本容器自身是否被裁剪（<see cref="UIClipItem"/> 写入；自身命中也要受裁剪约束）。</summary>
+    internal bool SelfHasClip { get; set; }
+
+    /// <summary>本容器自身的裁剪矩形（本容器空间）。</summary>
+    internal UIRect SelfClipRect { get; set; }
+
+    /// <summary>依次执行本容器的命中过滤器：全部通过才返回 true。</summary>
+    private bool PassesHitTest(Vector2 point, UIWidget widget)
+    {
+        for (int i = 0; i < hitTestFilters.Count; i++)
+        {
+            if (!hitTestFilters[i](point, widget))
+                return false;
+        }
+        return true;
+    }
+
     /// <summary>
     /// 在<b>本容器坐标系</b>里做命中测试，返回最上层的被命中控件。
     /// <para>
@@ -876,6 +924,8 @@ public class UIContainer : UIWidget
                 var inner = container.HitTest(local, out var innerView);
                 if (inner != null)
                 {
+                    if (!PassesHitTest(point, inner))
+                        continue;
                     hitView = innerView;
                     return inner;
                 }
@@ -885,6 +935,9 @@ public class UIContainer : UIWidget
                     continue;
 
                 if (!container.HitTest(local, view.HitRect.Size))
+                    continue;
+
+                if (!PassesHitTest(point, container))
                     continue;
 
                 hitView = view;
@@ -898,6 +951,9 @@ public class UIContainer : UIWidget
             if (!widget.HitTest(local, view.HitRect.Size))
                 continue;
 
+            if (!PassesHitTest(point, widget))
+                continue;
+
             hitView = view;
             return widget;
         }
@@ -908,7 +964,14 @@ public class UIContainer : UIWidget
         if (!includeSelf || TouchMode != TouchMode.All)
             return null;
 
+        // 自身命中同样受裁剪约束（在裁剪框外不算点到自己）
+        if (SelfHasClip && !SelfClipRect.Contains(point))
+            return null;
+
         if (!HitTest(point, _selfView.Rect.Size))
+            return null;
+
+        if (!PassesHitTest(point, this))
             return null;
 
         hitView = _selfView;

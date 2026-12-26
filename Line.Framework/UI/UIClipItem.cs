@@ -87,6 +87,15 @@ public sealed class UIClipItem : PipelineItem<LayoutContext>
             view.HasClip = true;
         }
 
+        // 容器自身命中（TouchMode.All）也要受裁剪约束
+        if (ctx.Container != null)
+        {
+            ctx.Container.SelfClipRect = ctx.Container.SelfHasClip
+                ? ctx.Container.SelfClipRect.Intersect(clip)
+                : clip;
+            ctx.Container.SelfHasClip = true;
+        }
+
         return true;
     }
 }
