@@ -198,12 +198,14 @@ IAudioSystem（根：相当于 IGraphicsDevice）
 
 - 选型理由：MIT-0/public domain，可商用无费用；单文件 C；自带解码器；可跨平台（PulseAudio/ALSA/JACK 等）；
   可接 PipeWire（pulse 兼容）。BASS/ManagedBass 彻底移除。
-- 原生库：`Audio/Native/miniaudio.h`（v0.11.22 单头文件）+ `Audio/Native/lf_audio_native.c`（扁平的 C 薄封装，
-  只暴露指针/标量接口，避免跨 P/Invoke 传 miniaudio 大结构体）；`scripts/build-miniaudio.sh` 编译出
-  当前平台的原生库（Linux `liblf_audio.so` / macOS `liblf_audio.dylib` / Windows `lf_audio.dll`）——
+- 原生库：`Audio/Native/lf_audio_native.c`（扁平的 C 薄封装，
+  只暴露指针/标量接口，避免跨 P/Invoke 传 miniaudio 大结构体）——仓库里只有这份 9KB 的 C；
+  上游单头文件 `miniaudio.h`（v0.11.22，约 4MB）**不入库**：`scripts/build-miniaudio.sh` 首次构建时
+  按固定上游 tag（`mackron/miniaudio@0.11.22`）拉取并校验 SHA-256，缓存在 `Audio/Native/miniaudio.h`（gitignore）。
+  脚本编译出当前平台的原生库（Linux `liblf_audio.so` / macOS `liblf_audio.dylib` / Windows `lf_audio.dll`）——
   `Line.Framework.Default.csproj` 里的 `BuildMiniaudioNative` 目标在 **BeforeBuild** 自动调用它
   （源码/头文件/脚本更新或产物不存在时重编），并通过 Content（含 Pack runtime 路径）随输出/包分发；
-  产物被 gitignore，不入库。
+  产物与缓存的头文件都被 gitignore，不入库。
 - C# 侧：`MiniaudioNative`（P/Invoke）、`MiniaudioDecodeStream`（增量解码会话：按需解一块并追加进
   `MemoryStream`，对应 `CreateChannel(Stream/byte[])` 返回的 `MiniaudioFileChannel`；文件路径用
   `MiniaudioAudioSystem.CreateChannel(string path)`）、
