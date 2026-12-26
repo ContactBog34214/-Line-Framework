@@ -50,6 +50,15 @@ public interface IHost
     bool EnableMouseRelative { get; set; }
 
     /// <summary>
+    /// 把系统光标移到指定位置（窗口逻辑坐标，与 <see cref="Size"/> 同一空间，左上原点）。
+    /// <para>
+    /// 默认空实现：不支持的宿主（没有系统光标，或后端不支持）什么都不做 ——
+    /// 写 <c>IMouse.Position</c> 时只会更新处理器里的位置，外部无反应。
+    /// </para>
+    /// </summary>
+    void SetCursorPosition(Vector2 position) { }
+
+    /// <summary>
     /// 输入事件流。<see cref="InputManager"/> 订阅它。
     /// <para>
     /// <b>序列语义</b>：不可丢、必须保序（与窗口状态事件的「最新值」语义相反）。

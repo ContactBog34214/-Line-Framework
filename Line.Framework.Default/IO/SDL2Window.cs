@@ -541,6 +541,22 @@ public sealed class SDL2Window : ISdl2Window
         ApplyCursorState(capture);
     }
 
+    /// <summary>
+    /// 把系统光标移到窗口内的指定位置（窗口逻辑坐标）。
+    /// <para>SDL2 的 <c>SDL_WarpMouseInWindow</c> 取整数坐标，这里四舍五入。</para>
+    /// </summary>
+    public void SetCursorPosition(Vector2 position)
+    {
+        if (window == nint.Zero)
+            return;
+
+        S2.SDL_WarpMouseInWindow(
+            window,
+            (int)MathF.Round(position.X),
+            (int)MathF.Round(position.Y)
+        );
+    }
+
     private void ApplyCursorState(bool? pendingRelative = null)
     {
         var relative = pendingRelative ?? (S2.SDL_GetRelativeMouseMode() == S2.SDL_bool.SDL_TRUE);

@@ -14,7 +14,7 @@ namespace Line.Framework.Default.IO.Input;
 public class MouseState : InputHandler, IMouse
 {
     /// <summary>光标绝对位置。</summary>
-    public Vector2 Position { get; set; } = new();
+    public virtual Vector2 Position { get; set; } = new();
 
     /// <summary>滚轮增量。</summary>
     public Vector2 WheelDelta { get; set; } = new();
@@ -43,6 +43,15 @@ public class MouseHandler : MouseState
     /// <summary>当前指针事件是否由触摸转换而来。</summary>
     public bool IsPointerTouch { get; internal set; }
 
+    /// <summary>
+    /// 能接收「宿主级光标操作」（相对鼠标模式、移动系统光标）的宿主。
+    /// <para>
+    /// 默认就是本处理器的 <see cref="InputHandler.Host"/>；UI 处理器自己的
+    /// 管理器没有宿主，沿根链拿（见 <c>UIInputManager.Host</c>）。
+    /// </para>
+    /// </summary>
+    protected virtual IHost CursorHost => Host;
+
     private bool lockCursor;
 
     /// <summary>
@@ -56,12 +65,38 @@ public class MouseHandler : MouseState
     /// </summary>
     public virtual bool LockCursor
     {
-        get => Host is { } host ? host.EnableMouseRelative : lockCursor;
+        get => CursorHost is { } host ? host.EnableMouseRelative : lockCursor;
         set
         {
             lockCursor = value;
-            if (Host is { } host && host.EnableMouseRelative != value)
+            if (CursorHost is { } host && host.EnableMouseRelative != value)
                 host.EnableMouseRelative = value;
+        }
+    }
+
+    /// <summary>
+    /// 光标位置（绝对）。<b>写入会请宿主把系统光标移过去</b>
+    /// （<see cref="IHost.SetCursorPosition"/>，坐标按宿主的 <see cref="IHost.Scale"/> 换算回去）。
+    /// <para>
+    /// 宿主没有实现移动光标的能力（默认空实现）时，写入只更新本处理器的位置，外部无反应。
+    /// </para>
+    /// <para>
+    /// 事件驱动的位置更新（<see cref="OnMotion"/> / <see cref="OnButton"/>）写的是
+    /// <see cref="MouseState.Position"/>，不会反过来移动系统光标。
+    /// </para>
+    /// </summary>
+    public override Vector2 Position
+    {
+        get => base.Position;
+        set
+        {
+            base.Position = value;
+
+            if (CursorHost is { } host)
+            {
+                float scale = host.Scale > 0f ? host.Scale : 1f;
+                host.SetCursorPosition(value / scale);
+            }
         }
     }
 
@@ -127,7 +162,7 @@ public class MouseHandler : MouseState
             Vector2 position = MapPosition(e.Position) * scale;
             if (position != Position)
             {
-                Position = position;
+                base.Position = position;
                 CursorMove?.Invoke(this);
             }
         }
@@ -170,7 +205,7 @@ public class MouseHandler : MouseState
         if (next == Position)
             return;
 
-        Position = next;
+        base.Position = next;
         MouseMove?.Invoke(this);
         CursorMove?.Invoke(this);
     }

@@ -195,6 +195,14 @@ public interface IWindow : IDisposable, IName
     void ApplyMouseCapture(bool capture);
 
     /// <summary>
+    /// 把系统光标移到窗口内的指定位置（窗口逻辑坐标，左上原点）。
+    /// <para>
+    /// 默认空实现：不支持的实现（或没有系统光标的窗口，例如嵌套窗口）什么都不做。
+    /// </para>
+    /// </summary>
+    void SetCursorPosition(Vector2 position) { }
+
+    /// <summary>
     /// 尺寸变化。
     /// <para>
     /// <b>无参</b>：处理器自己读 <see cref="Size"/> / <see cref="PixelSize"/>。

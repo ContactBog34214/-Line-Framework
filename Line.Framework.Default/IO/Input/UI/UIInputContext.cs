@@ -58,6 +58,16 @@ public sealed class UIInputContext
         return Vector2.Transform(screenPoint, inverse);
     }
 
+    /// <summary>本控件局部坐标 → UI 空间的全局坐标（<see cref="ToLocal"/> 的逆变换）。</summary>
+    public Vector2 ToScreen(Vector2 localPoint)
+    {
+        var view = Owner.ParentContainer?.FindView(Owner);
+        if (view == null)
+            return localPoint;
+
+        return Vector2.Transform(localPoint, view.Matrix);
+    }
+
     /// <summary>方向/增量映射：只跟随旋转与缩放，不叠加平移。</summary>
     public Vector2 ToLocalDirection(Vector2 direction)
     {
