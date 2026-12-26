@@ -31,7 +31,6 @@ public enum Alignment
 /// </summary>
 public sealed class UIText : UIWidget, ITextFontProvider
 {
-    private readonly ResourceManager _rm;
     private readonly ConcurrentDictionary<string, Font> _charCache = new();
 
     /// <summary>断行/对齐/度量都在 Core 的排版器里，控件只负责提供字体与写顶点。</summary>
@@ -140,17 +139,45 @@ public sealed class UIText : UIWidget, ITextFontProvider
     /// <inheritdoc/>
     public override bool CanScale => true;
 
-    /// <param name="manager">字体资源。</param>
+    /// <param name="manager">
+    /// 资源管理器（显式覆盖）；<c>null</c>（默认）= 从所属容器的 Context 取
+    /// <see cref="IResourceProvider"/>（由 <c>ResourceModule</c> 挂到 UI 根）。
+    /// </param>
     /// <param name="layout">
     /// 排版器；null 使用 Core 的 <see cref="DefaultTextLayout"/>。
     /// 新后端/无头校验可注入自己的实现。
     /// </param>
-    public UIText(ResourceManager manager, ITextLayout layout = null)
+    public UIText(ResourceManager manager = null, ITextLayout layout = null)
     {
-        _rm = manager ?? throw new ArgumentNullException(nameof(manager));
+        ResourceProvider = manager;
         _layout = layout ?? new DefaultTextLayout();
         _text.OnChange += HandleTextChanged;
     }
+
+    /// <summary>
+    /// 显式指定的资源提供者（构造注入 / 宿主设置）；为 <c>null</c> 时从 Context 取。
+    /// <para>
+    /// 宿主控件（<see cref="PerformanceChart"/>）内嵌的 <see cref="UIText"/> 没挂在容器上
+    /// （<c>ParentContainer</c> 为 null），拿不到 Context，需要由宿主把解析到的提供者转交给它。
+    /// </para>
+    /// <para>
+    /// 换提供者（引用变了）会让本控件的内容缓存失效：已排好的字形顶点属于旧提供者，
+    /// 不重排的话换完还是显旧字。
+    /// </para>
+    /// </summary>
+    public IResourceProvider ResourceProvider
+    {
+        get => resourceProvider;
+        set
+        {
+            if (ReferenceEquals(resourceProvider, value))
+                return;
+            resourceProvider = value;
+            InvalidateContent();
+        }
+    }
+
+    private IResourceProvider resourceProvider;
 
     /// <summary>当前使用的排版器（诊断/替换用）。</summary>
     public ITextLayout Layout => _layout;
@@ -366,11 +393,40 @@ public sealed class UIText : UIWidget, ITextFontProvider
         return null;
     }
 
+    /// <summary>
+    /// 上次解析到的资源提供者。用于检测「换了提供者」并清掉旧的字形缓存
+    /// （缓存里的 <see cref="Font"/> 属于旧提供者，旧提供者被释放后就失效了）。
+    /// </summary>
+    private IResourceProvider cacheProvider;
+
+    /// <summary>
+    /// 解析当前资源提供者：显式提供者优先，否则从所属容器的 Context 取
+    /// （取不到时 <see cref="ContextCapabilities"/> 已记过警告，返回 null）。
+    /// </summary>
+    private IResourceProvider ResolveProvider()
+    {
+        IResourceProvider provider = ResourceProvider;
+        if (provider == null && !TryGetContextCapability(out provider))
+            provider = null;
+
+        if (!ReferenceEquals(provider, cacheProvider))
+        {
+            cacheProvider = provider;
+            _charCache.Clear();
+        }
+
+        return provider;
+    }
+
     private Font TryGetFont(string id)
     {
+        var provider = ResolveProvider();
+        if (provider == null)
+            return null;
+
         try
         {
-            return _rm.GetResource<Font>(id).GetAwaiter().GetResult();
+            return provider.GetResource<Font>(id).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {

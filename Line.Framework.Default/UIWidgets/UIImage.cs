@@ -15,11 +15,16 @@ namespace Line.Framework.Default.UIWidgets;
 /// </summary>
 public class UIImage : UIWidget
 {
-    private readonly ResourceManager _rm;
+    /// <summary>
+    /// 显式指定的资源提供者（构造注入）；<c>null</c> 时从所属容器的 Context 取
+    /// <see cref="IResourceProvider"/>（由 <c>ResourceModule</c> 挂到 UI 根）。
+    /// </summary>
+    private readonly IResourceProvider _providerOverride;
 
-    public UIImage(ResourceManager manager)
+    /// <param name="manager">资源管理器；<c>null</c>（默认）= 从 Context 取。</param>
+    public UIImage(ResourceManager manager = null)
     {
-        _rm = manager ?? throw new ArgumentNullException(nameof(manager));
+        _providerOverride = manager;
     }
 
     private string _textureId = "";
@@ -32,7 +37,10 @@ public class UIImage : UIWidget
     /// 而缓存顶点还在采样它 —— 表现为图片突然消失 / 闪烁。
     /// </para>
     /// </summary>
-    private ResourceManager.ResourceLease _lease;
+    private IResourceLease _lease;
+
+    /// <summary>当前租约是从哪个提供者拿的（提供者变了要重拿，否则新提供者的纹理没被 pin）。</summary>
+    private IResourceProvider _leaseProvider;
 
     /// <summary>诊断日志去重（每实例只报一次）。</summary>
     private bool _reportedNoHandle;
@@ -76,21 +84,36 @@ public class UIImage : UIWidget
     /// <inheritdoc/>
     protected override void BuildContent(IVertexWriter writer, Vector2 size)
     {
+        if (string.IsNullOrEmpty(_textureId))
+        {
+            ReleaseLease();
+            writer.Quad(Vector2.Zero, size, BackgroundColor.Value);
+            return;
+        }
+
+        // 没有资源提供者：警告已由 ContextCapabilities 记过（每种能力只一次）。
+        // 本帧不渲染，并置 ContentIncomplete 让下一帧重试 —— 之后 Context 补上就能恢复。
+        // 旧提供者的租约要在这里放掉：已经没有缓存顶点在采样它了，
+        // 不放就是白白 pin 住那张纹理（自动回收永远收不了）。
+        if (!TryResolveProvider(out var provider))
+        {
+            ReleaseLease();
+            ContentIncomplete = true;
+            return;
+        }
+
         // 内容缓存存活期间持有纹理租约，防止自动回收把仍在引用的
         // ResourceSet 释放掉。TextureId 变化时在下一轮构建里换租约。
-        SyncLease();
+        SyncLease(provider);
 
         writer.Quad(Vector2.Zero, size, BackgroundColor.Value);
-
-        if (string.IsNullOrEmpty(_textureId))
-            return;
 
         // 同 UIText：不能用 ResourceIsLoaded 当门禁（Create 只登记流，
         // 装载由 GetResource 触发）。直接取，取不到就下一帧重试。
         ResourceSetArg arg;
         try
         {
-            arg = _rm.GetResource<ResourceSetArg>(_textureId).GetAwaiter().GetResult();
+            arg = provider.GetResource<ResourceSetArg>(_textureId).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
@@ -139,24 +162,57 @@ public class UIImage : UIWidget
         writer.Quad(Vector2.Zero, size, Color.Value, resourceSet);
     }
 
-    /// <summary>让租约与当前 <see cref="TextureId"/> 保持一致。</summary>
-    private void SyncLease()
+    /// <summary>
+    /// 解析资源提供者：构造注入的覆盖优先，否则从 Context 取
+    /// （取不到时 <see cref="ContextCapabilities"/> 已记过一次性警告）。
+    /// </summary>
+    private bool TryResolveProvider(out IResourceProvider provider)
     {
-        if (_lease != null && string.Equals(_lease.Id, _textureId, StringComparison.Ordinal))
+        if (_providerOverride != null)
+        {
+            provider = _providerOverride;
+            return true;
+        }
+
+        return TryGetContextCapability(out provider);
+    }
+
+    /// <summary>
+    /// 让租约与当前（提供者 + <see cref="TextureId"/>）保持一致。
+    /// <para>
+    /// 租约身份包含提供者：同一个 TextureId 换了一个提供者解析（换根 / Context 改了），
+    /// 旧租约管的是旧提供者的资源，必须重新向新提供者拿。
+    /// </para>
+    /// </summary>
+    private void SyncLease(IResourceProvider provider)
+    {
+        if (
+            _lease != null
+            && ReferenceEquals(_leaseProvider, provider)
+            && string.Equals(_lease.Id, _textureId, StringComparison.Ordinal)
+        )
             return;
 
-        _lease?.Dispose();
-        _lease = null;
+        ReleaseLease();
 
         if (!string.IsNullOrEmpty(_textureId))
-            _lease = _rm.AcquireLease(_textureId);
+        {
+            _lease = provider.AcquireLease(_textureId);
+            _leaseProvider = provider;
+        }
+    }
+
+    private void ReleaseLease()
+    {
+        _lease?.Dispose();
+        _lease = null;
+        _leaseProvider = null;
     }
 
     /// <inheritdoc/>
     public override void Dispose()
     {
-        _lease?.Dispose();
-        _lease = null;
+        ReleaseLease();
 
         base.Dispose();
         GC.SuppressFinalize(this);

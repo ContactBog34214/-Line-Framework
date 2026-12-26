@@ -48,11 +48,12 @@ public class UIInput : UIContainer
 
     private readonly List<(Vector2 position, Vector2 size)> _pendingRects = [];
 
-    public UIInput(ResourceManager manager)
+    /// <param name="manager">
+    /// 资源管理器（显式覆盖，转交给内部的 <see cref="UIText"/>）；
+    /// <c>null</c>（默认）= 从所属容器的 Context 取。
+    /// </param>
+    public UIInput(ResourceManager manager = null)
     {
-        if (manager == null)
-            throw new ArgumentNullException(nameof(manager));
-
         // 三层子项都不参与命中：点击由输入框自己处理（见 OnCursorDown），
         // 让子项吃掉点击只会把事件绕一圈又回来。
         _selection = new UIBox { Name = "Selection", TouchMode = TouchMode.None };
