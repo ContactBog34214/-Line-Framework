@@ -84,6 +84,9 @@
     构建本工程时自动编译（scripts/build-miniaudio.sh），产物随输出复制（Link 到输出根目录，
     P/Invoke 的库名 "lf_audio" 会自动探测 liblf_audio.so / liblf_audio.dylib / lf_audio.dll）。
     源码/头文件/脚本任一更新会触发重编；产物不存在时也会编译。
+
+    Audio/Native/miniaudio.h（约 4MB）与编译产物都不进仓库（.gitignore）：
+    脚本首次构建时按固定上游 tag + SHA-256 拉取到 Audio/Native/miniaudio.h 并缓存。
   -->
   <PropertyGroup>
     <MiniaudioNativeDir>$(MSBuildProjectDirectory)/Audio/Native</MiniaudioNativeDir>
