@@ -28,6 +28,45 @@ public class UIMouseHandler : MouseHandler
 
     public UIInputContext UI => ui;
 
+    /// <summary>
+    /// 本级管理器没有宿主（<c>new InputManager()</c>），窗口级光标操作
+    /// （相对鼠标模式、移动光标）走根链上的宿主。
+    /// </summary>
+    protected override IHost CursorHost => ui.Manager.Host;
+
+    /// <summary>只有所属控件（或其后代）在焦点链上时才允许锁定光标；
+    /// 未聚焦时写 <c>true</c> 是无操作（<c>false</c> 始终可以写，用来解锁）。</summary>
+    public override bool LockCursor
+    {
+        get => base.LockCursor;
+        set
+        {
+            if (value && !ui.IsOwnerFocused)
+                return;
+            base.LockCursor = value;
+        }
+    }
+
+    /// <summary>
+    /// 写 <see cref="MouseHandler.Position"/>：
+    /// <list type="bullet">
+    /// <item>只有所属控件（或其后代）在焦点链上才生效，未聚焦时写入是无操作；</item>
+    /// <item>传入值是<b>本控件的局部坐标</b>，先换算成 UI 空间的全局绝对坐标再交给基类
+    ///       （由基类请求宿主把系统光标移过去）。</item>
+    /// </list>
+    /// </summary>
+    public override Vector2 Position
+    {
+        get => base.Position;
+        set
+        {
+            if (!ui.IsOwnerFocused)
+                return;
+
+            base.Position = ui.ToScreen(value);
+        }
+    }
+
     protected override bool AcceptEvent(IWindowEvent evt)
     {
         if (ui.IsOwnerFocused || AnyButtonDown)

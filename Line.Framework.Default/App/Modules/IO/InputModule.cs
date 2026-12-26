@@ -129,6 +129,15 @@ namespace Line.Framework.Default.App.Modules.IO
             }
         }
 
+        /// <summary>
+        /// <see cref="IHost.SetCursorPosition"/>：转发给窗口（窗口逻辑坐标）。
+        /// 窗口模块未就绪或窗口不支持时什么也不做。
+        /// </summary>
+        public void SetCursorPosition(Vector2 position)
+        {
+            windowModule?.Window?.SetCursorPosition(position);
+        }
+
         // 剪贴板是宿主平台的事 —— Core 的 InputManager 只做转发。
         // 默认后端用 SDL3 的系统剪贴板。
         public string GetClipboardText() => SDL3.SDL.GetClipboardText() ?? string.Empty;

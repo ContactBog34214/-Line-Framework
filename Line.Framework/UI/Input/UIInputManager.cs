@@ -35,6 +35,29 @@ public sealed class UIInputManager
     /// <summary>本级处理器表：注册、分发、RawEvent/OnUnknown 都在这里。</summary>
     public InputManager Manager { get; }
 
+    /// <summary>
+    /// 根级接入的宿主的宿主（沿 <see cref="Parent"/> 链找到接了根输入管理器的那一级）。
+    /// 没有接入、或根管理器本身没有宿主时为 <c>null</c>。
+    /// <para>
+    /// 本级 <see cref="Manager"/> 是无宿主的（UI 节点自己的管理器走
+    /// <c>new InputManager()</c>），UI 处理器想碰窗口级能力（相对鼠标、移光标）
+    /// 就得经过这里。
+    /// </para>
+    /// </summary>
+    public IHost Host
+    {
+        get
+        {
+            for (var m = this; m != null; m = m.Parent)
+            {
+                if (m.source != null)
+                    return m.source.Host;
+            }
+
+            return null;
+        }
+    }
+
     /// <summary>父级 UI 输入管理器；根节点为 <c>null</c>。</summary>
     public UIInputManager Parent { get; private set; }
 

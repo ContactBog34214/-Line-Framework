@@ -1181,6 +1181,21 @@ public sealed class SDL3Window : ISdl3Window
         });
     }
 
+    /// <summary>
+    /// 把系统光标移到窗口内的指定位置（窗口逻辑坐标）。
+    /// <para>
+    /// 走 <c>SDL_WarpMouseInWindow</c>：只在该窗口上生效，不会把光标挪到其他窗口；
+    /// 相对模式下也会产生一次相对位移事件（SDL 的默认行为）。
+    /// </para>
+    /// </summary>
+    public void SetCursorPosition(Vector2 position)
+    {
+        if (window == nint.Zero)
+            return;
+
+        RunOnWindowThread(() => SDL.WarpMouseInWindow(window, position.X, position.Y));
+    }
+
     private void ReleaseIconSurface()    {
         if (iconSurface == nint.Zero)
             return;
