@@ -128,9 +128,11 @@ miniaudio 0.11.22 文档（`miniaudio.h` §2）给的各平台前提：
 `scripts/build-miniaudio.sh [--target <rid>]`：不带参数 = 按 `uname` 探测宿主（保持现有行为、本地开发零感知）；
 带 `--target` 时按下表编，产物写 `Line.Framework.Default/nativeLibs/<rid>/native/`（入仓，供打包）。
 
-> **已实现（2026-12-26，分支 feat/miniaudio-cross-build）**：linux-x64、linux-arm64、win-x64、win-x86、
-> win-arm64、android-arm64、android-arm、android-x64 已编好收集进 `nativeLibs/`；`pack` 会全部作为
-> `runtimes/<rid>/native/` 进 NuGet。macOS 目标需要 Apple SDK（只能在 macOS 上编），iOS 未做。
+> **已实现（2026-12-26）**：linux-x64、linux-arm64、win-x64、win-x86、win-arm64、android-arm64、android-arm、
+> android-x64 已编好收集进 `nativeLibs/`；`pack` 会全部作为 `runtimes/<rid>/native/` 进 NuGet。
+> osx-x64/osx-arm64（universal fat dylib）与 iOS（xcframework）由 `.github/workflows/native-apple.yml`
+> 在 macos-latest 上编出，产物收在 `nativeLibs/osx-*`、`nativeLibs/ios/`；iOS 另有 `buildTransitive` targets
+> （`NativeReference`）与 `MiniaudioNative` 的 iOS `DllImportResolver`（见 §11）。
 
 | target | 编译器（CI 上） | 关键参数 | 产物 |
 |---|---|---|---|
@@ -199,7 +201,7 @@ miniaudio 0.11.22 文档（`miniaudio.h` §2）给的各平台前提：
 
 ---
 
-## 11. iOS 专项研究（2026-12-26，未实施）
+## 11. iOS 专项研究（2026-12-26；已实现，待真机/模拟器实跑验证）
 
 > 剩余唯一没做的平台。Linux 上无法构建（需要 macOS + Xcode）；以下是从 miniaudio 源码 +
 > Xanadu.Audio.Miniaudio 的公开实现（`build.cs` / `CMakeLists.txt` / `buildTransitive` targets / `MaLibrary.cs`）

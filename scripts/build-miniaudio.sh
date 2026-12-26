@@ -132,6 +132,10 @@ NATIVE_LIBS_DIR="$ROOT/Line.Framework.Default/nativeLibs"
 build_target() {
     local T="$1"
     CMD=()
+    if [ "$T" = "ios" ]; then
+        build_ios
+        return $?
+    fi
     OUT_DIR="$NATIVE_LIBS_DIR/$T/native"
     case "$T" in
         linux-x64)
@@ -181,16 +185,19 @@ build_target() {
             fi
             ;;
         osx-x64|osx-arm64)
-            local arch="x86_64"
-            [ "$T" = "osx-arm64" ] && arch="arm64"
+            # 两个 osx 目标都出同一份 universal fat dylib（x86_64 + arm64），各放一份到自己的 RID 目录。
+            # -DMA_NO_RUNTIME_LINKING：直接链框架（默认运行时 dlopen 过不了 Apple 公证）。
+            # 必须显式给 macOS 部署目标：不写就取 SDK 默认值（新 SDK 会写成 minos 26.0，
+            # 老 macOS 上直接加载失败）。arm64 最低就是 macOS 11（Big Sur）。
+            local macos_min="${MACOS_MIN:-11.0}"
             OUT="$OUT_DIR/liblf_audio.dylib"
-            FLAGS=(-O2 -fPIC -dynamiclib)
-            LIBS=(-lpthread -lm)
+            FLAGS=(-O2 -fPIC -dynamiclib -arch x86_64 -arch arm64 -mmacosx-version-min="$macos_min" -DMA_NO_RUNTIME_LINKING)
+            LIBS=(-lpthread -lm -framework CoreFoundation -framework CoreAudio -framework AudioToolbox)
             if [ -n "${CC:-}" ]; then
                 # shellcheck disable=SC2206
                 CMD=($CC)
             elif [ "$(uname -s)" = "Darwin" ]; then
-                CMD=(clang -arch "$arch")
+                CMD=(clang)
             else
                 # macOS 目标需要 Apple SDK 的系统头（CoreAudio 等），zig 不捆绑；
                 # 只能在 macOS 上编（CI 用 macos runner），或由调用方用 CC 指定 osxcross 等工具链。
@@ -249,6 +256,72 @@ build_target() {
     echo "built [$T] $OUT"
 }
 
+# iOS：真机（arm64）+ 模拟器（arm64 + x86_64）两个切片各成 framework，再 xcodebuild 成 xcframework。
+# 只能在 macOS + Xcode 上跑。产物：nativeLibs/ios/lf_audio.xcframework。
+build_ios() {
+    if [ "$(uname -s)" != "Darwin" ]; then
+        echo "build-miniaudio: target 'ios' needs macOS with Xcode" >&2
+        return 1
+    fi
+
+    local deploy="${IOS_MIN:-12.2}"
+    local work="$NATIVE_LIBS_DIR/ios/.build"
+    local out="$NATIVE_LIBS_DIR/ios/lf_audio.xcframework"
+    rm -rf "$work" "$out"
+    mkdir -p "$work"
+
+    # 拼一个切片 framework：$1=sdk $2=SupportedPlatforms 值 $3=arch 参数 $4=version-min 参数
+    build_ios_slice() {
+        local sdk="$1" platform="$2" archs="$3" minflag="$4"
+        local fw="$work/$sdk/lf_audio.framework"
+        mkdir -p "$fw"
+
+        # miniaudio 在 iOS（MA_APPLE_MOBILE）下含 Objective-C 代码，必须 -x objective-c；
+        # 该宏下 miniaudio 自动禁用运行时 dlopen，直接链框架。
+        # shellcheck disable=SC2086
+        xcrun --sdk "$sdk" clang -x objective-c -O2 -fPIC -dynamiclib \
+            $archs "$minflag" \
+            -install_name "@rpath/lf_audio.framework/lf_audio" \
+            -I"$NATIVE_DIR" "$SRC" \
+            -framework Foundation -framework AVFoundation -framework AudioToolbox \
+            -framework CoreAudio -framework CoreFoundation \
+            -lpthread -lm \
+            -o "$fw/lf_audio"
+
+        # Info.plist 必须有 MinimumOSVersion（App Store 校验必需）与 CFBundleSupportedPlatforms。
+        cat > "$fw/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleExecutable</key><string>lf_audio</string>
+    <key>CFBundleIdentifier</key><string>com.lineframework.audio</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>lf_audio</string>
+    <key>CFBundlePackageType</key><string>FMWK</string>
+    <key>CFBundleShortVersionString</key><string>${MINIAUDIO_VERSION}</string>
+    <key>CFBundleVersion</key><string>${MINIAUDIO_VERSION}</string>
+    <key>CFBundleSupportedPlatforms</key>
+    <array><string>${platform}</string></array>
+    <key>MinimumOSVersion</key><string>${deploy}</string>
+</dict>
+</plist>
+PLIST
+    }
+
+    build_ios_slice iphoneos iPhoneOS "-arch arm64" "-miphoneos-version-min=$deploy"
+    build_ios_slice iphonesimulator iPhoneSimulator "-arch arm64 -arch x86_64" "-mios-simulator-version-min=$deploy"
+
+    xcodebuild -create-xcframework \
+        -framework "$work/iphoneos/lf_audio.framework" \
+        -framework "$work/iphonesimulator/lf_audio.framework" \
+        -output "$out" >/dev/null
+
+    rm -rf "$work"
+    echo "built [ios] $out"
+}
+
 # 找不到专用交叉编译器时用 zig cc 兜底：zig_or_fail <zig-target> <显示名>
 zig_or_fail() {
     local zig_target="$1"
@@ -261,7 +334,7 @@ zig_or_fail() {
     return 1
 }
 
-ALL_TARGETS="linux-x64 linux-arm64 win-x64 win-x86 win-arm64 osx-x64 osx-arm64 android-arm64 android-arm android-x64"
+ALL_TARGETS="linux-x64 linux-arm64 win-x64 win-x86 win-arm64 osx-x64 osx-arm64 android-arm64 android-arm android-x64 ios"
 
 if [ -z "$TARGET" ]; then
     # ---- 宿主构建（本地开发，产物放 Audio/Native/ 根） ----

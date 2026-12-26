@@ -1,0 +1,68 @@
+name: Native Apple (macOS + iOS)
+
+# macOS（x64+arm64 universal dylib）与 iOS（xcframework）的 miniaudio 原生库：
+# 只能在 macOS + Xcode 上编（Apple SDK 系统头）。产物上传 artifact，手动收进
+# Line.Framework.Default/nativeLibs/ 提交（见 docs/native-build.md §11）。
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main", "feat/native-apple"]
+    paths:
+      - "scripts/build-miniaudio.sh"
+      - "Line.Framework.Default/Audio/Native/lf_audio_native.c"
+      - ".github/workflows/native-apple.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  apple:
+    runs-on: macos-15-intel
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          xcodebuild -version
+          clang --version | head -1
+          uname -m
+
+      - name: Build macOS (universal) + iOS (xcframework)
+        run: |
+          set -euo pipefail
+          ./scripts/build-miniaudio.sh --target osx-x64
+          ./scripts/build-miniaudio.sh --target osx-arm64
+          ./scripts/build-miniaudio.sh --target ios
+
+      - name: Verify outputs
+        run: |
+          set -euo pipefail
+          for f in \
+            Line.Framework.Default/nativeLibs/osx-x64/native/liblf_audio.dylib \
+            Line.Framework.Default/nativeLibs/osx-arm64/native/liblf_audio.dylib; do
+            archs="$(lipo -archs "$f")"
+            echo "$f -> $archs"
+            echo "$archs" | grep -q x86_64
+            echo "$archs" | grep -q arm64
+            echo "--- build version ---"
+            vtool -show-build "$f"
+            vtool -show-build "$f" | grep -q "minos 11.0"
+          done
+
+          xcf=Line.Framework.Default/nativeLibs/ios/lf_audio.xcframework
+          test -d "$xcf"
+          find "$xcf" -maxdepth 2 -type d | sort
+          for bin in $(find "$xcf" -name lf_audio -type f); do
+            echo "$bin -> $(lipo -archs "$bin")"
+          done
+          find "$xcf" -name Info.plist -exec plutil -lint {} \;
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-apple
+          path: |
+            Line.Framework.Default/nativeLibs/osx-x64/native
+            Line.Framework.Default/nativeLibs/osx-arm64/native
+            Line.Framework.Default/nativeLibs/ios/lf_audio.xcframework
+          if-no-files-found: error

@@ -119,32 +119,40 @@
     <Exec Command="bash &quot;$(MiniaudioNativeScript)&quot;" />
   </Target>
 
-  <!-- 收集的全平台原生库：pack 全部作为 runtimes/<rid>/native/ 进包 -->
+  <!--
+    收集的全平台原生库：
+    - 桌面 / Android：nativeLibs/<rid>/native/<lib> → runtimes/<rid>/native/
+    - iOS：nativeLibs/ios/lf_audio.xcframework → native/ios/（不放 runtimes/：iOS 不允许松散 dylib），
+      由 buildTransitive 的 targets 以 NativeReference 加给 iOS App（App 构建时嵌入并签名）
+  -->
   <ItemGroup>
     <None Remove="nativeLibs/**/*" />
-    <None Include="nativeLibs/**/*" Pack="true" PackagePath="runtimes/%(RecursiveDir)%(Filename)%(Extension)" />
+    <None Include="nativeLibs/**/*" Exclude="nativeLibs/ios/**" Pack="true" PackagePath="runtimes/%(RecursiveDir)%(Filename)%(Extension)" />
+    <None Include="nativeLibs/ios/**/*" Pack="true" PackagePath="native/ios" />
+    <None Remove="buildTransitive/Line.Framework.Default.targets" />
+    <None Include="buildTransitive/Line.Framework.Default.targets" Pack="true" PackagePath="buildTransitive/" />
   </ItemGroup>
 
   <!-- 指定了 RuntimeIdentifier 的构建：把对应那平台的预编译库拷到输出根目录 -->
   <ItemGroup Condition="'$(RuntimeIdentifier)' != '' and Exists('nativeLibs/$(RuntimeIdentifier)/native')">
-    <Content Include="nativeLibs/$(RuntimeIdentifier)/native/*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="nativeLibs/$(RuntimeIdentifier)/native/*" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Pack="false" />
   </ItemGroup>
 
   <!-- 本地（未指定 RuntimeIdentifier）构建：nativeLibs 里有宿主那一份就直接用（免编译），否则走 BeforeBuild 的宿主编译产物 -->
   <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioUseCollected)' == 'true'">
-    <Content Include="nativeLibs/$(MiniaudioHostRid)/native/$(MiniaudioHostNativeFile)" Link="$(MiniaudioHostNativeFile)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="nativeLibs/$(MiniaudioHostRid)/native/$(MiniaudioHostNativeFile)" Link="$(MiniaudioHostNativeFile)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
   </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioUseCollected)' != 'true' and $([MSBuild]::IsOSPlatform('Linux'))">
     <None Remove="Audio/Native/liblf_audio.so" />
-    <Content Include="Audio/Native/liblf_audio.so" Link="liblf_audio.so" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Audio/Native/liblf_audio.so" Link="liblf_audio.so" CopyToOutputDirectory="PreserveNewest" Pack="false" />
   </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioUseCollected)' != 'true' and $([MSBuild]::IsOSPlatform('OSX'))">
     <None Remove="Audio/Native/liblf_audio.dylib" />
-    <Content Include="Audio/Native/liblf_audio.dylib" Link="liblf_audio.dylib" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Audio/Native/liblf_audio.dylib" Link="liblf_audio.dylib" CopyToOutputDirectory="PreserveNewest" Pack="false" />
   </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioUseCollected)' != 'true' and $([MSBuild]::IsOSPlatform('Windows'))">
     <None Remove="Audio/Native/lf_audio.dll" />
-    <Content Include="Audio/Native/lf_audio.dll" Link="lf_audio.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Audio/Native/lf_audio.dll" Link="lf_audio.dll" CopyToOutputDirectory="PreserveNewest" Pack="false" />
   </ItemGroup>
   <ItemGroup>
     <None Include="../readme.md" Pack="true" PackagePath="\" Link="readme.md" />

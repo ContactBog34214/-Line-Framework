@@ -1,0 +1,22 @@
+<Project>
+
+  <!--
+    iOS：包里的 native/ios/lf_audio.xcframework（真机 arm64 + 模拟器 arm64/x86_64）。
+    iOS App 不允许加载松散 dylib，必须把 framework 嵌进 App —— 由 .NET iOS 的 NativeReference 完成嵌入与签名。
+    只在 TargetPlatformIdentifier == ios 时生效（桌面 / Android 不受影响）。
+  -->
+  <PropertyGroup>
+    <_LineAudioXcframework>$(MSBuildThisFileDirectory)../native/ios/lf_audio.xcframework</_LineAudioXcframework>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetPlatformIdentifier)' == 'ios' and Exists('$(_LineAudioXcframework)')">
+    <NativeReference Include="$(_LineAudioXcframework)" Kind="Framework" />
+  </ItemGroup>
+
+  <Target Name="_LineAudioCheckIos" BeforeTargets="Build" Condition="'$(TargetPlatformIdentifier)' == 'ios'">
+    <Warning Condition="!Exists('$(_LineAudioXcframework)')"
+             Code="LFA001"
+             Text="Line.Framework.Default 包内没有 native/ios/lf_audio.xcframework；iOS 上加载 miniaudio 会失败。" />
+  </Target>
+
+</Project>
