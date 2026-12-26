@@ -28,6 +28,21 @@ public class UIMouseHandler : MouseHandler
 
     public UIInputContext UI => ui;
 
+    /// <summary>
+    /// 只有所属控件（或其后代）在焦点链上时才允许锁定光标；
+    /// 未聚焦时写 <c>true</c> 是无操作（<c>false</c> 始终可以写，用来解锁）。
+    /// </summary>
+    public override bool LockCursor
+    {
+        get => base.LockCursor;
+        set
+        {
+            if (value && !ui.IsOwnerFocused)
+                return;
+            base.LockCursor = value;
+        }
+    }
+
     protected override bool AcceptEvent(IWindowEvent evt)
     {
         if (ui.IsOwnerFocused || AnyButtonDown)

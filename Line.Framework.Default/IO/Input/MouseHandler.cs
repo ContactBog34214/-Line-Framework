@@ -43,6 +43,28 @@ public class MouseHandler : MouseState
     /// <summary>当前指针事件是否由触摸转换而来。</summary>
     public bool IsPointerTouch { get; internal set; }
 
+    private bool lockCursor;
+
+    /// <summary>
+    /// 锁定光标（相对鼠标模式）：光标被窗口捕获、没有绝对位置，
+    /// 鼠标移动以增量累加到 <see cref="MouseState.Position"/>。
+    /// <para>
+    /// 写入会同步到宿主的 <see cref="IHost.EnableMouseRelative"/>；
+    /// 有宿主时读取值以宿主为准（别处改了相对模式这里也能看到）。
+    /// 没有宿主时只记在本地。
+    /// </para>
+    /// </summary>
+    public virtual bool LockCursor
+    {
+        get => Host is { } host ? host.EnableMouseRelative : lockCursor;
+        set
+        {
+            lockCursor = value;
+            if (Host is { } host && host.EnableMouseRelative != value)
+                host.EnableMouseRelative = value;
+        }
+    }
+
     public event Action<IMouse, MouseButton> MouseDown;
     public event Action<IMouse, MouseButton> MouseUp;
     public event Action<IMouse> MouseWheel;
