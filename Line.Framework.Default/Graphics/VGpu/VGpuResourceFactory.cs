@@ -140,10 +140,18 @@ internal sealed class VGpuResourceFactory : IResourceFactory
     /// <summary>
     /// 纹理内容拷贝：按 mip / 数组层从 <paramref name="from"/> 读回并上传到 <paramref name="to"/>。
     /// 多重采样纹理不支持读回，跳过。
+    /// <para>
+    /// <b>深度/模板纹理也跳过</b>：深度附件的内容是逐帧瞬态的（每一帧都会清掉重写），
+    /// 没有迁移价值；而 SDL3 对深度格式的下载/回读不可用 —— 轻则读到垃圾，
+    /// 重则整个设备丢失（实测 <c>vkWaitForFences VK_ERROR_DEVICE_LOST</c>）。
+    /// </para>
     /// </summary>
     internal static void CopyTextureContent(ITexture from, ITexture to)
     {
         if (from.SampleCount != SampleCount.Count1)
+            return;
+
+        if ((from.Usage & TextureUsage.DepthStencilTarget) != 0)
             return;
 
         for (uint layer = 0; layer < from.ArrayLayers; layer++)
