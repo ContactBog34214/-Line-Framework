@@ -196,3 +196,101 @@ miniaudio 0.11.22 文档（`miniaudio.h` §2）给的各平台前提：
 - 采用 **自编 9KB wrapper**（不引 SoundFlow / Xanadu 等），理由：轻（约 0.37~0.6MB/平台、15 个导出符号、零托管依赖）、可控（特性裁剪已知）、许可干净（MIT-0 + 我们自己的 MIT）。
 - 顺序：**P1 桌面**（脚本 `--target` + 轻量 flags/导出宏 + CI 矩阵 + csproj 收集 + 托管后端枚举）→ **P2 Android** → **P3 iOS**。
 - 可借鉴：SoundFlow 的 `build-miniaudio.yml`（矩阵/NDK/iOS framework 配方）、Xanadu 的 `buildTransitive` targets（iOS `NativeReference`）。
+
+---
+
+## 11. iOS 专项研究（2026-12-26，未实施）
+
+> 剩余唯一没做的平台。Linux 上无法构建（需要 macOS + Xcode）；以下是从 miniaudio 源码 +
+> Xanadu.Audio.Miniaudio 的公开实现（`build.cs` / `CMakeLists.txt` / `buildTransitive` targets / `MaLibrary.cs`）
+> + .NET 10 已知 issue 整理出的落地方案。
+
+### 11.1 编译：必须 ObjC + 直接链 framework
+
+- **必须以 Objective-C 编译**：miniaudio 在 `MA_APPLE_MOBILE`（`TARGET_OS_IPHONE==1`）下含 `@interface` 等
+  Objective-C 代码（`miniaudio.h:34108` 附近）——`clang -x objective-c` 或源文件按 OBJC 处理。
+- **iOS 自动不走运行时 dlopen**：`MA_APPLE_MOBILE` 时 `MA_NO_RUNTIME_LINKING` 路径生效，miniaudio 直接链
+  Apple framework；要链：`-framework Foundation -framework AVFoundation -framework AudioToolbox
+  -framework CoreAudio -framework CoreFoundation`（+ `-lpthread -lm`）。
+- 部署目标：`-miphoneos-version-min=12.2`（Xanadu 默认；可调）。
+- 两个切片：
+  | 切片 | sdk | 架构 |
+  |---|---|---|
+  | 真机 | `iphoneos` | `arm64` |
+  | 模拟器 | `iphonesimulator` | `arm64`（Apple Silicon）+ `x86_64`（Intel），可 fat 一个 framework |
+- 命令示意（在 macOS runner 上）：
+  ```bash
+  xcrun --sdk iphoneos clang -x objective-c -O2 -fPIC -dynamiclib -arch arm64 \
+    -miphoneos-version-min=12.2 -install_name @rpath/lf_audio.framework/lf_audio \
+    -I Audio/Native Audio/Native/lf_audio_native.c \
+    -framework Foundation -framework AVFoundation -framework AudioToolbox \
+    -framework CoreAudio -framework CoreFoundation -lpthread -lm -o build/ios-arm64/lf_audio
+  # 模拟器：--sdk iphonesimulator，-arch arm64 -arch x86_64，-mios-simulator-version-min=12.2
+  # 各切片按 framework 目录摆好（Info.plist + lf_audio 二进制）后：
+  xcodebuild -create-xcframework -framework build/ios-arm64/lf_audio.framework \
+    -framework build/iossim/fat/lf_audio.framework -output nativeLibs/ios/lf_audio.xcframework
+  ```
+  （也可以像 Xanadu 那样用 CMake：`CMAKE_SYSTEM_NAME=iOS`、`OBJC` language、`FRAMEWORK TRUE`、
+  `INSTALL_NAME_DIR @rpath`；我们用脚本直接摆 framework 即可，不必引 CMake。）
+- **framework 的 Info.plist** 必须有：`CFBundleExecutable=lf_audio`、`CFBundleIdentifier`（如 `com.lineframework.audio`）、
+  `CFBundlePackageType=FMWK`、`CFBundleShortVersionString`/`CFBundleVersion`、`CFBundleSupportedPlatforms`
+  （`iPhoneOS` / `iPhoneSimulator`）、**`MinimumOSVersion`**（App Store 校验必需，CMake 默认 plist 缺这个）；
+  install name 要是 `@rpath/lf_audio.framework/lf_audio`。
+
+### 11.2 打包：xcframework + `NativeReference`（不能放 runtimes/）
+
+- iOS 不允许松散的 dylib：放 `native/ios/lf_audio.xcframework`（不放 `runtimes/ios-*/native/`）。
+- 在包里加 `buildTransitive/<包名>.targets`（照 Xanadu 的写法）：
+  ```xml
+  <ItemGroup Condition="'$(TargetPlatformIdentifier)' == 'ios'">
+    <NativeReference Include="$(MSBuildThisFileDirectory)../native/ios/lf_audio.xcframework" Kind="Framework" />
+  </ItemGroup>
+  ```
+  （App 构建时由 .NET iOS 负责把 framework 嵌入并签名。）
+- `Line.Framework.Default.csproj` 里给 xcframework 加 `Pack=true PackagePath="native/ios/..."`，
+  并把 targets 文件放 `buildTransitive/`。目前 Default 是 `net10.0` 单 TFM，`net10.0-ios` 的 App 可以引用它，
+  targets 靠 `TargetPlatformIdentifier` 只在 iOS 生效。
+- 备选：拆独立包 `Line.Framework.Default.iOS`（参考 `SkiaSharp.NativeAssets.iOS`）——单包 + buildTransitive 即可，不必拆。
+
+### 11.3 托管侧：`DllImport("lf_audio")` 在 iOS 上的解析（关键坑）
+
+iOS 上 embedded framework 在 `@rpath/lf_audio.framework/lf_audio`，**`DllImport("lf_audio")` 不会自动找到它**。
+Xanadu 的做法（不靠 DllImport）：`NativeLibrary.TryLoad("@rpath/xanadu-miniaudio.framework/xanadu-miniaudio")`，
+不行再 `NativeLibrary.GetMainProgramHandle()`（静态链接时符号在 main program）。
+
+我们的 `MiniaudioNative` 是 `[DllImport("lf_audio")]`，需要加一层解析（`NativeLibrary.SetDllImportResolver`，
+在 `MiniaudioNative` 静态构造里注册，针对本程序集）：
+
+1. `OperatingSystem.IsIOS()` 时先试 `NativeLibrary.TryLoad("@rpath/lf_audio.framework/lf_audio", assembly, DllImportSearchPath.ApplicationDirectory)`
+   ——注意 **`DllImportSearchPath.ApplicationDirectory` 必须带上**；
+2. 不行再试 `NativeLibrary.GetMainProgramHandle()`（万一以后静态链接）；
+3. 都没有再抛 `DllNotFoundException`（或回退默认解析）。
+
+> ⚠️ **.NET 10 已知回归（dotnet/runtime#129798）**：.NET 8/9 里 resolver 中直接
+> `NativeLibrary.Load("@rpath/x.framework/x")` 能用，.NET 10 的 CoreCLR 不再把 `@rpath/...`
+> 原样交给 `dlopen` → `DllNotFoundException`；issue 里的绕过是给 `Load` 加
+> `DllImportSearchPath.ApplicationDirectory`（如上）。我们就是 net10.0，这条必须真机/模拟器实测。
+> 实在不行还可以 P/Invoke `dlopen`/`dlsym` 自己拿函数指针。
+- 后端：iOS 只有 CoreAudio（`ma_backend_coreaudio = 3`），§4/§9.5 的按平台默认列表已覆盖（`IsIOS()` → CoreAudio）。
+- 其余 iOS 音频注意：AVAudioSession 的 interruption/route-change 通知 miniaudio 已处理（`ma_apple_mobile`
+  的 notification 回调）；App 需要配置 `AudioSession` 类别（默认 PlayAndRecord，可经 `ma_context_config`
+  的 ios session 类别调整——我们薄封装目前没暴露这个配置，后续可选）。
+
+### 11.4 CI / 验证
+
+- 只能在 **macOS runner** 上编（GitHub Actions `macos-latest` 自带 Xcode）：构建两个切片 → `xcodebuild -create-xcframework`
+  → 上传 artifact（或由 workflow 直接提交 `nativeLibs/ios/`）。
+- CI 能做的验证：xcframework 结构/plist 校验、`lipo -archs` 检查切片；**没法在 CI 上真正跑音频**。
+- 真机/模拟器验证点：1) `lf_audio.framework` 被嵌入并签名；2) `DllImportResolver` 成功加载（见 11.3 的 .NET 10 坑）；
+  3) `MiniaudioAudioSystem` 用 CoreAudio 枚举到设备、能出声；4) interruption 后恢复。
+- 本地开发机没有 macOS → 这条链路只能靠 GitHub Actions + 人工真机验证，周期会比桌面/Android 长。
+
+### 11.5 风险与工作量
+
+| 项 | 说明 | 风险 |
+|---|---|---|
+| 编译 + xcframework 打包 | 命令/plist 已明确（Xanadu、SoundFlow 都验证过这套流程） | 低（照抄配方） |
+| NuGet buildTransitive + NativeReference | 照 Xanadu targets | 低~中（需要真实 iOS 工程验证一次） |
+| `DllImport("lf_audio")` 解析 / .NET 10 的 @rpath 回归 | 必须实测，可能要加 resolver / 换 dlopen | **中~高**（唯一有不确定性的点） |
+| 真机音频（CoreAudio / AVAudioSession） | 需要设备或模拟器人工验证 | 中（无法 CI 自动化） |
+| 工作量 | 配方/代码准备 0.5~1 天（没有 mac 只能写好待验证）；macOS 上实测调通 0.5~1 天 | — |
