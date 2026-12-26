@@ -970,6 +970,10 @@ public sealed partial class SDL3ResourceFactory : IResourceFactory
                 // 该指针会被内部替换为传入 span 的地址，这里保持 0 即可。
                 ColorTargetDescriptions = IntPtr.Zero,
                 NumColorTargets = (uint)colorTargets.Count,
+                // SDL_GPUGraphicsPipelineTargetInfo.has_depth_stencil_target：
+                // 只填 DepthStencilFormat 不够，这个布尔也必须置位，否则 SDL 建出的管线
+                // 深度测试实际是关的（不报错，只是所有片元都“通过” → 后画的盖住先画的）。
+                HasDepthStencilTarget = outputs.DepthAttachment.HasValue,
                 DepthStencilFormat = outputs.DepthAttachment.HasValue
                     ? SDL3Converter.ConvertPixelFormat(outputs.DepthAttachment.Value.Format)
                     : GPUTextureFormat.Invalid,
