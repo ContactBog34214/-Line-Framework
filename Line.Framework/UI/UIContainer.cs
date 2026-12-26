@@ -315,6 +315,30 @@ public class UIContainer : UIWidget
             RemoveChild(_children[i]);
     }
 
+    /// <summary>
+    /// 让整棵子树的内容缓存失效：本容器与所有后代控件下一帧重建内容。
+    /// <para>
+    /// 给「环境变了但控件自身属性没变」的场景用 —— 典型是 Context 里的资源提供者被替换：
+    /// 控件已缓存的顶点可能还引用旧提供者的资源，必须重画。
+    /// </para>
+    /// <para>
+    /// 只走真正的父链（<c>_children</c>）：挂在别的根下的独立子树（嵌套窗口 / ScopeScreen）
+    /// 需要由各自的持有者自行失效。
+    /// </para>
+    /// </summary>
+    public void InvalidateContentSubtree()
+    {
+        Refresh = true;
+
+        foreach (var child in _children)
+        {
+            if (child is UIContainer container)
+                container.InvalidateContentSubtree();
+            else
+                child.Refresh = true;
+        }
+    }
+
     /// <summary>取子控件对应的 view；不存在（未挂载到本容器）时返回 <c>null</c>。</summary>
     public UIView FindView(UIWidget child) =>
         child != null && _views.TryGetValue(child, out var view) ? view : null;

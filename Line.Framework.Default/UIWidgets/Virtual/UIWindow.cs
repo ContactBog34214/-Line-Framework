@@ -714,6 +714,33 @@ void main()
     }
 
     /// <summary>
+    /// 让所有存活嵌套窗口的内部 <see cref="Root"/> 子树内容缓存失效。
+    /// <para>
+    /// 嵌套窗口的 Root 不在父 UI 树里（<c>ParentContainer</c> 为 null），
+    /// 父级的整树失效（<see cref="UIContainer.InvalidateContentSubtree"/>）走不到它。
+    /// 环境上下文变化（例如资源提供者被替换）时由 <c>UIModule</c> 调用于此。
+    /// </para>
+    /// </summary>
+    public static void InvalidateAllContentSubtrees()
+    {
+        UIWindow[] snapshot;
+
+        lock (LiveGate)
+        {
+            for (int i = LiveWindows.Count - 1; i >= 0; i--)
+                if (!LiveWindows[i].TryGetTarget(out _))
+                    LiveWindows.RemoveAt(i);
+
+            snapshot = new UIWindow[LiveWindows.Count];
+            for (int i = 0; i < snapshot.Length; i++)
+                LiveWindows[i].TryGetTarget(out snapshot[i]);
+        }
+
+        foreach (var window in snapshot)
+            window?.Root?.InvalidateContentSubtree();
+    }
+
+    /// <summary>
     /// 由渲染器每帧调用：只驱动<b>不可见</b>的窗口（可见窗口在父级合成时
     /// 已经走过 BuildContent）。不可见的窗口没有父级 Compose 调用，
     /// 但嵌套应用仍需要按 1fps 更新 —— 这里补上这条驱动。

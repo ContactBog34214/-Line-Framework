@@ -463,19 +463,23 @@ void main()
         if (!(scale > 0f) || float.IsNaN(scale))
             scale = 1f;
 
+        bool enableMark = EnableMark.Value;
+
         // 内嵌的 _label 是个没挂在容器上的独立 UIText（ParentContainer 为 null），
         // 自己看不到本控件的 Context —— 在这里把解析到的资源提供者转交给它
         // （每帧重新解析，跟着 Context 的变化走；构造注入的显式覆盖则不覆盖）。
         // 取不到时 ContextCapabilities 已记过警告（每种能力一次），此时 provider 为 null，
         // 要把标签的旧提供者也清掉 —— 否则它会继续用上下文外的（甚至已释放的）资源管理器。
-        if (!labelHasExplicitProvider)
+        //
+        // 只在 enableMark 时解析：关掉刻度后 BuildDecorations 不会写标签，
+        // 这时报「缺提供者」是误报（而警告每种能力全局只有一次，会占掉真正需要它的控件的名额）。
+        if (!labelHasExplicitProvider && enableMark)
         {
             TryGetContextCapability(out IResourceProvider provider);
             if (!ReferenceEquals(_label.ResourceProvider, provider))
                 _label.ResourceProvider = provider;
         }
 
-        bool enableMark = EnableMark.Value;
         bool enableBaseline = EnableBaseline.Value;
         var colors = Colors.Value ?? DefaultColors;
         var classifier = Classifier;

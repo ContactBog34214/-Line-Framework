@@ -3,6 +3,7 @@ using System.Numerics;
 using Line.Framework.Default.App.Modules.IO;
 using Line.Framework.Default.App.Modules.Resource;
 using Line.Framework.Default.IO.Input;
+using Line.Framework.Default.UIWidgets.Virtual;
 using Line.Framework.IO;
 using Line.Framework.Resource;
 using Line.Framework.UI;
@@ -270,7 +271,17 @@ namespace Line.Framework.Default.App.Modules.UI
                 return;
 
             var root = Root;
-            pendingContextOps.Enqueue(() => root.Context.Set<IResourceProvider>(provider));
+            pendingContextOps.Enqueue(() =>
+            {
+                if (
+                    root.Context.TryGet<IResourceProvider>(out var current)
+                    && ReferenceEquals(current, provider)
+                )
+                    return;
+
+                root.Context.Set<IResourceProvider>(provider);
+                InvalidateContextDependentContent(root);
+            });
         }
 
         /// <summary>
@@ -286,11 +297,25 @@ namespace Line.Framework.Default.App.Modules.UI
             pendingContextOps.Enqueue(() =>
             {
                 if (
-                    root.Context.TryGet<IResourceProvider>(out var bound)
-                    && ReferenceEquals(bound, provider)
+                    !root.Context.TryGet<IResourceProvider>(out var bound)
+                    || !ReferenceEquals(bound, provider)
                 )
-                    root.Context.Remove<IResourceProvider>();
+                    return;
+
+                root.Context.Remove<IResourceProvider>();
+                InvalidateContextDependentContent(root);
             });
+        }
+
+        /// <summary>
+        /// 环境能力变了 → 控件缓存的内容可能还引用旧提供者的资源（纹理 / 字体），
+        /// 必须整树重建；嵌套窗口的内部 Root 不在本棵树上，单独失效。
+        /// <para>必须在渲染线程调用（由 <see cref="RaiseRender"/> 开头的排队执行）。</para>
+        /// </summary>
+        private static void InvalidateContextDependentContent(UIRootContainer root)
+        {
+            root.InvalidateContentSubtree();
+            UIWindow.InvalidateAllContentSubtrees();
         }
 
         /// <summary>
