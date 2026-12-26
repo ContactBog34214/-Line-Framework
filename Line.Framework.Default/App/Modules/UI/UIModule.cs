@@ -1,7 +1,9 @@
 using System.Numerics;
 using Line.Framework.Default.App.Modules.IO;
+using Line.Framework.Default.App.Modules.Resource;
 using Line.Framework.Default.IO.Input;
 using Line.Framework.IO;
+using Line.Framework.Resource;
 using Line.Framework.UI;
 
 namespace Line.Framework.Default.App.Modules.UI
@@ -213,7 +215,36 @@ namespace Line.Framework.Default.App.Modules.UI
             // 判定用的坐标取按下点，避免抬起时已经滑出目标控件。
             HookPointerSource(inputModule.Input);
 
+            // 环境服务挂到根容器 Context：控件从 Context 取（而不是构造参数）。
+            // 模块挂载顺序不定：ResourceModule.Init 之后也会反过来补挂一次（见 ResourceModule.Init）。
+            BindContextServices();
+
             Log.Debug($"[UIModule] ready: scale={scale}, uiSize={RootSize.X}x{RootSize.Y}");
+        }
+
+        /// <summary>
+        /// 把已就绪的环境服务挂到 <see cref="Root"/> 的 <see cref="UIContainer.Context"/>。
+        /// <para>
+        /// 目前挂的是 <see cref="IResourceProvider"/>（由 <c>ResourceModule</c> 提供）。
+        /// 控件侧通过 <c>UIWidget.TryGetContextCapability</c> 取用；
+        /// 找不到时只警告一次并由控件决定不渲染。
+        /// </para>
+        /// <para>
+        /// <b>幂等，可在模块顺序确定后重复调用</b>：<c>ResourceModule.Init</c> 在
+        /// UI 模块之后挂载时也会反过来调它（模块先后不定）。
+        /// </para>
+        /// </summary>
+        public void BindContextServices()
+        {
+            if (Root == null || TargetApplication == null)
+                return;
+
+            if (
+                TargetApplication.TryGetModule<ResourceModule>(out var rm)
+                && rm.Inited
+                && rm.Resource != null
+            )
+                Root.Context.Set<IResourceProvider>(rm.Resource);
         }
 
         /// <summary>

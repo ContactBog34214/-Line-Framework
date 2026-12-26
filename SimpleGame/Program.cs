@@ -366,7 +366,7 @@ void main()
         // 所以既不 app.Invoke 也不裸调，而是投递到渲染线程上建整棵树。
         // 顺带的好处：UIText / UIImage 里的字形纹理上传与资源句柄读取也在设备线程上，
         // 符合 SDL3「GPU 调用必须与设备同线程」的硬要求。
-        gpuModule.OnGpuThread(() => BuildUI(res), "build UI");
+        gpuModule.OnGpuThread(() => BuildUI(), "build UI");
 
         // 套娃应用的独立生命周期：RunNested 创建子 EntryHandle，
         // 窗口 Dispose 时取消。必须在 Entry 上下文里调用 —— 这里是外层应用
@@ -911,7 +911,7 @@ void main()
             Log.Warning($"[SyntheticInput] PushEvent(finger) failed: {SDL.GetError()}");
     }
 
-    static void BuildUI(Line.Framework.Resource.ResourceManager res)
+    static void BuildUI()
     {
         var root = ui.Root;
         ui.Root.Scale = 1.5f;
@@ -944,7 +944,7 @@ void main()
                 Size = new Coord2(Vector2.Zero, Vector2.One),
                 TouchMode = TouchMode.None,
             },
-            new UIImage(res)
+            new UIImage()
             {
                 Name = "SpinnerImage",
                 TextureId = "-L-F",
@@ -1012,7 +1012,7 @@ void main()
         root.AddChild(spinnerGroup);
 
         // ---- 标题 ----
-        var title = new UIText(res)
+        var title = new UIText()
         {
             Name = "Title",
             FontId = Fonts,
@@ -1051,7 +1051,7 @@ void main()
                 button.WhenClick += (_, _) => onClick();
                 gpuPanel.AddChild(button);
                 gpuPanel.AddChild(
-                    new UIText(res)
+                    new UIText()
                     {
                         Name = "GpuBtnText_" + label,
                         FontId = Fonts,
@@ -1118,7 +1118,7 @@ void main()
             button.WhenClick += (_, _) => onClick();
             audioPanel.AddChild(button);
             audioPanel.AddChild(
-                new UIText(res)
+                new UIText()
                 {
                     Name = "AudioBtnText_" + label,
                     FontId = Fonts,
@@ -1366,7 +1366,7 @@ void main()
         foreach (var info in audioSession.System.GetInputDevices())
             Log.Info($"[SimpleGame]   输入 ID = {info.Id}    名称 = {info.Name}    默认 = {info.IsDefault}");
 
-        var deviceErrorText = new UIText(res)
+        var deviceErrorText = new UIText()
         {
             Name = "AudioDeviceError",
             FontId = Fonts,
@@ -1380,7 +1380,7 @@ void main()
         };
         audioPanel.AddChild(deviceErrorText);
 
-        var deviceInput = new UIInput(res)
+        var deviceInput = new UIInput()
         {
             Name = "AudioDeviceInput",
             FontId = Fonts,
@@ -1427,7 +1427,7 @@ void main()
         var deviceSwitchButton = MakeAudioButton("切换设备", 306, 140, () => SwitchDevice(deviceInput.Text?.Trim() ?? string.Empty));
         deviceSwitchButton.Size = new Coord2(new Vector2(100, 40), Vector2.Zero);
 
-        var audioText = new UIText(res)
+        var audioText = new UIText()
         {
             Name = "AudioText",
             FontId = Fonts,
@@ -1521,7 +1521,7 @@ void main()
         recordButton.color = idleBackendColor;
 
         // 采集电平表（文本条）：输入未开启时显示 "未采集"
-        var captureText = new UIText(res)
+        var captureText = new UIText()
         {
             Name = "AudioCaptureText",
             FontId = Fonts,
@@ -1549,7 +1549,7 @@ void main()
         };
         audioPanel.AddChild(closePanelButton);
         audioPanel.AddChild(
-            new UIText(res)
+            new UIText()
             {
                 Name = "AudioPanelCloseText",
                 FontId = Fonts,
@@ -1581,7 +1581,7 @@ void main()
         };
         root.AddChild(audioToggleButton);
         root.AddChild(
-            new UIText(res)
+            new UIText()
             {
                 Name = "AudioToggleText",
                 FontId = Fonts,
@@ -1598,7 +1598,7 @@ void main()
         );
 
         // ---- 输入框：底部、略偏左，给右侧图表让出位置 ----
-        var input = new UIInput(res)
+        var input = new UIInput()
         {
             Name = "Input",
             FontId = Fonts,
@@ -1614,7 +1614,7 @@ void main()
         root.AddChild(input);
 
         // ---- FPS / 帧耗时：左上角 ----
-        var perfText = new UIText(res)
+        var perfText = new UIText()
         {
             Name = "PerfText",
             FontId = Fonts,
@@ -1630,7 +1630,7 @@ void main()
         root.AddChild(perfText);
 
         // ---- 调试：鼠标位置可视化 ----
-        var mouseText = new UIText(res)
+        var mouseText = new UIText()
         {
             Name = "MouseText",
             FontId = Fonts,
@@ -1706,7 +1706,7 @@ void main()
         var mono = new List<string> { "Cascadia Mono" };
 
         var renderChart = new PerformanceChart(
-            res,
+            null,
             gpuModule.Device,
             rendererModule.ResourceLayout,
             rendererModule.DefaultResourceSet
@@ -1729,7 +1729,7 @@ void main()
         root.AddChild(renderChart);
 
         var updateChart = new PerformanceChart(
-            res,
+            null,
             gpuModule.Device,
             rendererModule.ResourceLayout,
             rendererModule.DefaultResourceSet
@@ -1913,7 +1913,7 @@ void main()
                 }
             );
             nestedWindow.Root.AddChild(
-                new UIText(res)
+                new UIText()
                 {
                     Name = "nestedTitle",
                     FontId = Fonts,
@@ -1937,7 +1937,7 @@ void main()
             nestedBlockInfo = nestedBlock;
             nestedWindow.Root.AddChild(nestedBlock);
             nestedWindow.Root.AddChild(
-                new UIText(res)
+                new UIText()
                 {
                     Name = "nestedHint",
                     FontId = Fonts,
@@ -1948,7 +1948,7 @@ void main()
                     TouchMode = TouchMode.None,
                 }
             );
-            var nestedInput = new UIInput(res)
+            var nestedInput = new UIInput()
             {
                 Name = "nestedInput",
                 FontId = Fonts,
@@ -2013,7 +2013,7 @@ void main()
         // 相对鼠标模式下，窗口光标被后端固定，真实位置只能靠增量累加得到
         // （InputManager 已经做了这件事，Mouse.Position 就是累加后的 UI 空间坐标）。
         // 所以必须自己画一个跟随光标的东西，否则“指针在哪”完全不可见。
-        var cursor = new UIImage(res)
+        var cursor = new UIImage()
         {
             Name = "Cursor",
             TextureId = "cursor",

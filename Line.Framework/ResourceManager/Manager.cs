@@ -6,7 +6,7 @@ namespace Line.Framework.Resource;
 /// <summary>
 /// 资产管理器
 /// </summary>
-public class ResourceManager : IDisposable
+public class ResourceManager : IDisposable, IResourceProvider
 {
     public virtual void Dispose()
     {
@@ -311,6 +311,9 @@ public class ResourceManager : IDisposable
     /// <summary>获取可释放的引用租约；资源不存在时返回 <c>null</c>。</summary>
     public ResourceLease AcquireLease(string id) => Pin(id) ? new ResourceLease(this, id) : null;
 
+    /// <inheritdoc/>
+    IResourceLease IResourceProvider.AcquireLease(string id) => AcquireLease(id);
+
     /// <summary>当前外部引用数（诊断用）。</summary>
     public int GetPinCount(string id) => id != null && Pins.TryGetValue(id, out var n) ? n : 0;
 
@@ -325,7 +328,7 @@ public class ResourceManager : IDisposable
     /// 资源引用租约：<see cref="Dispose"/> 时自动 <see cref="Unpin"/>。
     /// <para>UI 控件在内容构建时拿一个并保存到字段，控件释放或换资源时释放它。</para>
     /// </summary>
-    public sealed class ResourceLease : IDisposable
+    public sealed class ResourceLease : IResourceLease
     {
         private readonly ResourceManager manager;
         private readonly string id;

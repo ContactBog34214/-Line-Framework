@@ -45,6 +45,9 @@ public class PerformanceChart : ShaderContainer
     private readonly CircularBuffer<double> _buffer = new(256);
     private readonly UIText _label;
 
+    /// <summary>标签的资源提供者是否来自构造注入（显式）；否则每帧从 Context 重新解析。</summary>
+    private readonly bool labelHasExplicitProvider;
+
     /// <summary>
     /// UBO 内容：每个 uint = (RGB565 &lt;&lt; 16) | height16。std140 里按
     /// <c>uvec4[256]</c> 排列，C# 直接按 uint 顺序写即可。
@@ -178,7 +181,9 @@ void main()
     );
 }";
 
-    /// <param name="manager">字体 / 字形资源。</param>
+    /// <param name="manager">
+    /// 字体 / 字形资源（显式覆盖）；<c>null</c> = 从所属容器的 Context 取。
+    /// </param>
     /// <param name="device">渲染线程所属设备（与主渲染器同一个）。</param>
     /// <param name="quadLayout">主渲染器采样纹理用的资源布局。</param>
     /// <param name="whiteResourceSet">主渲染器的白纹理资源集（纯色顶点兜底）。</param>
@@ -213,7 +218,10 @@ void main()
             immediateMode
         )
     {
-        _label = new UIText(manager ?? throw new ArgumentNullException(nameof(manager)))
+        if (manager != null)
+            labelHasExplicitProvider = true;
+
+        _label = new UIText(manager)
         {
             FontSize = 24,
         };
@@ -454,6 +462,16 @@ void main()
         float scale = RenderScale;
         if (!(scale > 0f) || float.IsNaN(scale))
             scale = 1f;
+
+        // 内嵌的 _label 是个没挂在容器上的独立 UIText（ParentContainer 为 null），
+        // 自己看不到本控件的 Context —— 在这里把解析到的资源提供者转交给它
+        // （每帧重新解析，跟着 Context 的变化走；构造注入的显式覆盖则不覆盖）。
+        if (
+            !labelHasExplicitProvider
+            && TryGetContextCapability(out IResourceProvider provider)
+            && !ReferenceEquals(_label.ResourceProvider, provider)
+        )
+            _label.ResourceProvider = provider;
 
         bool enableMark = EnableMark.Value;
         bool enableBaseline = EnableBaseline.Value;

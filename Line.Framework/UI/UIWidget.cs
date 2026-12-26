@@ -268,6 +268,18 @@ public abstract class UIWidget : IDisposable
     /// <summary>所属容器（渲染归属）；为 <c>null</c> 表示尚未挂载。</summary>
     public UIContainer ParentContainer { get; internal set; }
 
+    /// <summary>
+    /// 从所属容器的 <see cref="UIContainer.Context"/> 取环境能力（例如
+    /// <see cref="Line.Framework.Resource.IResourceProvider"/> 资源管理器）。
+    /// <para>
+    /// 取不到时不抛异常：只记一次警告（每种能力全局一次），返回 <c>false</c>。
+    /// 控件应据此选择行为 —— 通常是置 <c>ContentIncomplete</c> 并这一帧不渲染，
+    /// 等 Context 之后补上就自动恢复。
+    /// </para>
+    /// </summary>
+    protected bool TryGetContextCapability<T>(out T value) =>
+        ContextCapabilities.TryGet(ParentContainer?.Context, out value, Name ?? GetType().Name);
+
     /// <summary>子输入管理器：读全局输入，给局部坐标。</summary>
     public UIWidgetInput Input { get; init; }
 

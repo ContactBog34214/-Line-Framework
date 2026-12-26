@@ -1107,6 +1107,27 @@ void main()
         inputBridge.Attach(root);
     }
 
+    /// <summary>
+    /// 挂到父容器后：把本窗口的 Context 设为内部 <see cref="Root"/> 的回退上下文。
+    /// <para>
+    /// <c>Root</c> 不在父 UI 树里（<c>ParentContainer</c> 为 null），
+    /// 不设回退的话窗口里的控件从 Context 取不到资源管理器等环境能力。
+    /// </para>
+    /// </summary>
+    protected override void OnAttached()
+    {
+        base.OnAttached();
+        Root.Context.Fallback = ParentContainer?.Context;
+    }
+
+    /// <inheritdoc/>
+    protected override void OnDetached()
+    {
+        // 回退链里存的是父容器的 Context：摘下来后必须断掉，否则旧环境泄漏。
+        Root.Context.Fallback = null;
+        base.OnDetached();
+    }
+
     private static TimeSpan Now => clock.Elapsed;
 
     /// <summary>父 UI 的焦点系统把焦点交给本控件（常焦点）。</summary>
