@@ -44,7 +44,15 @@ public sealed class DelayPlugin : AudioPlugin, IPcmAudioPlugin
     }
 
     /// <inheritdoc />
+    private readonly Lock _lock = new();
+
     public void Process(Span<float> samples, int channels, int sampleRate)
+    {
+        lock (_lock)
+            ProcessCore(samples, channels, sampleRate);
+    }
+
+    private void ProcessCore(Span<float> samples, int channels, int sampleRate)
     {
         if (channels <= 0 || sampleRate <= 0)
             return;
@@ -83,6 +91,12 @@ public sealed class DelayPlugin : AudioPlugin, IPcmAudioPlugin
     }
 
     protected override void OnDispose()
+    {
+        lock (_lock)
+            OnDisposeCore();
+    }
+
+    private void OnDisposeCore()
     {
         lines = [];
         lineLength = 0;

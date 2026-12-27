@@ -43,21 +43,30 @@ public class FileManager : IDisposable
     /// <summary>
     /// 是否启用缓存
     /// </summary>
+    private int allowCacheState = -1; // -1 = 跟随 GlobalAllowCache，0 = 关，1 = 开
+
     public bool? AllowCache
     {
         get
         {
-            if (field == null)
+            int state = Volatile.Read(ref allowCacheState);
+            if (state < 0)
                 return GlobalAllowCache;
-            return field;
+            return state != 0;
         }
-        set;
-    } = null;
+        set => Volatile.Write(ref allowCacheState, value.HasValue ? (value.Value ? 1 : 0) : -1);
+    }
+
+    private static volatile bool globalAllowCache = true;
 
     /// <summary>
     /// 是否在全局启用缓存
     /// </summary>
-    public static bool GlobalAllowCache { get; set; } = true;
+    public static bool GlobalAllowCache
+    {
+        get => globalAllowCache;
+        set => globalAllowCache = value;
+    }
 
     /// <summary>
     /// 允许的缓存数据最大大小
@@ -72,7 +81,13 @@ public class FileManager : IDisposable
     /// <summary>
     /// 缓存总大小
     /// </summary>
-    public long CacheTotalSize { get; private set; } = 0;
+    private long cacheTotalSize;
+
+    public long CacheTotalSize
+    {
+        get => Interlocked.Read(ref cacheTotalSize);
+        private set => Interlocked.Exchange(ref cacheTotalSize, value);
+    }
     private Thread cacheManagerThread;
 
     /// <summary>
@@ -80,9 +95,12 @@ public class FileManager : IDisposable
     /// </summary>
     public void ForceClearCache()
     {
-        MapCache.Clear();
-        HashCache.Clear();
-        CacheTotalSize = 0;
+        lock (FrameworkSync.Gate)
+        {
+            MapCache.Clear();
+            HashCache.Clear();
+            Interlocked.Exchange(ref cacheTotalSize, 0);
+        }
     }
 
     private void CacheCollectorControlor()
@@ -102,6 +120,12 @@ public class FileManager : IDisposable
     /// 调用缓存回收器回收缓存
     /// </summary>
     public void CacheCollector()
+    {
+        lock (FrameworkSync.Gate)
+            CacheCollectorCore();
+    }
+
+    private void CacheCollectorCore()
     {
         long size = 0; //顺便算个大小
         long modifiedSize = CacheTotalSize;
@@ -174,9 +198,11 @@ public class FileManager : IDisposable
     /// 清理映射
     /// </summary>
     /// <returns></returns>
-    public async Task ClearMap()
+    public Task ClearMap()
     {
-        MapCache.Clear();
+        lock (FrameworkSync.Gate)
+            MapCache.Clear();
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -211,9 +237,14 @@ public class FileManager : IDisposable
             string realPath = FormatPath(Path);
             string m = System.IO.Path.Combine(MapDir, realPath);
             string Hash = "";
-            if (!MapCache.TryGetValue(realPath, out Hash))
+            lock (FrameworkSync.Gate)
+                MapCache.TryGetValue(realPath, out Hash);
+            if (string.IsNullOrEmpty(Hash))
+            {
                 Hash = await File.ReadAllTextAsync(m);
-            MapCache.TryAdd(realPath, Hash);
+                lock (FrameworkSync.Gate)
+                    MapCache[realPath] = Hash;
+            } else if (!MapCache.ContainsKey(realPath)) { lock (FrameworkSync.Gate) MapCache.TryAdd(realPath, Hash); }
             return Hash;
         }
         catch
@@ -227,26 +258,33 @@ public class FileManager : IDisposable
     /// </summary>
     /// <param name="文件路径"></param>
     /// <returns>文本</returns>
-    public string ReadAllText(string Path) =>
-        Task.Run(() => ReadAllTextAsync(Path)).ConfigureAwait(false).GetAwaiter().GetResult();
+    public string ReadAllText(string Path)
+    {
+        return Task.Run(() => ReadAllTextAsync(Path)).ConfigureAwait(false).GetAwaiter().GetResult();
+    }
 
     /// <summary>
     /// 读取文件的数据
     /// </summary>
     /// <param name="文件路径"></param>
     /// <returns>数据</returns>
-    public Byte[] ReadAllBytes(string Path) =>
-        Task.Run(() => ReadAllBytesAsync(Path)).ConfigureAwait(false).GetAwaiter().GetResult();
+    public Byte[] ReadAllBytes(string Path)
+    {
+        return Task.Run(() => ReadAllBytesAsync(Path)).ConfigureAwait(false).GetAwaiter().GetResult();
+    }
 
     internal async Task<byte[]> ReadAllByteAsyncForHash(string Hash)
     {
         if (Hash.Length != 64)
             throw new InvalidDataException($"{Hash} is not a Hash");
-        if ((AllowCache ?? GlobalAllowCache) && HashCache.TryGetValue(Hash, out var hc))
+        lock (FrameworkSync.Gate)
         {
-            HashCacheType modified = new(hc.Data, Base.ElapsedMilliseconds);
-            HashCache.TryUpdate(Hash, modified, hc);
-            return hc.Data;
+            if ((AllowCache ?? GlobalAllowCache) && HashCache.TryGetValue(Hash, out var hc))
+            {
+                HashCacheType modified = new(hc.Data, Base.ElapsedMilliseconds);
+                HashCache.TryUpdate(Hash, modified, hc);
+                return hc.Data;
+            }
         }
 
         string path = Path.Combine(WorkDir, GetHashPath(Hash));
@@ -260,10 +298,13 @@ public class FileManager : IDisposable
             {
                 throw new IOException($"Cannot decompress data", ex);
             }
-        if (AllowCache ?? GlobalAllowCache)
+        lock (FrameworkSync.Gate)
         {
-            HashCacheType modified = new(data, Base.ElapsedMilliseconds);
-            HashCache.TryAdd(Hash, modified);
+            if (AllowCache ?? GlobalAllowCache)
+            {
+                HashCacheType modified = new(data, Base.ElapsedMilliseconds);
+                HashCache.TryAdd(Hash, modified);
+            }
         }
         return data;
     }
@@ -321,8 +362,10 @@ public class FileManager : IDisposable
     /// 创建文件
     /// </summary>
     /// <param name="文件路径"></param>
-    public void CreateFile(string Path) =>
+    public void CreateFile(string Path)
+    {
         Task.Run(() => CreateFileAsync(Path)).ConfigureAwait(false).GetAwaiter().GetResult();
+    }
 
     /// <summary>
     /// 创建目录
@@ -355,11 +398,13 @@ public class FileManager : IDisposable
     /// </summary>
     /// <param name="文件路径"></param>
     /// <param name="文本"></param>
-    public void WriteAllText(string Path, string Text) =>
+    public void WriteAllText(string Path, string Text)
+    {
         Task.Run(() => WriteAllTextAsync(Path, Text))
             .ConfigureAwait(false)
             .GetAwaiter()
             .GetResult();
+    }
 
     /// <summary>
     /// 异步写入数据到文件
@@ -379,11 +424,13 @@ public class FileManager : IDisposable
     /// </summary>
     /// <param name="文件路径"></param>
     /// <param name="数据"></param>
-    public void WriteAllBytes(string Path, byte[] Bytes) =>
+    public void WriteAllBytes(string Path, byte[] Bytes)
+    {
         Task.Run(() => WriteAllBytesAsync(Path, Bytes))
             .ConfigureAwait(false)
             .GetAwaiter()
             .GetResult();
+    }
 
     /// <summary>
     /// 异步删除文件
@@ -404,8 +451,10 @@ public class FileManager : IDisposable
     /// 删除文件
     /// </summary>
     /// <param name="文件路径"></param>
-    public void DeleteFile(string Path) =>
+    public void DeleteFile(string Path)
+    {
         Task.Run(() => DeleteFileAsync(Path)).ConfigureAwait(false).GetAwaiter().GetResult();
+    }
 
     /// <summary>
     /// 异步删除目录
@@ -434,8 +483,10 @@ public class FileManager : IDisposable
     /// 删除目录
     /// </summary>
     /// <param name="目录路径"></param>
-    public void DeleteDirectory(string Path) =>
+    public void DeleteDirectory(string Path)
+    {
         Task.Run(() => DeleteDirectoryAsync(Path)).ConfigureAwait(false).GetAwaiter().GetResult();
+    }
 
     /// <summary>
     /// 异步获取目录下所有文件
@@ -459,8 +510,10 @@ public class FileManager : IDisposable
     /// </summary>
     /// <param name="目录路径"></param>
     /// <returns>文件路径数组</returns>
-    public string[] GetFiles(string Path) =>
-        Task.Run(() => GetFilesAsync(Path)).ConfigureAwait(false).GetAwaiter().GetResult();
+    public string[] GetFiles(string Path)
+    {
+        return Task.Run(() => GetFilesAsync(Path)).ConfigureAwait(false).GetAwaiter().GetResult();
+    }
 
     /// <summary>
     /// 异步获取目录下所有目录
@@ -660,65 +713,79 @@ public class FileManager : IDisposable
     /// </summary>
     /// <param name="目录路径"></param>
     /// <param name="新路径"></param>
-    public void MoveDirectory(string Path, string Target) =>
+    public void MoveDirectory(string Path, string Target)
+    {
         Task.Run(() => MoveDirectoryAsync(Path, Target))
             .ConfigureAwait(false)
             .GetAwaiter()
             .GetResult();
+    }
 
     /// <summary>
     /// 移动文件
     /// </summary>
     /// <param name="文件路径"></param>
     /// <param name="新路径"></param>
-    public void MoveFile(string Path, string Target) =>
+    public void MoveFile(string Path, string Target)
+    {
         Task.Run(() => MoveFileAsync(Path, Target)).ConfigureAwait(false).GetAwaiter().GetResult();
+    }
 
     /// <summary>
     /// 复制文件
     /// </summary>
     /// <param name="文件路径"></param>
     /// <param name="目标路径"></param>
-    public void CopyFile(string Path, string Target) =>
+    public void CopyFile(string Path, string Target)
+    {
         Task.Run(() => CopyFileAsync(Path, Target)).ConfigureAwait(false).GetAwaiter().GetResult();
+    }
 
     /// <summary>
     /// 复制目录
     /// </summary>
     /// <param name="目录路径"></param>
     /// <param name="目标路径"></param>
-    public void CopyDirectory(string Path, string Target) =>
+    public void CopyDirectory(string Path, string Target)
+    {
         Task.Run(() => CopyDirectoryAsync(Path, Target))
             .ConfigureAwait(false)
             .GetAwaiter()
             .GetResult();
+    }
 
     /// <summary>
     /// 重命名文件
     /// </summary>
     /// <param name="文件路径"></param>
     /// <param name="新名称"></param>
-    public void RenameFile(string Path, string Name) =>
+    public void RenameFile(string Path, string Name)
+    {
         Task.Run(() => RenameFileAsync(Path, Name)).ConfigureAwait(false).GetAwaiter().GetResult();
+    }
 
     /// <summary>
     /// 重命名目录
     /// </summary>
     /// <param name="目录路径"></param>
     /// <param name="新名称"></param>
-    public void RenameDirectory(string Path, string Name) =>
+    public void RenameDirectory(string Path, string Name)
+    {
         Task.Run(() => RenameDirectoryAsync(Path, Name))
             .ConfigureAwait(false)
             .GetAwaiter()
             .GetResult();
+    }
 
     /// <summary>
     /// 获取获取目录下所有目录
     /// </summary>
     /// <param name="目录路径"></param>
     /// <returns>目录路径数组</returns>
-    public string[] GetDirectories(string Path) =>
-        Task.Run(() => GetDirectoriesAsync(Path)).ConfigureAwait(false).GetAwaiter().GetResult();
+    public string[] GetDirectories(string Path)
+    {
+        return Task.Run(() => GetDirectoriesAsync(Path)).ConfigureAwait(false).GetAwaiter().GetResult();
+    }
 
     internal async Task<string> WriteAllBytesAsyncForHash(byte[] Byte, string Path = null)
     {
@@ -760,13 +827,16 @@ public class FileManager : IDisposable
         }
         if (Path != null)
             await AddDataRefToHash(Path, TextHash);
-        HashCache.TryGetValue(TextHash, out var hc);
-        HashCacheType modified = new(Byte, Base.ElapsedMilliseconds);
-        if (AllowCache ?? GlobalAllowCache)
-            if (hc != null)
-                HashCache.TryUpdate(TextHash, modified, hc);
-            else
-                HashCache.TryAdd(TextHash, modified);
+        lock (FrameworkSync.Gate)
+        {
+            HashCache.TryGetValue(TextHash, out var hc);
+            HashCacheType modified = new(Byte, Base.ElapsedMilliseconds);
+            if (AllowCache ?? GlobalAllowCache)
+                if (hc != null)
+                    HashCache.TryUpdate(TextHash, modified, hc);
+                else
+                    HashCache.TryAdd(TextHash, modified);
+        }
         return TextHash;
     }
 
@@ -884,11 +954,15 @@ public class FileManager : IDisposable
     }
     public void Dispose()
     {
-        tokenSource.Cancel();
-        _isDisposed = true;
-        WorkDir = null;
+        lock (FrameworkSync.Gate)
+        {
+            if (_isDisposed)
+                return;
+            _isDisposed = true;
+            tokenSource.Cancel();
+            WorkDir = null;
+        }
         cacheManagerThread?.Join(1000);
-        tokenSource.Dispose();
     }
     private CancellationTokenSource tokenSource = new();
 }

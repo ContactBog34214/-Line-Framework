@@ -40,22 +40,44 @@ public class UIRootContainer : UIContainer
     /// </summary>
     public InputManager SourceIM
     {
-        get => sourceIM;
-        set => sourceIM = value;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return sourceIM;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                sourceIM = value;
+        }
     }
 
     /// <summary>当前已接上的来源管理器；未接入时为 <c>null</c>。</summary>
-    public InputManager ConnectedSource => connectedSource;
+    public InputManager ConnectedSource
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return connectedSource;
+        }
+    }
 
     /// <summary>窗口坐标 → UI 坐标的折算倍数（同步到根 <see cref="UIInputManager.IngressScale"/>）。</summary>
     public float IngressScale
     {
-        get => ingressScale;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return ingressScale;
+        }
         set
         {
-            ingressScale = value;
-            if (connectedSource != null)
-                Input.UIManager.IngressScale = value;
+            lock (FrameworkSync.Gate)
+            {
+                ingressScale = value;
+                if (connectedSource != null)
+                    Input.UIManager.IngressScale = value;
+            }
         }
     }
 
@@ -72,16 +94,22 @@ public class UIRootContainer : UIContainer
         Func<Vector2?> pointerPosition = null
     )
     {
-        connectedSource = source;
-        this.ingressScale = ingressScale;
-        Input.UIManager.ConnectTo(source, ingressScale, pointerPosition);
+        lock (FrameworkSync.Gate)
+        {
+            connectedSource = source;
+            this.ingressScale = ingressScale;
+            Input.UIManager.ConnectTo(source, ingressScale, pointerPosition);
+        }
     }
 
     /// <summary>断开根输入管理器与来源的订阅。</summary>
     public void DisconnectInput()
     {
-        connectedSource = null;
-        Input.UIManager.Disconnect();
+        lock (FrameworkSync.Gate)
+        {
+            connectedSource = null;
+            Input.UIManager.Disconnect();
+        }
     }
 
     // ---- 焦点请求：事件线程写入，渲染线程消费 ----
@@ -99,11 +127,14 @@ public class UIRootContainer : UIContainer
     /// </summary>
     public void RequestFocus(Vector2 point)
     {
-        focusRequestX = point.X;
-        focusRequestY = point.Y;
+        lock (FrameworkSync.Gate)
+        {
+            focusRequestX = point.X;
+            focusRequestY = point.Y;
 
-        // 最后写序号：保证读到新序号的消费者一定也读到新坐标。
-        focusRequestSeq = focusRequestSeq + 1;
+            // 最后写序号：保证读到新序号的消费者一定也读到新坐标。
+            focusRequestSeq = focusRequestSeq + 1;
+        }
     }
 
     /// <summary>
@@ -112,15 +143,18 @@ public class UIRootContainer : UIContainer
     /// </summary>
     public bool TryConsumeFocusRequest(out Vector2 point)
     {
-        int seq = focusRequestSeq;
-        if (seq == focusConsumedSeq)
+        lock (FrameworkSync.Gate)
         {
-            point = default;
-            return false;
-        }
+            int seq = focusRequestSeq;
+            if (seq == focusConsumedSeq)
+            {
+                point = default;
+                return false;
+            }
 
-        focusConsumedSeq = seq;
-        point = new Vector2(focusRequestX, focusRequestY);
-        return true;
+            focusConsumedSeq = seq;
+            point = new Vector2(focusRequestX, focusRequestY);
+            return true;
+        }
     }
 }

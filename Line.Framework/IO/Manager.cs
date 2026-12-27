@@ -25,8 +25,15 @@ public class InputManager
     private readonly List<InputHandler> handlers = [];
     private readonly Dictionary<Type, InputHandler> handlersByGroup = [];
 
-    /// <summary>已注册的处理器（注册顺序 = 分发顺序）。</summary>
-    public IReadOnlyList<InputHandler> Handlers => handlers;
+    /// <summary>已注册的处理器快照（注册顺序 = 分发顺序）。</summary>
+    public IReadOnlyList<InputHandler> Handlers
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return handlers.ToArray();
+        }
+    }
 
     /// <summary>
     /// 原始事件流：每收到一个事件（无论是否被本管理器消费）都会触发。
@@ -35,13 +42,41 @@ public class InputManager
     /// 子 UI 管理器用它订阅上级输入，再交给自己的处理器处理/再分发。
     /// </para>
     /// </summary>
-    public event Action<IWindowEvent> RawEvent;
+    private Action<IWindowEvent> rawEvent;
+
+    public event Action<IWindowEvent> RawEvent
+    {
+        add
+        {
+            lock (FrameworkSync.Gate)
+                rawEvent += value;
+        }
+        remove
+        {
+            lock (FrameworkSync.Gate)
+                rawEvent -= value;
+        }
+    }
 
     /// <summary>
     /// 没有任何处理器消费的事件。原生事件给 <see cref="UnknownEvent.Native"/>，
     /// 抽象事件给事件对象本身。
     /// </summary>
-    public event Action<object> OnUnknown;
+    private Action<object> onUnknown;
+
+    public event Action<object> OnUnknown
+    {
+        add
+        {
+            lock (FrameworkSync.Gate)
+                onUnknown += value;
+        }
+        remove
+        {
+            lock (FrameworkSync.Gate)
+                onUnknown -= value;
+        }
+    }
 
     public InputManager(IHost window)
     {
@@ -65,29 +100,37 @@ public class InputManager
     {
         ArgumentNullException.ThrowIfNull(handler);
 
-        var group = handler.Group ?? handler.GetType();
-        if (handlersByGroup.ContainsKey(group))
+        lock (FrameworkSync.Gate)
         {
-            throw new InvalidOperationException(
-                $"An input handler for group '{group.Name}' is already registered "
-                    + $"({handlersByGroup[group].GetType().Name})."
-            );
-        }
+            var group = handler.Group ?? handler.GetType();
+            if (handlersByGroup.ContainsKey(group))
+            {
+                throw new InvalidOperationException(
+                    $"An input handler for group '{group.Name}' is already registered "
+                        + $"({handlersByGroup[group].GetType().Name})."
+                );
+            }
 
-        handler.Manager = this;
-        handlersByGroup.Add(group, handler);
-        handlers.Add(handler);
+            handler.Manager = this;
+            handlersByGroup.Add(group, handler);
+            handlers.Add(handler);
+        }
     }
 
     /// <summary>注销处理器；不存在时返回 <c>false</c>。</summary>
     public bool UnregisterHandler(InputHandler handler)
     {
-        if (handler == null || !handlers.Remove(handler))
+        if (handler == null)
             return false;
+        lock (FrameworkSync.Gate)
+        {
+            if (!handlers.Remove(handler))
+                return false;
 
-        handlersByGroup.Remove(handler.Group ?? handler.GetType());
-        handler.Manager = null;
-        return true;
+            handlersByGroup.Remove(handler.Group ?? handler.GetType());
+            handler.Manager = null;
+            return true;
+        }
     }
 
     /// <summary>按类型取处理器；找不到时抛 <see cref="KeyNotFoundException"/>。</summary>
@@ -104,23 +147,26 @@ public class InputManager
     public bool TryGetHandler<T>(out T handler)
         where T : InputHandler
     {
-        if (handlersByGroup.TryGetValue(typeof(T), out var byGroup) && byGroup is T typed)
+        lock (FrameworkSync.Gate)
         {
-            handler = typed;
-            return true;
-        }
-
-        foreach (var h in handlers)
-        {
-            if (h is T match)
+            if (handlersByGroup.TryGetValue(typeof(T), out var byGroup) && byGroup is T typed)
             {
-                handler = match;
+                handler = typed;
                 return true;
             }
-        }
 
-        handler = null;
-        return false;
+            foreach (var h in handlers)
+            {
+                if (h is T match)
+                {
+                    handler = match;
+                    return true;
+                }
+            }
+
+            handler = null;
+            return false;
+        }
     }
 
     #endregion
@@ -156,28 +202,31 @@ public class InputManager
         if (evt == null)
             return false;
 
-        bool handled = false;
-
-        foreach (var handler in handlers)
+        lock (FrameworkSync.Gate)
         {
-            if (!Declares(handler, evt))
-                continue;
+            bool handled = false;
 
-            if (handler.Handle(evt))
+            foreach (var handler in handlers)
             {
-                handled = true;
-                break;
+                if (!Declares(handler, evt))
+                    continue;
+
+                if (handler.Handle(evt))
+                {
+                    handled = true;
+                    break;
+                }
             }
+
+            // 原始事件流在处理器之后触发：订阅者（子 UI）读到的
+            // 指针状态、按键表已经是本事件处理完的样子。
+            rawEvent?.Invoke(evt);
+
+            if (!handled)
+                onUnknown?.Invoke(evt is UnknownEvent unknown ? unknown.Native ?? evt : evt);
+
+            return handled;
         }
-
-        // 原始事件流在处理器之后触发：订阅者（子 UI）读到的
-        // 指针状态、按键表已经是本事件处理完的样子。
-        RawEvent?.Invoke(evt);
-
-        if (!handled)
-            OnUnknown?.Invoke(evt is UnknownEvent unknown ? unknown.Native ?? evt : evt);
-
-        return handled;
     }
 
     /// <summary>本管理器是否有处理器声明处理该事件（含原生事件类型）。</summary>
@@ -186,7 +235,8 @@ public class InputManager
         if (evt == null)
             return false;
 
-        return handlers.Any(h => Declares(h, evt));
+        lock (FrameworkSync.Gate)
+            return handlers.Any(h => Declares(h, evt));
     }
 
     private static bool Declares(InputHandler handler, IWindowEvent evt)

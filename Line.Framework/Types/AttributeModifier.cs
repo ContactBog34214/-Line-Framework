@@ -90,11 +90,12 @@ public readonly struct AttributeModifier
 /// 中间过程取整会让 <c>0.5 + 0.5</c> 每步 floor 成 0 而不是 1。
 /// </para>
 /// <para>
-/// <b>不是线程安全的</b>。典型用法是逻辑线程独占，读取方每 tick 取一次值快照。
+/// <b>线程安全</b>：读写由一把私有锁保护。
 /// </para>
 /// </summary>
 public sealed class NumericAttribute
 {
+    private readonly Lock _lock = new();
     private readonly Dictionary<string, AttributeModifier> modifiers = new(StringComparer.Ordinal);
 
     /// <summary>缓存了排序结果的视图。集合变动时置 dirty 后重建。</summary>
@@ -102,40 +103,58 @@ public sealed class NumericAttribute
 
     private double cached;
     private bool dirty = true;
+    private double baseValue;
 
     public NumericAttribute(double baseValue = 0)
     {
-        BaseValue = baseValue;
+        this.baseValue = baseValue;
     }
 
     /// <summary>未修饰的基准值。</summary>
     public double BaseValue
     {
-        get => field;
+        get
+        {
+            lock (_lock)
+                return baseValue;
+        }
         set
         {
-            if (field.Equals(value))
-                return;
+            lock (_lock)
+            {
+                if (baseValue.Equals(value))
+                    return;
 
-            field = value;
-            dirty = true;
+                baseValue = value;
+                dirty = true;
+            }
         }
     }
 
     /// <summary>当前修饰条数。</summary>
-    public int Count => modifiers.Count;
+    public int Count
+    {
+        get
+        {
+            lock (_lock)
+                return modifiers.Count;
+        }
+    }
 
     /// <summary>修饰后的最终值（惰性重算）。</summary>
     public double Value
     {
         get
         {
-            if (!dirty)
-                return cached;
+            lock (_lock)
+            {
+                if (!dirty)
+                    return cached;
 
-            cached = Evaluate();
-            dirty = false;
-            return cached;
+                cached = Evaluate();
+                dirty = false;
+                return cached;
+            }
         }
     }
 
@@ -155,32 +174,47 @@ public sealed class NumericAttribute
             throw new ArgumentNullException(nameof(id));
 
         double order = ParseOrder(id);
-        modifiers[id] = new AttributeModifier(id, kind, value, order);
-        dirty = true;
+        lock (_lock)
+        {
+            modifiers[id] = new AttributeModifier(id, kind, value, order);
+            dirty = true;
+        }
     }
 
     /// <summary>移除某个 ID；不存在时返回 false。</summary>
     public bool RemoveID(string id)
     {
-        if (id == null || !modifiers.Remove(id))
+        if (id == null)
             return false;
+        lock (_lock)
+        {
+            if (!modifiers.Remove(id))
+                return false;
 
-        dirty = true;
-        return true;
+            dirty = true;
+            return true;
+        }
     }
 
     /// <summary>清空全部修饰。</summary>
     public void Clear()
     {
-        if (modifiers.Count == 0)
-            return;
+        lock (_lock)
+        {
+            if (modifiers.Count == 0)
+                return;
 
-        modifiers.Clear();
-        dirty = true;
+            modifiers.Clear();
+            dirty = true;
+        }
     }
 
     /// <summary>手动让缓存失效（例如外部持有并在别处改了值）。</summary>
-    public void Invalidate() => dirty = true;
+    public void Invalidate()
+    {
+        lock (_lock)
+            dirty = true;
+    }
 
     /// <summary>
     /// 解析 ID 的排序键：点号之前的部分按 double 解析。
@@ -277,5 +311,14 @@ public sealed class NumericAttribute
         return v;
     }
 
-    public override string ToString() => $"{Value:0.######} (base {BaseValue:0.######}, {Count} mods)";
+    public override string ToString()
+    {
+        lock (_lock)
+        {
+            double v = dirty ? (cached = Evaluate()) : cached;
+            if (dirty)
+                dirty = false;
+            return $"{v:0.######} (base {baseValue:0.######}, {modifiers.Count} mods)";
+        }
+    }
 }

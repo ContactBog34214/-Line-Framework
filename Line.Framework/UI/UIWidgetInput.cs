@@ -21,7 +21,14 @@ public sealed class UIWidgetInput
     internal UIWidgetInput(UIWidget owner) => _owner = owner;
 
     /// <summary>是否已经创建过本级 UI 输入管理器（挂过处理器）。</summary>
-    public bool HasUIManager => uiManager != null;
+    public bool HasUIManager
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return uiManager != null;
+        }
+    }
 
     /// <summary>
     /// 本级 UI 输入管理器（懒创建）。
@@ -35,25 +42,35 @@ public sealed class UIWidgetInput
     /// <summary>取本级 UI 输入管理器；不存在时创建并接到父级。</summary>
     public UIInputManager GetOrCreateUIManager()
     {
-        if (uiManager != null)
-            return uiManager;
+        lock (FrameworkSync.Gate)
+        {
+            if (uiManager != null)
+                return uiManager;
 
-        var manager = new UIInputManager(_owner);
-        manager.SetParent(_owner.ParentContainer?.Input.GetOrCreateUIManager());
-        uiManager = manager;
-        return manager;
+            var manager = new UIInputManager(_owner);
+            manager.SetParent(_owner.ParentContainer?.Input.GetOrCreateUIManager());
+            uiManager = manager;
+            return manager;
+        }
     }
 
     /// <summary>从 UI 树摘下时断开父级，避免父管理器继续持有已移除的节点。</summary>
-    internal void DetachUIManager() => uiManager?.SetParent(null);
+    internal void DetachUIManager()
+    {
+        lock (FrameworkSync.Gate)
+            uiManager?.SetParent(null);
+    }
 
     /// <summary>控件换容器时把管理器挂到新的父级。</summary>
     internal void ReparentUIManager()
     {
-        if (uiManager == null)
-            return;
+        lock (FrameworkSync.Gate)
+        {
+            if (uiManager == null)
+                return;
 
-        uiManager.SetParent(_owner.ParentContainer?.Input.GetOrCreateUIManager());
+            uiManager.SetParent(_owner.ParentContainer?.Input.GetOrCreateUIManager());
+        }
     }
 
     /// <summary>
@@ -62,7 +79,21 @@ public sealed class UIWidgetInput
     /// 不自动从窗口反查：子控件不该知道窗口在哪，权限与来源由注入方决定。
     /// </para>
     /// </summary>
-    public IInputRoot Root { get; set; }
+    private IInputRoot _root;
+
+    public IInputRoot Root
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _root;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _root = value;
+        }
+    }
 
     /// <summary>
     /// 屏幕坐标 → 逻辑坐标的折算倍数，由根容器下发。
@@ -76,7 +107,21 @@ public sealed class UIWidgetInput
     /// 现在它只作为<b>诊断/信息</b>存在，不要拿它去除坐标。
     /// </para>
     /// </summary>
-    public float CoordinateScale { get; set; } = 1f;
+    private float _coordinateScale = 1f;
+
+    public float CoordinateScale
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _coordinateScale;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _coordinateScale = value;
+        }
+    }
 
     private UIView View => _owner.ParentContainer?.FindView(_owner);
 
@@ -87,7 +132,14 @@ public sealed class UIWidgetInput
     /// offset，所以这里的原始值可以直接参与命中测试与局部坐标换算。
     /// </para>
     /// </summary>
-    public Vector2 CursorPosition => Root?.CursorPosition ?? default;
+    public Vector2 CursorPosition
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return Root?.CursorPosition ?? default;
+        }
+    }
 
     /// <summary>
     /// 光标在本控件局部空间的坐标（左上原点）。
@@ -97,14 +149,17 @@ public sealed class UIWidgetInput
     {
         get
         {
-            var view = View;
+            lock (FrameworkSync.Gate)
+            {
+                var view = View;
             if (view == null)
                 return default;
 
-            if (!Matrix3x2.Invert(view.Matrix, out var inverse))
-                return default;
+                if (!Matrix3x2.Invert(view.Matrix, out var inverse))
+                    return default;
 
-            return Vector2.Transform(CursorPosition, inverse);
+                return Vector2.Transform(CursorPosition, inverse);
+            }
         }
     }
 
@@ -120,17 +175,35 @@ public sealed class UIWidgetInput
     {
         get
         {
-            var view = View;
-            return view != null && view.HitTestScreen(CursorPosition);
+            lock (FrameworkSync.Gate)
+            {
+                var view = View;
+                return view != null && view.HitTestScreen(CursorPosition);
+            }
         }
     }
 
     /// <summary>滚轮增量（正值向下 / 向右）。</summary>
-    public Vector2 WheelDelta => Root?.Mouse?.WheelDelta ?? default;
+    public Vector2 WheelDelta
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return Root?.Mouse?.WheelDelta ?? default;
+        }
+    }
 
     /// <summary>按键是否按下。</summary>
-    public bool IsKeyDown(KeyCode key) => Root?.IsKeyDown(key) ?? false;
+    public bool IsKeyDown(KeyCode key)
+    {
+        lock (FrameworkSync.Gate)
+            return Root?.IsKeyDown(key) ?? false;
+    }
 
     /// <summary>鼠标键是否按下。</summary>
-    public bool IsMouseButtonDown(MouseButton button) => Root?.IsMouseButtonDown(button) ?? false;
+    public bool IsMouseButtonDown(MouseButton button)
+    {
+        lock (FrameworkSync.Gate)
+            return Root?.IsMouseButtonDown(button) ?? false;
+    }
 }

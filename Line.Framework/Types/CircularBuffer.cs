@@ -11,10 +11,16 @@ public class CircularBuffer<T> : IEnumerable<T>
 {
     public IEnumerator<T> GetEnumerator()
     {
-        for (long i = 0; i < Count; i++)
+        T[] snapshot;
+        lock (_lock)
         {
-            yield return Buffer[i];
+            long count = Count;
+            snapshot = new T[count];
+            for (long i = 0; i < count; i++)
+                snapshot[i] = Buffer[PhysicalIndex(i)];
         }
+
+        return ((IEnumerable<T>)snapshot).GetEnumerator();
     }
 
     private readonly Lock _lock = new();
@@ -33,8 +39,11 @@ public class CircularBuffer<T> : IEnumerable<T>
         {
             if (value < 0)
                 throw new InvalidDataException($"Buffer Size cannot be {value}");
-            field = value;
-            Reset();
+            lock (_lock)
+            {
+                field = value;
+                ResetUnlocked();
+            }
         }
     }
     private long AddPtr = 0;
@@ -45,30 +54,37 @@ public class CircularBuffer<T> : IEnumerable<T>
     /// </summary>
     public long Count
     {
-        get => Circulated ? Size : AddPtr;
+        get
+        {
+            lock (_lock)
+                return Circulated ? Size : AddPtr;
+        }
     }
     public T this[long i]
     {
         get
         {
-            void throwOutsideTheBounds() =>
-                throw new ArgumentOutOfRangeException(
-                    nameof(i),
-                    i,
-                    "Index was outside the bounds of the array."
-                );
-            if (i < 0)
-                throwOutsideTheBounds();
-            if (Circulated)
+            lock (_lock)
             {
-                if (i >= Size)
+                void throwOutsideTheBounds() =>
+                    throw new ArgumentOutOfRangeException(
+                        nameof(i),
+                        i,
+                        "Index was outside the bounds of the array."
+                    );
+                if (i < 0)
                     throwOutsideTheBounds();
-                var tg = (AddPtr + i) % Size;
-                return Buffer[tg];
+                if (Circulated)
+                {
+                    if (i >= Size)
+                        throwOutsideTheBounds();
+                    var tg = (AddPtr + i) % Size;
+                    return Buffer[tg];
+                }
+                if (i >= Count)
+                    throwOutsideTheBounds();
+                return Buffer[i];
             }
-            if (i >= Count)
-                throwOutsideTheBounds();
-            return Buffer[i];
         }
     }
 
@@ -79,10 +95,10 @@ public class CircularBuffer<T> : IEnumerable<T>
     /// <exception cref="InvalidOperationException"></exception>
     public void Add(T value)
     {
-        if (Size <= 0)
-            throw new InvalidOperationException("Cannot add to a buffer of size 0.");
         lock (_lock)
         {
+            if (Size <= 0)
+                throw new InvalidOperationException("Cannot add to a buffer of size 0.");
             Buffer[AddPtr] = value;
             AddPtr++;
             if (AddPtr >= Size)
@@ -99,11 +115,14 @@ public class CircularBuffer<T> : IEnumerable<T>
     public void Reset()
     {
         lock (_lock)
-        {
-            Buffer = new(Size);
-            AddPtr = 0;
-            Circulated = false;
-        }
+            ResetUnlocked();
+    }
+
+    private void ResetUnlocked()
+    {
+        Buffer = new(Size);
+        AddPtr = 0;
+        Circulated = false;
     }
 
     /// <summary>逻辑下标（0 = 最旧）→ 物理下标。</summary>

@@ -3,71 +3,120 @@ using System.Collections.Generic;
 
 namespace Line.Framework.Types;
 
-public class TrackableList<T> : IEnumerable<T> // 1. 继承 IEnumerable<T>
+/// <summary>带脏标记的线程安全列表。</summary>
+public class TrackableList<T> : IEnumerable<T>
 {
-    private readonly List<T> _list = new();
-    public bool IsDirty { get; private set; }
+    private readonly Lock _lock = new();
+    private readonly List<T> _list;
+    private bool _dirty;
 
-    // 添加
+    public bool IsDirty
+    {
+        get
+        {
+            lock (_lock)
+                return _dirty;
+        }
+        private set
+        {
+            lock (_lock)
+                _dirty = value;
+        }
+    }
+
     public void Add(T item)
     {
-        _list.Add(item);
-        IsDirty = true;
+        lock (_lock)
+        {
+            _list.Add(item);
+            _dirty = true;
+        }
     }
 
-    // 批量添加（可选）
     public void AddRange(IEnumerable<T> items)
     {
-        _list.AddRange(items);
-        IsDirty = true;
+        lock (_lock)
+        {
+            _list.AddRange(items);
+            _dirty = true;
+        }
     }
 
-    // 删除
     public bool Remove(T item)
     {
-        if (_list.Remove(item))
+        lock (_lock)
         {
-            IsDirty = true;
-            return true;
+            if (_list.Remove(item))
+            {
+                _dirty = true;
+                return true;
+            }
+            return false;
         }
-        return false;
     }
 
-    // 清空
     public void Clear()
     {
-        _list.Clear();
-        IsDirty = true;
-    }
-
-    // 索引器（修改元素会触发脏标志）
-    public T this[int index]
-    {
-        get => _list[index];
-        set
+        lock (_lock)
         {
-            _list[index] = value;
-            IsDirty = true;
+            _list.Clear();
+            _dirty = true;
         }
     }
 
-    // 获取内部只读副本（用于安全地读取）
-    public IReadOnlyList<T> AsReadOnly() => _list.AsReadOnly();
+    public T this[int index]
+    {
+        get
+        {
+            lock (_lock)
+                return _list[index];
+        }
+        set
+        {
+            lock (_lock)
+            {
+                _list[index] = value;
+                _dirty = true;
+            }
+        }
+    }
 
-    // 重置脏标志（保存数据后调用）
-    public void ResetDirty() => IsDirty = false;
+    /// <summary>获取内部只读快照（线程安全）。</summary>
+    public IReadOnlyList<T> AsReadOnly()
+    {
+        lock (_lock)
+            return _list.ToArray();
+    }
 
-    // 2. 关键修复：实现 GetEnumerator，支持 foreach
-    public IEnumerator<T> GetEnumerator() => _list.GetEnumerator();
+    public void ResetDirty()
+    {
+        lock (_lock)
+            _dirty = false;
+    }
 
-    // 3. 显式实现非泛型接口（C# 语法要求）
-    IEnumerator IEnumerable.GetEnumerator() => _list.GetEnumerator();
+    public IEnumerator<T> GetEnumerator()
+    {
+        T[] snapshot;
+        lock (_lock)
+            snapshot = _list.ToArray();
+        return ((IEnumerable<T>)snapshot).GetEnumerator();
+    }
 
-    public int Count => _list.Count;
+    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+    public int Count
+    {
+        get
+        {
+            lock (_lock)
+                return _list.Count;
+        }
+    }
 
     public static implicit operator List<T>(TrackableList<T> values)
     {
-        return [.. values._list];
+        lock (values._lock)
+            return [.. values._list];
     }
 
     public static implicit operator TrackableList<T>(List<T> values)
@@ -80,6 +129,6 @@ public class TrackableList<T> : IEnumerable<T> // 1. 继承 IEnumerable<T>
     public TrackableList(List<T> values = null)
     {
         _list = values ?? new();
-        IsDirty = false;
+        _dirty = false;
     }
 }

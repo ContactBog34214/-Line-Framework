@@ -10,13 +10,17 @@ public class LongArray<T> : IEnumerable<T>
 {
     private const int PageSize = 1 << 20; // 每页 1,048,576 个元素（1M）
     private readonly List<T[]> _pages;
+    private readonly Lock _lock = new();
 
     public IEnumerator<T> GetEnumerator()
     {
-        for (long i = 0; i < Length; i++)
+        T[] snapshot = new T[Length];
+        lock (_lock)
         {
-            yield return this[i];
+            for (long i = 0; i < Length; i++)
+                snapshot[i] = GetUnlocked(i);
         }
+        return ((IEnumerable<T>)snapshot).GetEnumerator();
     }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
@@ -40,23 +44,32 @@ public class LongArray<T> : IEnumerable<T>
         }
     }
 
+    private T GetUnlocked(long index)
+    {
+        if (index < 0 || index >= Length)
+            throw new IndexOutOfRangeException();
+        int pageIndex = (int)(index / PageSize);
+        int offset = (int)(index % PageSize);
+        return _pages[pageIndex][offset];
+    }
+
     public T this[long index]
     {
         get
         {
-            if (index < 0 || index >= Length)
-                throw new IndexOutOfRangeException();
-            int pageIndex = (int)(index / PageSize);
-            int offset = (int)(index % PageSize);
-            return _pages[pageIndex][offset];
+            lock (_lock)
+                return GetUnlocked(index);
         }
         set
         {
-            if (index < 0 || index >= Length)
-                throw new IndexOutOfRangeException();
-            int pageIndex = (int)(index / PageSize);
-            int offset = (int)(index % PageSize);
-            _pages[pageIndex][offset] = value;
+            lock (_lock)
+            {
+                if (index < 0 || index >= Length)
+                    throw new IndexOutOfRangeException();
+                int pageIndex = (int)(index / PageSize);
+                int offset = (int)(index % PageSize);
+                _pages[pageIndex][offset] = value;
+            }
         }
     }
 }

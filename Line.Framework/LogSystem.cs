@@ -105,11 +105,15 @@ public static class Log
     private static readonly CancellationTokenSource s_cancelToken = new();
     private static readonly Task s_workerTask;
 
-    // 配置选项
-    private static bool s_enableConsole = true;
-    private static string s_logFilePath = "logs/game.log";
-    private static LogLevel s_minLevel = LogLevel.Debug;
-    private static bool s_enableFileLog = true;
+    // 配置选项（全部按 volatile / 原子读写，任意线程可并发修改与读取）
+    private static volatile bool s_enableConsole = true;
+    private static volatile string s_logFilePath = "logs/game.log";
+    private static int s_minLevel = (int)LogLevel.Debug;
+    private static volatile bool s_enableFileLog = true;
+    private static long s_foldWindowTicks = TimeSpan.FromSeconds(3).Ticks;
+    private static int s_enableFolding = 1;
+    private static readonly Lock s_writeGate = new();
+    private static int s_shutdown;
 
     // ---------- 重复日志折叠 ----------
     //
@@ -130,7 +134,11 @@ public static class Log
     // 全部状态只在工作线程（单消费者）里读写，因此不加锁。
 
     /// <summary>是否启用重复日志折叠。</summary>
-    public static bool EnableFolding { get; set; } = true;
+    public static bool EnableFolding
+    {
+        get => Volatile.Read(ref s_enableFolding) != 0;
+        set => Volatile.Write(ref s_enableFolding, value ? 1 : 0);
+    }
 
     /// <summary>
     /// 折叠窗口：连续相同的日志在这段时间内合并成一条。
@@ -138,7 +146,11 @@ public static class Log
     /// 锚定在区间起点，因此持续刷屏时每 <see cref="FoldWindow"/> 输出一行。
     /// </para>
     /// </summary>
-    public static TimeSpan FoldWindow { get; set; } = TimeSpan.FromSeconds(3);
+    public static TimeSpan FoldWindow
+    {
+        get => TimeSpan.FromTicks(Interlocked.Read(ref s_foldWindowTicks));
+        set => Interlocked.Exchange(ref s_foldWindowTicks, value.Ticks);
+    }
 
     /// <summary>
     /// 最后一条被处理（不管输出还是折叠）的原始日志，
@@ -177,7 +189,7 @@ public static class Log
     /// 最小记录级别
     /// </summary>
     /// <param name="日志等级"></param>
-    public static void SetMinLevel(LogLevel level) => s_minLevel = level;
+    public static void SetMinLevel(LogLevel level) => Volatile.Write(ref s_minLevel, (int)level);
 
     /// <summary>
     /// 当前配置下该级别是否会被输出。
@@ -186,7 +198,7 @@ public static class Log
     /// 直接调 <c>Log.Debug</c> 也能过滤，但参数会先被拼出来。
     /// </para>
     /// </summary>
-    public static bool IsEnabled(LogLevel level) => level >= s_minLevel;
+    public static bool IsEnabled(LogLevel level) => (int)level >= Volatile.Read(ref s_minLevel);
 
     // 设置是否输出到控制台
     /// <summary>
@@ -267,7 +279,7 @@ public static class Log
 
     private static void Enqueue(LogLevel level, string msg, string source, string foldKey = null)
     {
-        if (level < s_minLevel)
+        if ((int)level < Volatile.Read(ref s_minLevel))
             return; // 低于设定级别直接丢弃
 
         // 必须在<b>这里</b>解析来源，不能等到消费者线程再算：那条线程是日志
@@ -508,7 +520,9 @@ public static class Log
         if (!s_enableConsole)
             return;
 
-        var originalColor = Console.ForegroundColor;
+        lock (s_writeGate)
+        {
+            var originalColor = Console.ForegroundColor;
         var levelColor = entry.Level switch
         {
             LogLevel.Warning => ConsoleColor.Yellow,
@@ -542,15 +556,17 @@ public static class Log
             // 否则整个终端会一直停在黄色/青色。
             Console.ForegroundColor = originalColor;
         }
+        }
     }
 
     private static void WriteToFile(LogEntry entry)
     {
-        if (!s_enableFileLog)
+        if (!s_enableFileLog || string.IsNullOrEmpty(s_logFilePath))
             return;
         try
         {
-            File.AppendAllText(s_logFilePath, entry + Environment.NewLine);
+            lock (s_writeGate)
+                File.AppendAllText(s_logFilePath, entry + Environment.NewLine);
         }
         catch (Exception ex)
         {
@@ -565,12 +581,18 @@ public static class Log
     /// </summary>
     public static void Shutdown()
     {
-        s_cancelToken.Cancel();
+        if (Interlocked.Exchange(ref s_shutdown, 1) != 0)
+            return;
+
         try
         {
-            s_workerTask.Wait(2000);
+            s_cancelToken.Cancel();
+            try
+            {
+                s_workerTask?.Wait(2000);
+            }
+            catch { }
         }
-        catch { }
-        s_cancelToken.Dispose();
+        catch (ObjectDisposedException) { }
     }
 }

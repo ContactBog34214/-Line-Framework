@@ -17,8 +17,7 @@ namespace Line.Framework.UI;
 /// 因此子容器可以覆盖一个类型，再 <see cref="Remove{T}"/> 掉就回到了「继承」父容器的值。
 /// </para>
 /// <para>
-/// <b>线程</b>：不做加锁。与 UI 树一样属于 UI 线程（渲染线程 / 输入线程）的数据，
-/// 跨线程设置请用宿主线程切换手段。
+/// <b>线程</b>：所有读写都走框架共享门（<see cref="FrameworkSync.Gate"/>），可跨线程安全调用。
 /// </para>
 /// </summary>
 public sealed class UIContext
@@ -48,8 +47,16 @@ public sealed class UIContext
     /// </summary>
     public UIContext Fallback
     {
-        get => fallback;
-        set => fallback = value;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return fallback;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                fallback = value;
+        }
     }
 
     /// <summary>
@@ -73,6 +80,12 @@ public sealed class UIContext
     /// </summary>
     /// <returns>是否找到（找到时 <paramref name="value"/> 非默认）。</returns>
     public bool TryGet<T>(out T value)
+    {
+        lock (FrameworkSync.Gate)
+            return TryGetCore<T>(out value);
+    }
+
+    private bool TryGetCore<T>(out T value)
     {
         var key = typeof(T);
 
@@ -140,7 +153,8 @@ public sealed class UIContext
     public void Set<T>(T value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        values[typeof(T)] = value;
+        lock (FrameworkSync.Gate)
+            values[typeof(T)] = value;
     }
 
     /// <summary>
@@ -150,6 +164,7 @@ public sealed class UIContext
     /// <returns>本容器上是否确实删掉了一项。</returns>
     public bool Remove<T>()
     {
-        return values.Remove(typeof(T));
+        lock (FrameworkSync.Gate)
+            return values.Remove(typeof(T));
     }
 }

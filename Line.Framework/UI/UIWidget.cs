@@ -25,8 +25,22 @@ namespace Line.Framework.UI;
 /// </summary>
 public abstract class UIWidget : IDisposable
 {
+    private string _name;
+
     /// <summary>名称（查找 / 调试用，不参与布局）。</summary>
-    public string Name { get; set; }
+    public string Name
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _name;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _name = value;
+        }
+    }
 
     /// <summary>
     /// 本控件的内容是否支持「按缩放重画」。
@@ -63,7 +77,21 @@ public abstract class UIWidget : IDisposable
     /// 普通控件不要自己改它。
     /// </para>
     /// </summary>
-    public float RenderScale { get; set; } = 1f;
+    private float _renderScale = 1f;
+
+    public float RenderScale
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _renderScale;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _renderScale = value;
+        }
+    }
 
     #region 布局参数
 
@@ -78,30 +106,44 @@ public abstract class UIWidget : IDisposable
     /// </summary>
     public DynamicValue<Coord2> Position
     {
-        get => _position;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _position;
+        }
         set
         {
-            if (ReferenceEquals(_position, value))
-                return;
-            _position.OnChange -= HandlePositionChanged;
-            _position = value ?? new(new Coord2());
-            _position.OnChange += HandlePositionChanged;
-            NotifyLayoutChanged();
+            lock (FrameworkSync.Gate)
+            {
+                if (ReferenceEquals(_position, value))
+                    return;
+                _position.OnChange -= HandlePositionChanged;
+                _position = value ?? new(new Coord2());
+                _position.OnChange += HandlePositionChanged;
+                NotifyLayoutChanged();
+            }
         }
     }
 
     /// <summary>大小：语义同 <see cref="Position"/>（<c>scale</c> 为父容器尺寸的百分比）。</summary>
     public DynamicValue<Coord2> Size
     {
-        get => _size;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _size;
+        }
         set
         {
-            if (ReferenceEquals(_size, value))
-                return;
-            _size.OnChange -= HandleSizeChanged;
-            _size = value ?? new(new Coord2());
-            _size.OnChange += HandleSizeChanged;
-            NotifyLayoutChanged();
+            lock (FrameworkSync.Gate)
+            {
+                if (ReferenceEquals(_size, value))
+                    return;
+                _size.OnChange -= HandleSizeChanged;
+                _size = value ?? new(new Coord2());
+                _size.OnChange += HandleSizeChanged;
+                NotifyLayoutChanged();
+            }
         }
     }
 
@@ -111,15 +153,22 @@ public abstract class UIWidget : IDisposable
     /// </summary>
     public DynamicValue<bool> Visible
     {
-        get => _visible;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _visible;
+        }
         set
         {
-            if (ReferenceEquals(_visible, value))
-                return;
-            _visible.OnChange -= HandleVisibleChanged;
-            _visible = value ?? new(true, false);
-            _visible.OnChange += HandleVisibleChanged;
-            NotifyLayoutChanged();
+            lock (FrameworkSync.Gate)
+            {
+                if (ReferenceEquals(_visible, value))
+                    return;
+                _visible.OnChange -= HandleVisibleChanged;
+                _visible = value ?? new(true, false);
+                _visible.OnChange += HandleVisibleChanged;
+                NotifyLayoutChanged();
+            }
         }
     }
 
@@ -127,7 +176,21 @@ public abstract class UIWidget : IDisposable
     /// 锚点（0..1），<b>只是旋转支点</b>（对应 WPF 的 <c>RenderTransformOrigin</c>）。
     /// <para>不影响布局结果，改它不会让容器重跑布局。</para>
     /// </summary>
-    public DynamicValue<Vector2> Anchor { get; set; } = new(Vector2.Zero);
+    private DynamicValue<Vector2> _anchor = new(Vector2.Zero);
+
+    public DynamicValue<Vector2> Anchor
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _anchor;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _anchor = value;
+        }
+    }
 
     /// <summary>
     /// 原点的对齐方式（0..1）：<see cref="Position"/> 指向<b>自身矩形里这一点</b>。
@@ -142,26 +205,75 @@ public abstract class UIWidget : IDisposable
     /// </summary>
     public DynamicValue<Vector2> Origin
     {
-        get => _origin;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _origin;
+        }
         set
         {
-            if (ReferenceEquals(_origin, value))
-                return;
-            _origin.OnChange -= HandleOriginChanged;
-            _origin = value ?? new(Vector2.Zero);
-            _origin.OnChange += HandleOriginChanged;
-            NotifyLayoutChanged();
+            lock (FrameworkSync.Gate)
+            {
+                if (ReferenceEquals(_origin, value))
+                    return;
+                _origin.OnChange -= HandleOriginChanged;
+                _origin = value ?? new(Vector2.Zero);
+                _origin.OnChange += HandleOriginChanged;
+                NotifyLayoutChanged();
+            }
         }
     }
 
     /// <summary>旋转角（度，顺时针为正）。只影响变换与命中，不影响布局。</summary>
-    public DynamicValue<float> Rotation { get; set; } = 0;
+    private DynamicValue<float> _rotation = 0;
+
+    public DynamicValue<float> Rotation
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _rotation;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _rotation = value;
+        }
+    }
 
     /// <summary>自身不透明度。沿祖先链累乘后写入顶点色 alpha，由 view 负责。</summary>
-    public DynamicValue<float> Opacity { get; set; } = 1;
+    private DynamicValue<float> _opacity = 1;
+
+    public DynamicValue<float> Opacity
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _opacity;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _opacity = value;
+        }
+    }
 
     /// <summary>命中模式（叶子默认自身与子项都可命中）。</summary>
-    public TouchMode TouchMode { get; set; } = TouchMode.All;
+    private TouchMode _touchMode = TouchMode.All;
+
+    public TouchMode TouchMode
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _touchMode;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _touchMode = value;
+        }
+    }
 
     /// <summary>
     /// 布局参数（位置 / 大小 / 原点 / 可见性）发生变化。
@@ -170,7 +282,21 @@ public abstract class UIWidget : IDisposable
     /// 它们只是每帧的变换参数，置脏会让滚动/淡入把整棵子树重排一遍。
     /// </para>
     /// </summary>
-    public event Action<UIWidget> LayoutParametersChanged;
+    private Action<UIWidget> layoutParametersChanged;
+
+    public event Action<UIWidget> LayoutParametersChanged
+    {
+        add
+        {
+            lock (FrameworkSync.Gate)
+                layoutParametersChanged += value;
+        }
+        remove
+        {
+            lock (FrameworkSync.Gate)
+                layoutParametersChanged -= value;
+        }
+    }
 
     private void HandlePositionChanged(Coord2 value) => NotifyLayoutChanged();
 
@@ -181,7 +307,11 @@ public abstract class UIWidget : IDisposable
     private void HandleVisibleChanged(bool value) => NotifyLayoutChanged();
 
     /// <summary>手动通知布局参数已变化。</summary>
-    protected void NotifyLayoutChanged() => LayoutParametersChanged?.Invoke(this);
+    protected void NotifyLayoutChanged()
+    {
+        lock (FrameworkSync.Gate)
+            layoutParametersChanged?.Invoke(this);
+    }
 
     #endregion
 
@@ -213,8 +343,11 @@ public abstract class UIWidget : IDisposable
     /// </summary>
     public bool HitTestLocal(Vector2 local)
     {
-        var view = ParentContainer?.FindView(this);
-        return view != null && HitTest(local, view.HitRect.Size);
+        lock (FrameworkSync.Gate)
+        {
+            var view = ParentContainer?.FindView(this);
+            return view != null && HitTest(local, view.HitRect.Size);
+        }
     }
 
     #endregion
@@ -225,7 +358,16 @@ public abstract class UIWidget : IDisposable
     /// 内容版本号。任何使“已缓存顶点”失效的自身变化都应 +1
     /// （文本改了、颜色变了、进度值变了…）。
     /// </summary>
-    public long ContentVersion { get; private set; }
+    private long _contentVersion;
+
+    public long ContentVersion
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _contentVersion;
+        }
+    }
 
     /// <summary>
     /// “缓存不可信”标志。容器在改动了 view 尺寸、或控件被复用等外部原因时置位，
@@ -234,7 +376,21 @@ public abstract class UIWidget : IDisposable
     /// <b>语义不是“立刻重建”</b>：view 在同一帧内清标志并重建。
     /// </para>
     /// </summary>
-    public bool Refresh { get; protected internal set; }
+    private bool _refresh;
+
+    public bool Refresh
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _refresh;
+        }
+        protected internal set
+        {
+            lock (FrameworkSync.Gate)
+                _refresh = value;
+        }
+    }
 
     private bool _contentIncomplete;
 
@@ -248,25 +404,62 @@ public abstract class UIWidget : IDisposable
     /// </summary>
     protected bool ContentIncomplete
     {
-        get => _contentIncomplete;
-        set => _contentIncomplete = value;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _contentIncomplete;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _contentIncomplete = value;
+        }
     }
 
     /// <summary>让内容缓存失效（版本号 +1）。</summary>
-    protected void InvalidateContent() => ContentVersion++;
+    protected void InvalidateContent()
+    {
+        lock (FrameworkSync.Gate)
+            _contentVersion++;
+    }
 
     /// <summary>view 在调用 <see cref="BuildContent"/> 前复位本标志。</summary>
-    internal void ResetContentIncomplete() => _contentIncomplete = false;
+    internal void ResetContentIncomplete()
+    {
+        lock (FrameworkSync.Gate)
+            _contentIncomplete = false;
+    }
 
     /// <summary>view 在调用 <see cref="BuildContent"/> 后读取本标志。</summary>
-    internal bool IsContentIncomplete => _contentIncomplete;
+    internal bool IsContentIncomplete
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _contentIncomplete;
+        }
+    }
 
     #endregion
 
     #region 归属与输入
 
     /// <summary>所属容器（渲染归属）；为 <c>null</c> 表示尚未挂载。</summary>
-    public UIContainer ParentContainer { get; internal set; }
+    private UIContainer _parentContainer;
+
+    public UIContainer ParentContainer
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _parentContainer;
+        }
+        internal set
+        {
+            lock (FrameworkSync.Gate)
+                _parentContainer = value;
+        }
+    }
 
     /// <summary>
     /// 从所属容器的 <see cref="UIContainer.Context"/> 取环境能力（例如
@@ -348,11 +541,14 @@ public abstract class UIWidget : IDisposable
     /// <summary>从所属容器摘下并释放。</summary>
     public virtual void Dispose()
     {
-        ParentContainer?.RemoveChild(this);
+        lock (FrameworkSync.Gate)
+        {
+            ParentContainer?.RemoveChild(this);
 
-        // 最后一步：告诉 GC 不必再走终结器。
-        // 本类型目前没有终结器，这一行是「Dispose 收尾」的标准姿势 ——
-        // 派生类一旦加上 ~Foo()，忘记调它就会让对象多活一轮 GC 并重复释放。
-        GC.SuppressFinalize(this);
+            // 最后一步：告诉 GC 不必再走终结器。
+            // 本类型目前没有终结器，这一行是「Dispose 收尾」的标准姿势 ——
+            // 派生类一旦加上 ~Foo()，忘记调它就会让对象多活一轮 GC 并重复释放。
+            GC.SuppressFinalize(this);
+        }
     }
 }

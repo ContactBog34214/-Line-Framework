@@ -48,25 +48,42 @@ public sealed class UIInputManager
     {
         get
         {
-            for (var m = this; m != null; m = m.Parent)
+            lock (FrameworkSync.Gate)
             {
-                if (m.source != null)
-                    return m.source.Host;
-            }
+                for (var m = this; m != null; m = m.Parent)
+                {
+                    if (m.source != null)
+                        return m.source.Host;
+                }
 
-            return null;
+                return null;
+            }
         }
     }
 
     /// <summary>父级 UI 输入管理器；根节点为 <c>null</c>。</summary>
-    public UIInputManager Parent { get; private set; }
+    private UIInputManager _parent;
+
+    public UIInputManager Parent
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _parent;
+        }
+        private set
+        {
+            lock (FrameworkSync.Gate)
+                _parent = value;
+        }
+    }
 
     /// <summary>已创建的子级管理器（不含未挂过处理器的控件）。</summary>
     public IReadOnlyList<UIInputManager> Children
     {
         get
         {
-            lock (childGate)
+            lock (FrameworkSync.Gate)
                 return children.ToArray();
         }
     }
@@ -78,16 +95,58 @@ public sealed class UIInputManager
     /// <c>true</c> 时本级只处理自己声明过的类型，但仍会为有需求的子级转发。
     /// </para>
     /// </summary>
-    public bool OnlyHandledEvents { get; set; }
+    private bool _onlyHandledEvents;
+
+    public bool OnlyHandledEvents
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _onlyHandledEvents;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _onlyHandledEvents = value;
+        }
+    }
 
     /// <summary>
     /// 是否接收某个事件。返回 <c>false</c> 时该节点及其子树都收不到这个事件。
     /// <para>默认全部接收；控件可以在这里按焦点/命中做过滤。</para>
     /// </summary>
-    public Func<UIInputManager, IWindowEvent, bool> AcceptEvent { get; set; }
+    private Func<UIInputManager, IWindowEvent, bool> _acceptEvent;
+
+    public Func<UIInputManager, IWindowEvent, bool> AcceptEvent
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _acceptEvent;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _acceptEvent = value;
+        }
+    }
 
     /// <summary>根级接入的坐标缩放（原始窗口坐标 → UI 坐标）。</summary>
-    public float IngressScale { get; set; } = 1f;
+    private float _ingressScale = 1f;
+
+    public float IngressScale
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _ingressScale;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _ingressScale = value;
+        }
+    }
 
     /// <summary>
     /// 把根级管理器接进来：订阅它的 <see cref="InputManager.RawEvent"/>，
@@ -102,42 +161,51 @@ public sealed class UIInputManager
         Func<System.Numerics.Vector2?> pointerPosition = null
     )
     {
-        if (ReferenceEquals(source, root))
+        lock (FrameworkSync.Gate)
         {
+            if (ReferenceEquals(source, root))
+            {
+                IngressScale = ingressScale;
+                this.pointerPosition = pointerPosition;
+                return;
+            }
+
+            Disconnect();
+
+            source = root;
             IngressScale = ingressScale;
             this.pointerPosition = pointerPosition;
-            return;
+
+            if (source != null)
+                source.RawEvent += HandleSourceEvent;
         }
-
-        Disconnect();
-
-        source = root;
-        IngressScale = ingressScale;
-        this.pointerPosition = pointerPosition;
-
-        if (source != null)
-            source.RawEvent += HandleSourceEvent;
     }
 
     /// <summary>断开根级事件源。</summary>
     public void Disconnect()
     {
-        if (source == null)
-            return;
+        lock (FrameworkSync.Gate)
+        {
+            if (source == null)
+                return;
 
-        source.RawEvent -= HandleSourceEvent;
-        source = null;
+            source.RawEvent -= HandleSourceEvent;
+            source = null;
+        }
     }
 
     /// <summary>挂到父级管理器下；传 <c>null</c> 表示成为根。</summary>
     public void SetParent(UIInputManager parent)
     {
-        if (ReferenceEquals(Parent, parent))
-            return;
+        lock (FrameworkSync.Gate)
+        {
+            if (ReferenceEquals(Parent, parent))
+                return;
 
-        Parent?.RemoveChild(this);
-        Parent = parent;
-        parent?.AddChild(this);
+            Parent?.RemoveChild(this);
+            Parent = parent;
+            parent?.AddChild(this);
+        }
     }
 
     /// <summary>本级或任一子级是否需要这个事件。</summary>
@@ -145,17 +213,19 @@ public sealed class UIInputManager
     {
         if (evt == null)
             return false;
-
-        if (!OnlyHandledEvents || Manager.HandlesEvent(evt))
-            return true;
-
-        foreach (var child in Children)
+        lock (FrameworkSync.Gate)
         {
-            if (child.InterestedIn(evt))
+            if (!OnlyHandledEvents || Manager.HandlesEvent(evt))
                 return true;
-        }
 
-        return false;
+            foreach (var child in Children)
+            {
+                if (child.InterestedIn(evt))
+                    return true;
+            }
+
+            return false;
+        }
     }
 
     /// <summary>
@@ -166,32 +236,35 @@ public sealed class UIInputManager
     {
         if (evt == null)
             return false;
-
-        if (AcceptEvent is { } accept && !accept(this, evt))
-            return false;
-
-        bool localWanted = !OnlyHandledEvents || Manager.HandlesEvent(evt);
-        bool handled = localWanted && Manager.TryDispatch(evt);
-
-        foreach (var child in Children)
+        lock (FrameworkSync.Gate)
         {
-            if (!child.InterestedIn(evt))
-                continue;
+            if (AcceptEvent is { } accept && !accept(this, evt))
+                return false;
 
-            child.Dispatch(evt);
+            bool localWanted = !OnlyHandledEvents || Manager.HandlesEvent(evt);
+            bool handled = localWanted && Manager.TryDispatch(evt);
+
+            foreach (var child in Children)
+            {
+                if (!child.InterestedIn(evt))
+                    continue;
+
+                child.Dispatch(evt);
+            }
+
+            return handled;
         }
-
-        return handled;
     }
 
     private void HandleSourceEvent(IWindowEvent evt)
     {
-        Dispatch(UIEventTransform.Scale(evt, IngressScale, pointerPosition));
+        lock (FrameworkSync.Gate)
+            Dispatch(UIEventTransform.Scale(evt, IngressScale, pointerPosition));
     }
 
     private void AddChild(UIInputManager child)
     {
-        lock (childGate)
+        lock (FrameworkSync.Gate)
         {
             if (!children.Contains(child))
                 children.Add(child);
@@ -200,7 +273,7 @@ public sealed class UIInputManager
 
     private void RemoveChild(UIInputManager child)
     {
-        lock (childGate)
+        lock (FrameworkSync.Gate)
             children.Remove(child);
     }
 }

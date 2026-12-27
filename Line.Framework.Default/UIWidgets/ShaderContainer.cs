@@ -300,6 +300,20 @@ public class ShaderContainer : UIContainer
         UIClipRegion inheritedClip = default
     )
     {
+        lock (FrameworkSync.Gate)
+            return ComposeCore(arena, transform, size, opacity, frame, inheritedScale, inheritedClip);
+    }
+
+    private (int start, int count) ComposeCore(
+        IArenaWriter arena,
+        in Matrix3x2 transform,
+        Vector2 size,
+        float opacity,
+        int frame,
+        float inheritedScale,
+        UIClipRegion inheritedClip
+    )
+    {
         ArgumentNullException.ThrowIfNull(arena);
 
         int start = arena.Mark();

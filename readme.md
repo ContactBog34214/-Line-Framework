@@ -26,6 +26,8 @@ The goal is to provide a modular foundation for rhythm games and interactive app
   - `InertialValue`: stopwatch-driven scalar inertia, independent of update rate
 - Input handling (keyboard, mouse, touch, text input / IME)
 - Audio system (in development)
+- Thread-safe core and DepthScope state: shared collections, UI tree, scene graph,
+  input managers and virtual backends are synchronized for cross-thread use
 
 ## Architecture
 

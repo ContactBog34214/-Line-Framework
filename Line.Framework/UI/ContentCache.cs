@@ -24,6 +24,7 @@ namespace Line.Framework.UI;
 /// </summary>
 public sealed class ContentCache
 {
+    private readonly Lock _gate = new();
     private readonly VertexSink _sink = new();
 
     /// <summary>构建这份缓存时控件的 <c>ContentVersion</c>；-1 表示尚未成功构建。</summary>
@@ -34,24 +35,58 @@ public sealed class ContentCache
     private long _pendingVersion = -1;
 
     /// <summary>缓存是否可用（已成功构建过一次）。</summary>
-    public bool HasContent => _version >= 0 && !_building;
+    public bool HasContent
+    {
+        get
+        {
+            lock (_gate)
+                return _version >= 0 && !_building;
+        }
+    }
 
     /// <summary>这份缓存对应的内容版本。</summary>
-    public long Version => _version;
+    public long Version
+    {
+        get
+        {
+            lock (_gate)
+                return _version;
+        }
+    }
 
     /// <summary>这份缓存对应的构建尺寸。</summary>
-    public Vector2 Size => _size;
+    public Vector2 Size
+    {
+        get
+        {
+            lock (_gate)
+                return _size;
+        }
+    }
 
-    /// <summary>已缓存的顶点（局部空间）。仅在 <see cref="HasContent"/> 为真时读取。</summary>
-    public ReadOnlySpan<Vertex> Span => _sink.Span;
+    /// <summary>已缓存的顶点快照（局部空间，线程安全）。</summary>
+    public ReadOnlySpan<Vertex> Span
+    {
+        get
+        {
+            lock (_gate)
+                return _sink.Span;
+        }
+    }
+
+    /// <summary>内部读取（调用方需持有 <see cref="FrameworkSync.Gate"/> 且不跨帧保存 span）。</summary>
+    internal ReadOnlySpan<Vertex> SpanUnsafe => _sink.SpanRaw;
 
     /// <summary>
     /// 缓存是否命中。
     /// </summary>
     /// <param name="version">控件当前的 <c>ContentVersion</c></param>
     /// <param name="size">本次要用的尺寸</param>
-    public bool IsValid(long version, Vector2 size) =>
-        !_building && _version == version && _size == size;
+    public bool IsValid(long version, Vector2 size)
+    {
+        lock (_gate)
+            return !_building && _version == version && _size == size;
+    }
 
     /// <summary>
     /// 开始重建：清空旧内容并进入“构建中”状态。
@@ -63,14 +98,17 @@ public sealed class ContentCache
     /// </summary>
     public VertexSink BeginBuild(long version, Vector2 size)
     {
-        _building = true;
-        _version = -1;
-        _size = size;
-        _sink.Clear();
+        lock (_gate)
+        {
+            _building = true;
+            _version = -1;
+            _size = size;
+            _sink.Clear();
 
-        // 版本号先记下，Commit 时才真正生效；构建失败时它保持 -1。
-        _pendingVersion = version;
-        return _sink;
+            // 版本号先记下，Commit 时才真正生效；构建失败时它保持 -1。
+            _pendingVersion = version;
+            return _sink;
+        }
     }
 
     /// <summary>
@@ -78,12 +116,15 @@ public sealed class ContentCache
     /// </summary>
     public void Commit()
     {
-        if (!_building)
-            return;
+        lock (_gate)
+        {
+            if (!_building)
+                return;
 
-        _version = _pendingVersion;
-        _building = false;
-        _pendingVersion = -1;
+            _version = _pendingVersion;
+            _building = false;
+            _pendingVersion = -1;
+        }
     }
 
     /// <summary>
@@ -91,10 +132,13 @@ public sealed class ContentCache
     /// </summary>
     public void Abort()
     {
-        _building = false;
-        _version = -1;
-        _pendingVersion = -1;
-        _sink.Clear();
+        lock (_gate)
+        {
+            _building = false;
+            _version = -1;
+            _pendingVersion = -1;
+            _sink.Clear();
+        }
     }
 
     /// <summary>
@@ -102,7 +146,10 @@ public sealed class ContentCache
     /// </summary>
     public void Invalidate()
     {
-        if (!_building)
-            _version = -1;
+        lock (_gate)
+        {
+            if (!_building)
+                _version = -1;
+        }
     }
 }

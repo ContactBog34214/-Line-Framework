@@ -10,7 +10,14 @@ public class Localization
     /// <summary>
     /// 已加载的语言ID列表
     /// </summary>
-    public ReadOnlyCollection<string> LoadedLanguage => id.AsReadOnly();
+    public ReadOnlyCollection<string> LoadedLanguage
+    {
+        get
+        {
+            lock (_lock)
+                return Array.AsReadOnly(id.ToArray());
+        }
+    }
     private readonly Dictionary<string, Dictionary<string, string>> sources = [];
     private readonly object _lock = new();
 
@@ -121,5 +128,11 @@ public class Localization
     /// <summary>
     /// 是否启用完整错误输出
     /// </summary>
-    public bool EnableFullExceptionOutput { get; set; } = false;
+    private volatile bool enableFullExceptionOutput;
+
+    public bool EnableFullExceptionOutput
+    {
+        get => enableFullExceptionOutput;
+        set => enableFullExceptionOutput = value;
+    }
 }

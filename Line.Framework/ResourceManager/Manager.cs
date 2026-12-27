@@ -10,6 +10,12 @@ public class ResourceManager : IDisposable, IResourceProvider
 {
     public virtual void Dispose()
     {
+        lock (FrameworkSync.Gate)
+            DisposeCore();
+    }
+
+    private void DisposeCore()
+    {
         if (IsDisposed)
             return;
 
@@ -40,7 +46,21 @@ public class ResourceManager : IDisposable, IResourceProvider
         Types.Clear();
     }
 
-    public bool IsDisposed { get; protected set; } = false;
+    private bool _isDisposed;
+
+    public bool IsDisposed
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _isDisposed;
+        }
+        protected set
+        {
+            lock (FrameworkSync.Gate)
+                _isDisposed = value;
+        }
+    }
     readonly ConcurrentDictionary<string, IResource> Resources = [];
 
     private bool autoReleaseResources = true;
@@ -55,17 +75,24 @@ public class ResourceManager : IDisposable, IResourceProvider
     /// </summary>
     public bool AutoReleaseResources
     {
-        get => autoReleaseResources;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return autoReleaseResources;
+        }
         set
         {
-            if (autoReleaseResources == value)
-                return;
+            lock (FrameworkSync.Gate)
+            {
+                if (autoReleaseResources == value)
+                    return;
 
-            autoReleaseResources = value;
-            if (value)
-                EnsureReleaseTimer();
-            else
-                StopReleaseTimer();
+                autoReleaseResources = value;
+                if (value)
+                    EnsureReleaseTimer();
+                else
+                    StopReleaseTimer();
+            }
         }
     }
 
@@ -204,20 +231,23 @@ public class ResourceManager : IDisposable, IResourceProvider
         {
             return;
         }
-        if (Resources.TryGetValue(id, out var obj))
+        lock (FrameworkSync.Gate)
         {
-            obj.Release();
-            obj.Dispose();
-            Resources.TryRemove(id, out _);
+            if (Resources.TryGetValue(id, out var obj))
+            {
+                obj.Release();
+                obj.Dispose();
+                Resources.TryRemove(id, out _);
 
-            // 旧资源上的引用不转移到同名新资源。
-            Pins.TryRemove(id, out _);
+                // 旧资源上的引用不转移到同名新资源。
+                Pins.TryRemove(id, out _);
+            }
+            Resources.TryAdd(id, res);
+
+            // 直接覆盖而不是 TryAdd：同名资源替换后旧的使用统计必须重置，
+            // 否则新资源会继承旧资源的“最后取用时间”。
+            Rs[id] = ((ulong)sw.ElapsedMilliseconds, 0);
         }
-        Resources.TryAdd(id, res);
-
-        // 直接覆盖而不是 TryAdd：同名资源替换后旧的使用统计必须重置，
-        // 否则新资源会继承旧资源的“最后取用时间”。
-        Rs[id] = ((ulong)sw.ElapsedMilliseconds, 0);
     }
 
     /// <summary>
@@ -241,12 +271,16 @@ public class ResourceManager : IDisposable, IResourceProvider
         if (id == null)
             return default;
 
-        id = ResolveAlias(id);
-        if (!Resources.TryGetValue(id, out var obj))
+        IResource target;
+        lock (FrameworkSync.Gate)
         {
-            return default;
+            id = ResolveAlias(id);
+            if (!Resources.TryGetValue(id, out var obj))
+            {
+                return default;
+            }
+            target = obj;
         }
-        var target = obj;
         if (NeedLoaded)
             await LoadResource(id);
         if (target == default)
@@ -360,9 +394,13 @@ public class ResourceManager : IDisposable, IResourceProvider
     {
         if (id == null)
             return;
-        if (!Resources.TryGetValue(id, out var obj))
+        IResource obj;
+        lock (FrameworkSync.Gate)
         {
-            return;
+            if (!Resources.TryGetValue(id, out obj))
+            {
+                return;
+            }
         }
         if (!obj.IsLoaded)
             await obj.Load();
@@ -393,9 +431,13 @@ public class ResourceManager : IDisposable, IResourceProvider
     {
         if (id == null)
             return;
-        if (!Resources.TryGetValue(id, out var obj))
+        IResource obj;
+        lock (FrameworkSync.Gate)
         {
-            return;
+            if (!Resources.TryGetValue(id, out obj))
+            {
+                return;
+            }
         }
         await obj.Release();
     }
@@ -561,15 +603,18 @@ public class ResourceManager : IDisposable, IResourceProvider
     /// <param name="资产ID"></param>
     public void DisposeResource(string id)
     {
-        if (!Resources.TryGetValue(id, out var obj))
+        lock (FrameworkSync.Gate)
         {
-            return;
+            if (!Resources.TryGetValue(id, out var obj))
+            {
+                return;
+            }
+            obj.Release();
+            obj.Dispose();
+            Resources.TryRemove(id, out _);
+            Rs.TryRemove(id, out _);
+            Pins.TryRemove(id, out _);
         }
-        obj.Release();
-        obj.Dispose();
-        Resources.TryRemove(id, out _);
-        Rs.TryRemove(id, out _);
-        Pins.TryRemove(id, out _);
     }
 
     /// <summary>
@@ -578,20 +623,23 @@ public class ResourceManager : IDisposable, IResourceProvider
     /// <param name="资产对象"></param>
     public void DisposeResource(IResource resource)
     {
-        if (Resources.Values.ToList().IndexOf(resource) == -1)
+        lock (FrameworkSync.Gate)
         {
-            return;
-        }
-        foreach (var i in Resources)
-        {
-            if (i.Value != resource)
-                continue;
-            i.Value.Release();
-            i.Value.Dispose();
-            Resources.TryRemove(i.Key, out _);
-            Rs.TryRemove(i.Key, out _);
-            Pins.TryRemove(i.Key, out _);
-            return;
+            if (Resources.Values.ToList().IndexOf(resource) == -1)
+            {
+                return;
+            }
+            foreach (var i in Resources)
+            {
+                if (i.Value != resource)
+                    continue;
+                i.Value.Release();
+                i.Value.Dispose();
+                Resources.TryRemove(i.Key, out _);
+                Rs.TryRemove(i.Key, out _);
+                Pins.TryRemove(i.Key, out _);
+                return;
+            }
         }
     }
 
@@ -622,11 +670,14 @@ public class ResourceManager : IDisposable, IResourceProvider
         {
             return;
         }
-        if (Types.TryGetValue(id, out _))
+        lock (FrameworkSync.Gate)
         {
-            Types.TryRemove(id, out _);
+            if (Types.TryGetValue(id, out _))
+            {
+                Types.TryRemove(id, out _);
+            }
+            Types.TryAdd(id, t);
         }
-        Types.TryAdd(id, t);
     }
 
     /// <summary>
@@ -690,10 +741,13 @@ public class ResourceManager : IDisposable, IResourceProvider
     /// <param name="资产构建器ID"></param>
     public void DisposeType(string id)
     {
-        if (!Types.TryGetValue(id, out _))
+        lock (FrameworkSync.Gate)
         {
-            return;
+            if (!Types.TryGetValue(id, out _))
+            {
+                return;
+            }
+            Types.TryRemove(id, out _);
         }
-        Types.TryRemove(id, out _);
     }
 }

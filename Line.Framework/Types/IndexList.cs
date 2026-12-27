@@ -2,38 +2,45 @@ using System.Collections;
 
 namespace Line.Framework.Types;
 
+/// <summary>按 <see cref="IIndexable.Index"/> 排序的线程安全索引集合。</summary>
 public class IndexList<T> : IEnumerable<T>
     where T : class, IIndexable
 {
+    private readonly Lock _lock = new();
     private readonly List<T> _items = new();
 
-    // 索引器（支持负数）
     public T this[int i]
     {
         get
         {
-            int index = NormalizeIndex(i);
-            return _items[index];
+            lock (_lock)
+            {
+                int index = NormalizeIndex(i);
+                return _items[index];
+            }
         }
         set
         {
             if (value == null)
                 throw new ArgumentNullException(nameof(value));
-            int index = NormalizeIndex(i);
-            T oldItem = _items[index];
+            lock (_lock)
+            {
+                int index = NormalizeIndex(i);
+                T oldItem = _items[index];
 
-            if (oldItem.Index == value.Index)
-            {
-                _items[index] = value;
-            }
-            else
-            {
-                _items.RemoveAt(index);
-                int insertIndex = _items.BinarySearch(value, _comparer);
-                if (insertIndex >= 0)
-                    _items[insertIndex] = value;
+                if (oldItem.Index == value.Index)
+                {
+                    _items[index] = value;
+                }
                 else
-                    _items.Insert(~insertIndex, value);
+                {
+                    _items.RemoveAt(index);
+                    int insertIndex = _items.BinarySearch(value, _comparer);
+                    if (insertIndex >= 0)
+                        _items[insertIndex] = value;
+                    else
+                        _items.Insert(~insertIndex, value);
+                }
             }
         }
     }
@@ -42,19 +49,27 @@ public class IndexList<T> : IEnumerable<T>
     {
         if (value == null)
             throw new ArgumentNullException(nameof(value));
+        lock (_lock)
+        {
+            int index = _items.BinarySearch(value, _comparer);
+            if (index >= 0)
+                return index;
 
-        int index = _items.BinarySearch(value, _comparer);
-        if (index >= 0)
-            return index; // 已存在相同 Index 的元素
-
-        int insertIndex = ~index;
-        _items.Insert(insertIndex, value);
-        return insertIndex;
+            int insertIndex = ~index;
+            _items.Insert(insertIndex, value);
+            return insertIndex;
+        }
     }
 
-    public int Count => _items.Count;
+    public int Count
+    {
+        get
+        {
+            lock (_lock)
+                return _items.Count;
+        }
+    }
 
-    // 辅助：规范化负数索引并做边界检查
     private int NormalizeIndex(int i)
     {
         if (i >= 0 && i < _items.Count)
@@ -74,35 +89,54 @@ public class IndexList<T> : IEnumerable<T>
 
     private sealed class ItemComparer : IComparer<T>
     {
-        public int Compare(T x, T y)
-        {
-            // 由于 T 有 IIndexable 约束且我们确保插入非空，这里可安全比较
-            return x.Index.CompareTo(y.Index);
-        }
+        public int Compare(T x, T y) => x.Index.CompareTo(y.Index);
     }
 
     public void Remove(int i)
     {
-        if (i < 0)
-            i = _items.Count + i;
-        _items.RemoveAt(i);
+        lock (_lock)
+        {
+            if (i < 0)
+                i = _items.Count + i;
+            _items.RemoveAt(i);
+        }
     }
 
     public void Remove(T value)
     {
-        _items.Remove(value);
+        lock (_lock)
+            _items.Remove(value);
     }
 
     public void Clear()
     {
-        _items.Clear();
+        lock (_lock)
+            _items.Clear();
     }
 
-    public bool Contains(T value) => _items.BinarySearch(value, _comparer) >= 0;
+    public bool Contains(T value)
+    {
+        if (value == null)
+            return false;
+        lock (_lock)
+            return _items.BinarySearch(value, _comparer) >= 0;
+    }
 
-    public int IndexOf(T value) => _items.BinarySearch(value, _comparer);
+    public int IndexOf(T value)
+    {
+        if (value == null)
+            return -1;
+        lock (_lock)
+            return _items.BinarySearch(value, _comparer);
+    }
 
-    public IEnumerator<T> GetEnumerator() => _items.GetEnumerator();
+    public IEnumerator<T> GetEnumerator()
+    {
+        T[] snapshot;
+        lock (_lock)
+            snapshot = _items.ToArray();
+        return ((IEnumerable<T>)snapshot).GetEnumerator();
+    }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 }
