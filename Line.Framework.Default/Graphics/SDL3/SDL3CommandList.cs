@@ -32,7 +32,8 @@ public sealed class SDL3CommandList : ICommandList
     /// 两者都归一到这两个句柄上，<see cref="EnsurePass"/> 不需要知道来源。
     /// </para>
     /// </summary>
-    private IntPtr targetColor;
+    /// <summary>本帧全部颜色附件句柄（顺序 = 附件 index；交换链目标只有 1 个）。</summary>
+    private IntPtr[] targetColors = [];
 
     private IntPtr targetDepth;
 
@@ -61,7 +62,7 @@ public sealed class SDL3CommandList : ICommandList
     private IntPtr acquiredSwapDepth;
 
     /// <summary>尚未被渲染通道消费的清屏颜色。</summary>
-    private (uint Index, RgbaFloat Color)? pendingClear;
+    private RgbaFloat?[] pendingClears = [];
 
     /// <summary>
     /// 尚未被渲染通道消费的深度清屏值。
@@ -134,7 +135,7 @@ public sealed class SDL3CommandList : ICommandList
     /// </summary>
     private void ResetSwapTarget()
     {
-        targetColor = IntPtr.Zero;
+        targetColors = [];
         targetDepth = IntPtr.Zero;
         acquiredSwapTarget = null;
         acquiredSwapTexture = IntPtr.Zero;
@@ -220,9 +221,9 @@ public sealed class SDL3CommandList : ICommandList
             );
 
         renderPass = IntPtr.Zero;
-        pendingClear = null;
+        pendingClears = [];
         pendingDepthClear = null;
-        targetColor = IntPtr.Zero;
+        targetColors = [];
         targetDepth = IntPtr.Zero;
         activeTarget = null;
         acquiredSwapTarget = null;
@@ -264,25 +265,26 @@ public sealed class SDL3CommandList : ICommandList
 
         // 没有有效目标（未调用 SetRenderTarget，或交换链纹理本帧不可用）：
         // 不建通道，后续所有绑定/绘制由各自的 renderPass 判空跳过。
-        if (targetColor == IntPtr.Zero)
+        if (targetColors.Length == 0)
             return;
 
-        var info = new GPUColorTargetInfo
+        var targets = new GPUColorTargetInfo[targetColors.Length];
+        for (int i = 0; i < targetColors.Length; i++)
         {
-            Texture = targetColor,
-            MipLevel = 0,
-            LayerOrDepthPlane = 0,
-            ClearColor = pendingClear.HasValue
-                ? SDL3Converter.ConvertColor(pendingClear.Value.Color)
-                : default,
-            LoadOp = pendingClear.HasValue ? GPULoadOp.Clear : GPULoadOp.Load,
-            StoreOp = GPUStoreOp.Store,
-            ResolveTexture = IntPtr.Zero,
-            ResolveMipLevel = 0,
-            ResolveLayer = 0,
-        };
-
-        GPUColorTargetInfo[] targets = [info];
+            RgbaFloat? clear = i < pendingClears.Length ? pendingClears[i] : null;
+            targets[i] = new GPUColorTargetInfo
+            {
+                Texture = targetColors[i],
+                MipLevel = 0,
+                LayerOrDepthPlane = 0,
+                ClearColor = clear.HasValue ? SDL3Converter.ConvertColor(clear.Value) : default,
+                LoadOp = clear.HasValue ? GPULoadOp.Clear : GPULoadOp.Load,
+                StoreOp = GPUStoreOp.Store,
+                ResolveTexture = IntPtr.Zero,
+                ResolveMipLevel = 0,
+                ResolveLayer = 0,
+            };
+        }
 
         if (targetDepth != IntPtr.Zero)
         {
@@ -310,14 +312,14 @@ public sealed class SDL3CommandList : ICommandList
                 Cycle = 0,
             };
 
-            renderPass = SDL.BeginGPURenderPass(cmd, targets, 1, depthInfo);
+            renderPass = SDL.BeginGPURenderPass(cmd, targets, (uint)targets.Length, depthInfo);
         }
         else
         {
-            renderPass = SDL.BeginGPURenderPass(cmd, targets, 1, IntPtr.Zero);
+            renderPass = SDL.BeginGPURenderPass(cmd, targets, (uint)targets.Length, IntPtr.Zero);
         }
 
-        pendingClear = null;
+        pendingClears = [];
         pendingDepthClear = null;
 
         if (renderPass == IntPtr.Zero)
@@ -364,7 +366,7 @@ public sealed class SDL3CommandList : ICommandList
 
             case SDL3RenderTarget rt:
                 rt.ThrowIfDisposed();
-                targetColor = rt.PrimaryColorHandle;
+                targetColors = rt.ColorHandles;
                 targetDepth = rt.DepthHandle;
                 break;
 
@@ -381,7 +383,7 @@ public sealed class SDL3CommandList : ICommandList
         // 这种写法不至于把清屏值弄丢。
         if (!ReferenceEquals(activeTarget, renderTarget))
         {
-            pendingClear = null;
+            pendingClears = new RgbaFloat?[targetColors.Length];
             pendingDepthClear = null;
         }
 
@@ -399,7 +401,7 @@ public sealed class SDL3CommandList : ICommandList
     {
         if (ReferenceEquals(acquiredSwapTarget, sc))
         {
-            targetColor = acquiredSwapTexture;
+            targetColors = [acquiredSwapTexture];
             targetDepth = acquiredSwapDepth;
             return;
         }
@@ -510,7 +512,7 @@ public sealed class SDL3CommandList : ICommandList
             );
         }
 
-        targetColor = texture;
+        targetColors = [texture];
         // 深度纹理的尺寸必须与本次 acquire 到的颜色纹理完全一致，
         // 所以只有拿到真实尺寸之后才能确认 / 重建它。
         acquiredSwapDepth = sc.EnsureDepthTexture(width, height);
@@ -524,7 +526,15 @@ public sealed class SDL3CommandList : ICommandList
             // 不会走到这里，因此静默忽略即可。
             return;
 
-        pendingClear = (index, color);
+        if (index >= pendingClears.Length)
+        {
+            // 目标还没设（或附件数不够）：按需扩到目标附件数
+            var resized = new RgbaFloat?[targetColors.Length];
+            Array.Copy(pendingClears, resized, Math.Min(pendingClears.Length, resized.Length));
+            pendingClears = resized;
+        }
+        if (index < pendingClears.Length)
+            pendingClears[index] = color;
     }
 
     public void ClearDepthTarget(float depth = 1f)
@@ -777,7 +787,7 @@ public sealed class SDL3CommandList : ICommandList
             if (drawSkippedCount++ == 0)
                 Log.Warning(
                     "[SDL3] Draw skipped: render pass was not established."
-                        + $"(targetColor={targetColor.ToString("X")}, "
+                        + $"(targetColors={targetColors.Length}, "
                         + $"cmd={cmd.ToString("X")}, recording={recording})"
                 );
             return;
@@ -924,7 +934,7 @@ public sealed class SDL3CommandList : ICommandList
 
         ResetSwapTarget();
         activeTarget = null;
-        pendingClear = null;
+        pendingClears = [];
         pendingSet = null;
 
         return fence;
@@ -936,12 +946,12 @@ public sealed class SDL3CommandList : ICommandList
         cmd = IntPtr.Zero;
         renderPass = IntPtr.Zero;
         recording = false;
-        targetColor = IntPtr.Zero;
+        targetColors = [];
         targetDepth = IntPtr.Zero;
         activeTarget = null;
         acquiredSwapTarget = null;
         acquiredSwapTexture = IntPtr.Zero;
         acquiredSwapDepth = IntPtr.Zero;
-        pendingClear = null;
+        pendingClears = [];
     }
 }

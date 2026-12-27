@@ -35,7 +35,7 @@ public sealed class SDL3Capabilities : IGraphicsCapabilities
     /// 与设备能力无关。
     /// </para>
     /// </summary>
-    public uint MaxColorAttachments => 1;
+    public uint MaxColorAttachments => 8;
 
     /// <summary>
     /// 深度 / 模板附件可用。
