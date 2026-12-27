@@ -43,7 +43,10 @@ public sealed class WindowAttributes
         [WindowAttribute.Opacity] = new(typeof(float), 1f),
     };
 
-    private readonly Lock gate = new();
+    private readonly Lock gate = FrameworkSync.Gate;
+    private readonly Lock opGate = FrameworkSync.Gate;
+    private Action<WindowAttributeChangedEventArgs> changing;
+    private Action<WindowAttribute, object, object> changed;
 
     /// <summary>只记录被<b>显式设置</b>过的值；读不到就走注册表默认值。</summary>
     private readonly Dictionary<WindowAttribute, object> values = new();
@@ -52,10 +55,34 @@ public sealed class WindowAttributes
     /// 值将被改变时触发（在写表之前）。把
     /// <see cref="WindowAttributeChangedEventArgs.Cancel"/> 置 true 可否决本次修改。
     /// </summary>
-    public event Action<WindowAttributeChangedEventArgs> Changing;
+    public event Action<WindowAttributeChangedEventArgs> Changing
+    {
+        add
+        {
+            lock (opGate)
+                changing += value;
+        }
+        remove
+        {
+            lock (opGate)
+                changing -= value;
+        }
+    }
 
     /// <summary>值已改变之后触发。<b>纯通知</b>，不能否决。</summary>
-    public event Action<WindowAttribute, object, object> Changed;
+    public event Action<WindowAttribute, object, object> Changed
+    {
+        add
+        {
+            lock (opGate)
+                changed += value;
+        }
+        remove
+        {
+            lock (opGate)
+                changed -= value;
+        }
+    }
 
     /// <summary>
     /// 设置属性值。传 <c>null</c> 等价于 <see cref="Reset"/>。
@@ -67,6 +94,12 @@ public sealed class WindowAttributes
     /// <exception cref="ArgumentOutOfRangeException">未知的属性键。</exception>
     /// <exception cref="ArgumentException">值的类型与注册表不符。</exception>
     public WindowAttributeSetResult Set(WindowAttribute attribute, object value)
+    {
+        lock (opGate)
+            return SetCore(attribute, value);
+    }
+
+    private WindowAttributeSetResult SetCore(WindowAttribute attribute, object value)
     {
         var meta = GetMeta(attribute);
 
@@ -91,14 +124,14 @@ public sealed class WindowAttributes
 
         // 锁外触发，允许订阅者在处理器里重入本表。
         var args = new WindowAttributeChangedEventArgs(attribute, old, value);
-        Changing?.Invoke(args);
+        changing?.Invoke(args);
         if (args.Cancel)
             return WindowAttributeSetResult.Canceled;
 
         lock (gate)
             values[attribute] = value;
 
-        Changed?.Invoke(attribute, old, value);
+        changed?.Invoke(attribute, old, value);
         return WindowAttributeSetResult.Applied;
     }
 
@@ -147,6 +180,12 @@ public sealed class WindowAttributes
     /// </summary>
     public void Reset(WindowAttribute attribute)
     {
+        lock (opGate)
+            ResetCore(attribute);
+    }
+
+    private void ResetCore(WindowAttribute attribute)
+    {
         var meta = GetMeta(attribute);
         var old = ReadOr(attribute, meta.DefaultValue);
 
@@ -158,14 +197,14 @@ public sealed class WindowAttributes
         }
 
         var args = new WindowAttributeChangedEventArgs(attribute, old, meta.DefaultValue);
-        Changing?.Invoke(args);
+        changing?.Invoke(args);
         if (args.Cancel)
             return;
 
         lock (gate)
             values.Remove(attribute);
 
-        Changed?.Invoke(attribute, old, meta.DefaultValue);
+        changed?.Invoke(attribute, old, meta.DefaultValue);
     }
 
     private object ReadOr(WindowAttribute attribute, object fallback)

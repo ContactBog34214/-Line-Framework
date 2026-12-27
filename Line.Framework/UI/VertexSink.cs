@@ -22,15 +22,39 @@ namespace Line.Framework.UI;
 /// </summary>
 public sealed class VertexSink : IVertexWriter
 {
+    private readonly Lock _lock = FrameworkSync.Gate;
     private readonly List<Vertex> _vertices = [];
 
     /// <summary>
-    /// 只读视图，供 view 变换后写入 arena。
+    /// 只读快照，供 view 变换后写入 arena。
     /// </summary>
-    public ReadOnlySpan<Vertex> Span => CollectionsMarshal.AsSpan(_vertices);
+    public ReadOnlySpan<Vertex> Span
+    {
+        get
+        {
+            lock (_lock)
+                return _vertices.ToArray();
+        }
+    }
+
+    internal ReadOnlySpan<Vertex> SpanRaw
+    {
+        get
+        {
+            lock (_lock)
+                return CollectionsMarshal.AsSpan(_vertices);
+        }
+    }
 
     /// <inheritdoc/>
-    public int Count => _vertices.Count;
+    public int Count
+    {
+        get
+        {
+            lock (_lock)
+                return _vertices.Count;
+        }
+    }
 
     /// <summary>
     /// 清空，准备重建。
@@ -41,17 +65,23 @@ public sealed class VertexSink : IVertexWriter
     /// </summary>
     public void Clear()
     {
-        _vertices.Clear();
-        if (_vertices.Capacity > _vertices.Count * 1.2 + 200)
-            _vertices.TrimExcess();
+        lock (_lock)
+        {
+            _vertices.Clear();
+            if (_vertices.Capacity > _vertices.Count * 1.2 + 200)
+                _vertices.TrimExcess();
+        }
     }
 
     /// <inheritdoc/>
     public void Triangle(in Vertex v0, in Vertex v1, in Vertex v2)
     {
-        _vertices.Add(v0);
-        _vertices.Add(v1);
-        _vertices.Add(v2);
+        lock (_lock)
+        {
+            _vertices.Add(v0);
+            _vertices.Add(v1);
+            _vertices.Add(v2);
+        }
     }
 
     /// <inheritdoc/>

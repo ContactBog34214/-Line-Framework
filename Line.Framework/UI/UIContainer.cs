@@ -111,22 +111,32 @@ public class UIContainer : UIWidget
     /// </remarks>
     public IReadOnlyList<UIWidget> Children
     {
-        get => _children;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _children.ToArray();
+        }
         init
         {
-            if (value == null)
-                return;
+            lock (FrameworkSync.Gate)
+            {
+                if (value == null)
+                    return;
 
-            // Children = Children 这种自赋值必须直接返回：
-            // 先 ClearChildren 会把 value 指向的同一个 List 清空。
-            if (ReferenceEquals(value, _children))
-                return;
+                // Children = Children 这种自赋值必须直接返回：
+                // 先 ClearChildren 会把 value 指向的同一个 List 清空。
+                if (ReferenceEquals(value, _children))
+                    return;
 
-            ClearChildren();
-            for (int i = 0; i < value.Count; i++)
-                AddChild(value[i]);
+                ClearChildren();
+                for (int i = 0; i < value.Count; i++)
+                    AddChild(value[i]);
+            }
         }
     }
+
+    /// <summary>内部遍历用（调用方需持有 <see cref="FrameworkSync.Gate"/>）。</summary>
+    internal List<UIWidget> ChildrenRaw => _children;
 
     /// <summary>
     /// 本容器独有的上下文（<see cref="UIContext"/>）。
@@ -147,7 +157,21 @@ public class UIContainer : UIWidget
     /// 锚点 / 旋转 / 不透明度<b>不</b>触发 —— 它们只是每帧的变换。
     /// </para>
     /// </summary>
-    public bool LayoutDirty { get; protected internal set; } = true;
+    private bool _layoutDirty = true;
+
+    public bool LayoutDirty
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _layoutDirty;
+        }
+        protected internal set
+        {
+            lock (FrameworkSync.Gate)
+                _layoutDirty = value;
+        }
+    }
 
     private DynamicValue<float> _scale = new(1f, false);
 
@@ -170,19 +194,26 @@ public class UIContainer : UIWidget
     /// </summary>
     public DynamicValue<float> Scale
     {
-        get => _scale;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _scale;
+        }
         set
         {
-            if (ReferenceEquals(_scale, value))
-                return;
+            lock (FrameworkSync.Gate)
+            {
+                if (ReferenceEquals(_scale, value))
+                    return;
 
-            if (_scale != null)
-                _scale.OnChange -= HandleScaleChanged;
+                if (_scale != null)
+                    _scale.OnChange -= HandleScaleChanged;
 
-            _scale = value ?? new(1f, false);
-            _scale.OnChange += HandleScaleChanged;
+                _scale = value ?? new(1f, false);
+                _scale.OnChange += HandleScaleChanged;
 
-            InvalidateContent();
+                InvalidateContent();
+            }
         }
     }
 
@@ -190,7 +221,8 @@ public class UIContainer : UIWidget
     {
         // 缩放折进了每个 view 的 Rect（offset 部分），所以它<b>是</b>布局输入，
         // 变化必须重跑管线 —— 与“位置/尺寸改变”同级。
-        LayoutDirty = true;
+        lock (FrameworkSync.Gate)
+            LayoutDirty = true;
     }
 
     /// <summary>
@@ -200,8 +232,11 @@ public class UIContainer : UIWidget
     {
         get
         {
-            float s = _scale.Value;
-            return s > 0f && !float.IsNaN(s) ? s : 1f;
+            lock (FrameworkSync.Gate)
+            {
+                float s = _scale.Value;
+                return s > 0f && !float.IsNaN(s) ? s : 1f;
+            }
         }
     }
 
@@ -219,7 +254,14 @@ public class UIContainer : UIWidget
     /// 与指针坐标同空间（这正是两套「scale」容易搞混的地方）。
     /// </para>
     /// </summary>
-    public float LayoutScale => _pendingOffsetScale * EffectiveScale;
+    public float LayoutScale
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _pendingOffsetScale * EffectiveScale;
+        }
+    }
 
     /// <summary>
     /// UI 空间（指针 / 屏幕）坐标 → 本容器子项 <c>Position.offset</c> 所在的布局空间。
@@ -231,8 +273,11 @@ public class UIContainer : UIWidget
     /// </summary>
     public Vector2 ToLayout(Vector2 uiPoint)
     {
-        float s = LayoutScale;
-        return s > 0f ? uiPoint / s : uiPoint;
+        lock (FrameworkSync.Gate)
+        {
+            float s = LayoutScale;
+            return s > 0f ? uiPoint / s : uiPoint;
+        }
     }
 
     /// <summary>
@@ -242,77 +287,89 @@ public class UIContainer : UIWidget
     public override bool CanScale => true;
 
     /// <summary>追加一个子控件（已挂在别的容器下时会先摘下）。</summary>
-    public void AddChild(UIWidget child) => InsertChild(_children.Count, child);
+    public void AddChild(UIWidget child)
+    {
+        lock (FrameworkSync.Gate)
+            InsertChild(_children.Count, child);
+    }
 
     /// <summary>插入一个子控件。</summary>
     public void InsertChild(int index, UIWidget child)
     {
         ArgumentNullException.ThrowIfNull(child);
-        if (ReferenceEquals(child, this))
-            throw new ArgumentException("A container cannot be added to itself.", nameof(child));
+        lock (FrameworkSync.Gate)
+        {
+            if (ReferenceEquals(child, this))
+                throw new ArgumentException("A container cannot be added to itself.", nameof(child));
 
-        // 环形挂载会让 Compose 无限递归（栈溢出，且没有可诊断的异常信息）。
-        for (var p = ParentContainer; p != null; p = p.ParentContainer)
-            if (ReferenceEquals(p, child))
-                throw new ArgumentException(
-                    "Adding this child would create a cycle in the container tree.",
-                    nameof(child)
-                );
+            // 环形挂载会让 Compose 无限递归（栈溢出，且没有可诊断的异常信息）。
+            for (var p = ParentContainer; p != null; p = p.ParentContainer)
+                if (ReferenceEquals(p, child))
+                    throw new ArgumentException(
+                        "Adding this child would create a cycle in the container tree.",
+                        nameof(child)
+                    );
 
-        child.ParentContainer?.RemoveChild(child);
+            child.ParentContainer?.RemoveChild(child);
 
-        index = Math.Clamp(index, 0, _children.Count);
-        _children.Insert(index, child);
-        child.ParentContainer = this;
-        child.LayoutParametersChanged += HandleChildLayoutChanged;
+            index = Math.Clamp(index, 0, _children.Count);
+            _children.Insert(index, child);
+            child.ParentContainer = this;
+            child.LayoutParametersChanged += HandleChildLayoutChanged;
 
-        // 新挂载的控件必然要重建一次内容（尺寸未知、缓存可能是上一个容器的）。
-        child.Refresh = true;
+            // 新挂载的控件必然要重建一次内容（尺寸未知、缓存可能是上一个容器的）。
+            child.Refresh = true;
 
-        LayoutDirty = true;
-        _preparedFrame = -1;
+            LayoutDirty = true;
+            _preparedFrame = -1;
 
-        // 输入管理器是挂在根上的，新来的子控件要补发一次。
-        // 走整棵子树的传播而不是只回调直接子控件：它可能已经带着自己的
-        // 子控件，内部的输入订阅也必须一起补上。
-        PropagateInputToChild(child, Input.Root);
-        child.OnAttached();
+            // 输入管理器是挂在根上的，新来的子控件要补发一次。
+            // 走整棵子树的传播而不是只回调直接子控件：它可能已经带着自己的
+            // 子控件，内部的输入订阅也必须一起补上。
+            PropagateInputToChild(child, Input.Root);
+            child.OnAttached();
+        }
     }
 
     /// <summary>移除一个子控件（不释放，可挂到别处）。</summary>
     public bool RemoveChild(UIWidget child)
     {
         ArgumentNullException.ThrowIfNull(child);
-
-        int index = _children.IndexOf(child);
-        if (index < 0)
-            return false;
-
-        child.LayoutParametersChanged -= HandleChildLayoutChanged;
-        _children.RemoveAt(index);
-        child.ParentContainer = null;
-
-        if (_views.Remove(child, out var view))
+        lock (FrameworkSync.Gate)
         {
-            view.Widget = null;
-            _ordered.Remove(view);
+            int index = _children.IndexOf(child);
+            if (index < 0)
+                return false;
+
+            child.LayoutParametersChanged -= HandleChildLayoutChanged;
+            _children.RemoveAt(index);
+            child.ParentContainer = null;
+
+            if (_views.Remove(child, out var view))
+            {
+                view.Widget = null;
+                _ordered.Remove(view);
+            }
+
+            child.Input.Root = null;
+            child.Input.DetachUIManager();
+            child.OnInputRootChanged(null);
+            child.OnDetached();
+
+            LayoutDirty = true;
+            _preparedFrame = -1;
+            return true;
         }
-
-        child.Input.Root = null;
-        child.Input.DetachUIManager();
-        child.OnInputRootChanged(null);
-        child.OnDetached();
-
-        LayoutDirty = true;
-        _preparedFrame = -1;
-        return true;
     }
 
     /// <summary>清空子控件。</summary>
     public void ClearChildren()
     {
-        for (int i = _children.Count - 1; i >= 0; i--)
-            RemoveChild(_children[i]);
+        lock (FrameworkSync.Gate)
+        {
+            for (int i = _children.Count - 1; i >= 0; i--)
+                RemoveChild(_children[i]);
+        }
     }
 
     /// <summary>
@@ -328,20 +385,26 @@ public class UIContainer : UIWidget
     /// </summary>
     public void InvalidateContentSubtree()
     {
-        Refresh = true;
-
-        foreach (var child in _children)
+        lock (FrameworkSync.Gate)
         {
-            if (child is UIContainer container)
-                container.InvalidateContentSubtree();
-            else
-                child.Refresh = true;
+            Refresh = true;
+
+            foreach (var child in _children)
+            {
+                if (child is UIContainer container)
+                    container.InvalidateContentSubtree();
+                else
+                    child.Refresh = true;
+            }
         }
     }
 
     /// <summary>取子控件对应的 view；不存在（未挂载到本容器）时返回 <c>null</c>。</summary>
-    public UIView FindView(UIWidget child) =>
-        child != null && _views.TryGetValue(child, out var view) ? view : null;
+    public UIView FindView(UIWidget child)
+    {
+        lock (FrameworkSync.Gate)
+            return child != null && _views.TryGetValue(child, out var view) ? view : null;
+    }
 
     /// <summary>
     /// 把整棵子树的“这一帧实际画了多少”导成文本（诊断用）。
@@ -353,10 +416,13 @@ public class UIContainer : UIWidget
     /// </summary>
     public string Describe(int depth = 0)
     {
-        var sb = new System.Text.StringBuilder();
-        DescribeSelf(sb, depth);
-        DescribeChildren(sb, depth);
-        return sb.ToString();
+        lock (FrameworkSync.Gate)
+        {
+            var sb = new System.Text.StringBuilder();
+            DescribeSelf(sb, depth);
+            DescribeChildren(sb, depth);
+            return sb.ToString();
+        }
     }
 
     private void DescribeSelf(System.Text.StringBuilder sb, int depth)
@@ -418,7 +484,11 @@ public class UIContainer : UIWidget
         }
     }
 
-    private void HandleChildLayoutChanged(UIWidget child) => LayoutDirty = true;
+    private void HandleChildLayoutChanged(UIWidget child)
+    {
+        lock (FrameworkSync.Gate)
+            LayoutDirty = true;
+    }
 
     #endregion
 
@@ -438,100 +508,107 @@ public class UIContainer : UIWidget
     /// </remarks>
     private void PrepareViews(int frame, Vector2 containerSize, bool force = false)
     {
-        if (!force && _preparedFrame == frame)
-            return;
-
-        _preparedFrame = frame;
-        _ordered.Clear();
-
-        foreach (var child in _children)
+        lock (FrameworkSync.Gate)
         {
-            if (!_views.TryGetValue(child, out var view))
+            if (!force && _preparedFrame == frame)
+                return;
+
+            _preparedFrame = frame;
+            _ordered.Clear();
+
+            foreach (var child in _children)
             {
-                view = new UIView { Widget = child };
-                _views[child] = view;
-                child.Refresh = true;
+                if (!_views.TryGetValue(child, out var view))
+                {
+                    view = new UIView { Widget = child };
+                    _views[child] = view;
+                    child.Refresh = true;
+                }
+
+                view.Stamp = frame;
+
+                // DynamicValue 的 lambda 每帧求值，但结果变化<b>不会</b>触发 OnChange，
+                // 所以 LayoutDirty 可能仍是 false。这里比较解析后的值，把“动画式”
+                // 的位置 / 尺寸 / 原点 / 可见性变化也当作布局输入。
+                // 少了这一步，用 lambda 驱动的控件会停在第一次布局的矩形上。
+                Coord2 previousPosition = view.SourcePosition;
+                Coord2 previousSize = view.SourceSize;
+                Vector2 previousOrigin = view.Origin;
+                bool previousVisible = view.Visible;
+
+                view.SyncFromWidget();
+
+                if (
+                    !view.SourcePosition.Equals(previousPosition)
+                    || !view.SourceSize.Equals(previousSize)
+                    || view.Origin != previousOrigin
+                    || view.Visible != previousVisible
+                )
+                    LayoutDirty = true;
+
+                _ordered.Add(view);
             }
 
-            view.Stamp = frame;
+            // 回收孤儿：子控件已被摘掉、但 view 还留在池里的情况。
+            // 只有被访问过才会走到这里，所以“本帧没被访问”不会误伤。
+            List<UIWidget>? dead = null;
+            foreach (var kv in _views)
+                if (kv.Value.Stamp != frame)
+                    (dead ??= []).Add(kv.Key);
 
-            // DynamicValue 的 lambda 每帧求值，但结果变化<b>不会</b>触发 OnChange，
-            // 所以 LayoutDirty 可能仍是 false。这里比较解析后的值，把“动画式”
-            // 的位置 / 尺寸 / 原点 / 可见性变化也当作布局输入。
-            // 少了这一步，用 lambda 驱动的控件会停在第一次布局的矩形上。
-            Coord2 previousPosition = view.SourcePosition;
-            Coord2 previousSize = view.SourceSize;
-            Vector2 previousOrigin = view.Origin;
-            bool previousVisible = view.Visible;
-
-            view.SyncFromWidget();
-
-            if (
-                !view.SourcePosition.Equals(previousPosition)
-                || !view.SourceSize.Equals(previousSize)
-                || view.Origin != previousOrigin
-                || view.Visible != previousVisible
-            )
-                LayoutDirty = true;
-
-            _ordered.Add(view);
+            if (dead != null)
+                foreach (var w in dead)
+                    _views.Remove(w);
         }
-
-        // 回收孤儿：子控件已被摘掉、但 view 还留在池里的情况。
-        // 只有被访问过才会走到这里，所以“本帧没被访问”不会误伤。
-        List<UIWidget>? dead = null;
-        foreach (var kv in _views)
-            if (kv.Value.Stamp != frame)
-                (dead ??= []).Add(kv.Key);
-
-        if (dead != null)
-            foreach (var w in dead)
-                _views.Remove(w);
     }
 
     private void RunLayoutIfDirty()
     {
-        // 用<b>布局空间尺寸</b>（未缩放），不能用 _selfView.Rect.Size ——
-        // 后者的 offset 已被缩放，拿它当容器尺寸会让子项的百分比参数被放大。
-        var size = _selfViewLayoutSize;
-
-        // offsetScale = 祖先累积 × 本层 Scale。
-        //
-        // 累积（而不是只用本层值）是必须的：子容器的子项也是用绝对 offset 描述的，
-        // 不做累积的话，外层缩小一半后，子容器内部的内容会按原尺寸画出来并溢出。
-        float offsetScale = _pendingOffsetScale * EffectiveScale;
-
-        // 尺寸或缩放变化都要重跑：缩放折进了每个 view 的 Rect（offset 部分），
-        // 所以它<b>是</b>布局的一部分。
-        if (!LayoutDirty && _layoutSize == size && _layoutScale == offsetScale)
-            return;
-
-        // 唯一重置矩形的地方：把参数复原成“忠于原位”作为管线起点。
-        //
-        // offsetScale 只乘 offset，不影响 Coord2.scale（父尺寸百分比）——
-        // 于是「居中 + 固定尺寸」的控件会原地缩小，而不是整体挪到左上角。
-        //
-        // 裁剪也一并复位 —— 它同样是「布局产物」，由 UIClipItem 每轮重新写入。
-        foreach (var view in _ordered)
+        lock (FrameworkSync.Gate)
         {
-            view.ResetRect(size, offsetScale);
-            view.HasClip = false;
+            // 用<b>布局空间尺寸</b>（未缩放），不能用 _selfView.Rect.Size ——
+            // 后者的 offset 已被缩放，拿它当容器尺寸会让子项的百分比参数被放大。
+            var size = _selfViewLayoutSize;
+    
+            // offsetScale = 祖先累积 × 本层 Scale。
+            //
+            // 累积（而不是只用本层值）是必须的：子容器的子项也是用绝对 offset 描述的，
+            // 不做累积的话，外层缩小一半后，子容器内部的内容会按原尺寸画出来并溢出。
+            float offsetScale = _pendingOffsetScale * EffectiveScale;
+    
+            // 尺寸或缩放变化都要重跑：缩放折进了每个 view 的 Rect（offset 部分），
+            // 所以它<b>是</b>布局的一部分。
+            if (!LayoutDirty && _layoutSize == size && _layoutScale == offsetScale)
+                return;
+    
+            // 唯一重置矩形的地方：把参数复原成“忠于原位”作为管线起点。
+            //
+            // offsetScale 只乘 offset，不影响 Coord2.scale（父尺寸百分比）——
+            // 于是「居中 + 固定尺寸」的控件会原地缩小，而不是整体挪到左上角。
+            //
+            // 裁剪也一并复位 —— 它同样是「布局产物」，由 UIClipItem 每轮重新写入。
+            foreach (var view in _ordered)
+            {
+                view.ResetRect(size, offsetScale);
+                view.HasClip = false;
+            }
+    
+            SelfHasClip = false;
+            SelfClipRect = default;
+    
+            _layoutContext.Container = this;
+            _layoutContext.ContainerSize = size;
+            _layoutContext.ContentRect = new UIRect(Vector2.Zero, size);
+            _layoutContext.Views = _ordered;
+            _layoutContext.LayoutVersion = ++_layoutVersion;
+    
+            LayoutPipeline.Run(_layoutContext);
+    
+            LayoutDirty = false;
+            _layoutSize = size;
+            _layoutScale = offsetScale;
+    
         }
-
-        SelfHasClip = false;
-        SelfClipRect = default;
-
-        _layoutContext.Container = this;
-        _layoutContext.ContainerSize = size;
-        _layoutContext.ContentRect = new UIRect(Vector2.Zero, size);
-        _layoutContext.Views = _ordered;
-        _layoutContext.LayoutVersion = ++_layoutVersion;
-
-        LayoutPipeline.Run(_layoutContext);
-
-        LayoutDirty = false;
-        _layoutSize = size;
-        _layoutScale = offsetScale;
     }
 
     #endregion
@@ -599,33 +676,36 @@ public class UIContainer : UIWidget
     {
         ArgumentNullException.ThrowIfNull(arena);
 
-        int start = arena.Mark();
-        try
+        lock (FrameworkSync.Gate)
         {
-            if (!Visible.Value)
+            int start = arena.Mark();
+            try
             {
+                if (!Visible.Value)
+                {
+                    arena.Rewind(start);
+                    return (start, 0);
+                }
+
+                ComposeContent(
+                    arena,
+                    transform,
+                    size,
+                    opacity,
+                    frame,
+                    inheritedScale,
+                    inheritedClip: inheritedClip
+                );
+            }
+            catch (Exception ex)
+            {
+                // 整体回滚：不留半截数据，上级与 GPU 完全感知不到这段被放弃的内容。
                 arena.Rewind(start);
-                return (start, 0);
+                Log.Error($"[UI] Compose failed on container '{Name ?? GetType().Name}': {ex}");
             }
 
-            ComposeContent(
-                arena,
-                transform,
-                size,
-                opacity,
-                frame,
-                inheritedScale,
-                inheritedClip: inheritedClip
-            );
+            return (start, arena.Count - start);
         }
-        catch (Exception ex)
-        {
-            // 整体回滚：不留半截数据，上级与 GPU 完全感知不到这段被放弃的内容。
-            arena.Rewind(start);
-            Log.Error($"[UI] Compose failed on container '{Name ?? GetType().Name}': {ex}");
-        }
-
-        return (start, arena.Count - start);
     }
 
     /// <summary>
@@ -669,111 +749,114 @@ public class UIContainer : UIWidget
         UIClipRegion inheritedClip = default
     )
     {
-        // 派生容器在这里写子项的布局参数（Position / Size / Visible）。
-        //
-        // 必须是「同步 view 参数之前的最后一个时机」：PrepareViews 会把
-        // widget 的参数抄进 view，RunLayoutIfDirty 再用 view 的参数算矩形。
-        // 放到 BuildContent 里就晚了一帧（BuildContent 在布局之后执行），
-        // 表现为「打字时光标落后一帧」。
-        //
-        // 两个字段先写：它们不碰 view，但决定本帧的缩放倍数。
-        // 这样 <see cref="LayoutScale"/> 在 OnComposing 里就已经是本帧的值，
-        // 派生容器用它做度量时不会读到上一帧的遗留（首帧也不会是默认的 1）。
-        _pendingOffsetScale = inheritedScale;
-        _selfViewLayoutSize = size;
-
-        // 传 LayoutScale 而不是 inheritedScale * EffectiveScale 的另一份表达式：
-        // 派生容器与 RunLayoutIfDirty 必须用<b>同一个</b>数，否则
-        // 「内容按 A 度量、矩形按 B 摆放」，光标/选区就会整体错位。
-        OnComposing(size, LayoutScale);
-
-        PrepareViews(frame, size);
-
-        // ---- 自身内容 ----
-        // size 是本容器的<b>布局空间尺寸</b>（未缩放）。
-        // 自身背景要覆盖屏幕上的实际范围 = size × 累积缩放。
-        // 累积缩放在上面已经写进 _pendingOffsetScale 了，这里直接复用。
-        float selfScale = LayoutScale;
-        _selfView.ContentScale = selfScale;
-        _selfView.Rect = new UIRect(Vector2.Zero, size * selfScale);
-
-        RunLayoutIfDirty();
-
-        if (Refresh)
+        lock (FrameworkSync.Gate)
         {
-            Refresh = false;
-            _selfView.Cache.Invalidate();
-        }
+            // 派生容器在这里写子项的布局参数（Position / Size / Visible）。
+            //
+            // 必须是「同步 view 参数之前的最后一个时机」：PrepareViews 会把
+            // widget 的参数抄进 view，RunLayoutIfDirty 再用 view 的参数算矩形。
+            // 放到 BuildContent 里就晚了一帧（BuildContent 在布局之后执行），
+            // 表现为「打字时光标落后一帧」。
+            //
+            // 两个字段先写：它们不碰 view，但决定本帧的缩放倍数。
+            // 这样 <see cref="LayoutScale"/> 在 OnComposing 里就已经是本帧的值，
+            // 派生容器用它做度量时不会读到上一帧的遗留（首帧也不会是默认的 1）。
+            _pendingOffsetScale = inheritedScale;
+            _selfViewLayoutSize = size;
 
-        _selfView.Matrix = transform;
-        _selfView.FinalOpacity =
-            forcedOpacity ?? Math.Clamp(opacity * Math.Clamp(Opacity.Value, 0f, 1f), 0f, 1f);
-        _selfView.Visible = true;
+            // 传 LayoutScale 而不是 inheritedScale * EffectiveScale 的另一份表达式：
+            // 派生容器与 RunLayoutIfDirty 必须用<b>同一个</b>数，否则
+            // 「内容按 A 度量、矩形按 B 摆放」，光标/选区就会整体错位。
+            OnComposing(size, LayoutScale);
 
-        // 容器自身的内容也要受祖级裁剪约束（否则背景色/边框会盖出裁剪边界）。
-        _selfView.WriteVertices(arena, transform, inheritedClip);
+            PrepareViews(frame, size);
 
-        float childOpacity = _selfView.FinalOpacity;
+            // ---- 自身内容 ----
+            // size 是本容器的<b>布局空间尺寸</b>（未缩放）。
+            // 自身背景要覆盖屏幕上的实际范围 = size × 累积缩放。
+            // 累积缩放在上面已经写进 _pendingOffsetScale 了，这里直接复用。
+            float selfScale = LayoutScale;
+            _selfView.ContentScale = selfScale;
+            _selfView.Rect = new UIRect(Vector2.Zero, size * selfScale);
 
-        // 子项的内容缩放 = 祖先累积 × 本层 Scale（用于文字重新光栅化）。
-        // 几何缩放已经在 ResetRect 里折进 Rect 了，这里不再重复。
-        // 用 LayoutScale 而不是再写一遍 inheritedScale * EffectiveScale：
-        // 两处必须是同一个数，否则「按 A 重建字形、按 B 摆矩形」。
-        float childContentScale = LayoutScale;
+            RunLayoutIfDirty();
 
-        foreach (var view in _ordered)
-        {
-            if (view.Widget == null)
-                continue;
-
-            view.ContentScale = childContentScale;
-            view.UpdateTransform(transform, childOpacity);
-
-            if (!view.Visible)
-                continue;
-
-            // ClipRect 是本容器局部空间的矩形，用本容器的变换换算成
-            // 屏幕空间；再与祖级裁剪区求交 —— 多层裁剪因此是交集关系，
-            // 而不是“最近一层覆盖掉更外层”。叶子和容器共用同一份结果。
-            UIClipRegion childClip = inheritedClip;
-
-            if (view.HasClip)
+            if (Refresh)
             {
-                var localClip = UIClipQuad.FromRect(view.ClipRect, transform);
+                Refresh = false;
+                _selfView.Cache.Invalidate();
+            }
 
-                if (!localClip.IsValid)
+            _selfView.Matrix = transform;
+            _selfView.FinalOpacity =
+                forcedOpacity ?? Math.Clamp(opacity * Math.Clamp(Opacity.Value, 0f, 1f), 0f, 1f);
+            _selfView.Visible = true;
+
+            // 容器自身的内容也要受祖级裁剪约束（否则背景色/边框会盖出裁剪边界）。
+            _selfView.WriteVertices(arena, transform, inheritedClip);
+
+            float childOpacity = _selfView.FinalOpacity;
+
+            // 子项的内容缩放 = 祖先累积 × 本层 Scale（用于文字重新光栅化）。
+            // 几何缩放已经在 ResetRect 里折进 Rect 了，这里不再重复。
+            // 用 LayoutScale 而不是再写一遍 inheritedScale * EffectiveScale：
+            // 两处必须是同一个数，否则「按 A 重建字形、按 B 摆矩形」。
+            float childContentScale = LayoutScale;
+
+            foreach (var view in _ordered)
+            {
+                if (view.Widget == null)
+                    continue;
+
+                view.ContentScale = childContentScale;
+                view.UpdateTransform(transform, childOpacity);
+
+                if (!view.Visible)
+                    continue;
+
+                // ClipRect 是本容器局部空间的矩形，用本容器的变换换算成
+                // 屏幕空间；再与祖级裁剪区求交 —— 多层裁剪因此是交集关系，
+                // 而不是“最近一层覆盖掉更外层”。叶子和容器共用同一份结果。
+                UIClipRegion childClip = inheritedClip;
+
+                if (view.HasClip)
                 {
-                    // 空裁剪矩形（尺寸 0 / 已被求交为空）：这是“全裁”，
-                    // 不能当成无裁剪继续向下传。
-                    childClip = UIClipRegion.Empty;
+                    var localClip = UIClipQuad.FromRect(view.ClipRect, transform);
+
+                    if (!localClip.IsValid)
+                    {
+                        // 空裁剪矩形（尺寸 0 / 已被求交为空）：这是“全裁”，
+                        // 不能当成无裁剪继续向下传。
+                        childClip = UIClipRegion.Empty;
+                    }
+                    else
+                    {
+                        childClip = inheritedClip.HasClip
+                            ? inheritedClip.Intersect(localClip)
+                            : UIClipRegion.FromQuad(localClip);
+                    }
+                }
+
+                if (view.Widget is UIContainer container)
+                {
+                    // 传<b>布局空间尺寸</b>（LayoutSize，未缩放）：
+                    // 子容器内部再用自己的 offsetScale 缩放它的子项。
+                    // 传 Rect.Size（已缩放）会让整棵子树被缩放两次。
+                    container.Compose(
+                        arena,
+                        view.Matrix,
+                        view.LayoutSize,
+                        view.FinalOpacity,
+                        frame,
+                        childContentScale,
+                        childClip
+                    );
                 }
                 else
                 {
-                    childClip = inheritedClip.HasClip
-                        ? inheritedClip.Intersect(localClip)
-                        : UIClipRegion.FromQuad(localClip);
+                    // 叶子现在也继承祖级裁剪：childClip 已经是屏幕空间的多边形。
+                    view.WriteVertices(arena, transform, childClip);
                 }
-            }
-
-            if (view.Widget is UIContainer container)
-            {
-                // 传<b>布局空间尺寸</b>（LayoutSize，未缩放）：
-                // 子容器内部再用自己的 offsetScale 缩放它的子项。
-                // 传 Rect.Size（已缩放）会让整棵子树被缩放两次。
-                container.Compose(
-                    arena,
-                    view.Matrix,
-                    view.LayoutSize,
-                    view.FinalOpacity,
-                    frame,
-                    childContentScale,
-                    childClip
-                );
-            }
-            else
-            {
-                // 叶子现在也继承祖级裁剪：childClip 已经是屏幕空间的多边形。
-                view.WriteVertices(arena, transform, childClip);
             }
         }
     }
@@ -793,18 +876,21 @@ public class UIContainer : UIWidget
     /// </param>
     public void PropagateRootInput(IInputRoot root, float coordinateScale = 0f)
     {
-        // coordinateScale 表示「祖先累积的缩放」，首层调用时没有祖先，所以是 1。
-        //
-        // ⚠️ 不要在这里用 EffectiveScale 当默认值：那会让本容器自身和子项都
-        // 多算一次自己的 Scale（子项拿到 S×S），表现为「鼠标位置偏得越来越远」。
-        _inheritedInputScale = coordinateScale > 0f ? coordinateScale : 1f;
+        lock (FrameworkSync.Gate)
+        {
+            // coordinateScale 表示「祖先累积的缩放」，首层调用时没有祖先，所以是 1。
+            //
+            // ⚠️ 不要在这里用 EffectiveScale 当默认值：那会让本容器自身和子项都
+            // 多算一次自己的 Scale（子项拿到 S×S），表现为「鼠标位置偏得越来越远」。
+            _inheritedInputScale = coordinateScale > 0f ? coordinateScale : 1f;
 
-        // 本容器内的坐标已经被「祖先 × 本层」缩放过了，折算倍率就是它。
-        Input.Root = root;
-        Input.CoordinateScale = _inheritedInputScale * EffectiveScale;
+            // 本容器内的坐标已经被「祖先 × 本层」缩放过了，折算倍率就是它。
+            Input.Root = root;
+            Input.CoordinateScale = _inheritedInputScale * EffectiveScale;
 
-        // 只回调自己，子树由 OnInputRootChanged 继续下传。
-        OnInputRootChanged(root);
+            // 只回调自己，子树由 OnInputRootChanged 继续下传。
+            OnInputRootChanged(root);
+        }
     }
 
     /// <summary>
@@ -817,11 +903,14 @@ public class UIContainer : UIWidget
     /// </summary>
     protected internal override void OnInputRootChanged(IInputRoot root)
     {
-        // 子项共用的累计倍数 = 祖先累积 × 本层 Scale。
-        float childScale = _inheritedInputScale * EffectiveScale;
+        lock (FrameworkSync.Gate)
+        {
+            // 子项共用的累计倍数 = 祖先累积 × 本层 Scale。
+            float childScale = _inheritedInputScale * EffectiveScale;
 
-        foreach (var child in _children)
-            PropagateInputToChild(child, root, childScale);
+            foreach (var child in _children)
+                PropagateInputToChild(child, root, childScale);
+        }
     }
 
     /// <summary>
@@ -832,26 +921,32 @@ public class UIContainer : UIWidget
     /// </param>
     private static void PropagateInputToChild(UIWidget child, IInputRoot root, float childScale)
     {
-        child.Input.Root = root;
-        child.Input.ReparentUIManager();
-
-        if (child is UIContainer container)
+        lock (FrameworkSync.Gate)
         {
-            // 容器自己消费输入时按「祖先 × 本层」折算；它的子项随后由
-            // 它自己的 OnInputRootChanged 以同一个值继续传下去。
-            container._inheritedInputScale = childScale;
-            container.Input.CoordinateScale = childScale * container.EffectiveScale;
-        }
-        else
-        {
-            child.Input.CoordinateScale = childScale;
-        }
+            child.Input.Root = root;
+            child.Input.ReparentUIManager();
 
-        child.OnInputRootChanged(root);
+            if (child is UIContainer container)
+            {
+                // 容器自己消费输入时按「祖先 × 本层」折算；它的子项随后由
+                // 它自己的 OnInputRootChanged 以同一个值继续传下去。
+                container._inheritedInputScale = childScale;
+                container.Input.CoordinateScale = childScale * container.EffectiveScale;
+            }
+            else
+            {
+                child.Input.CoordinateScale = childScale;
+            }
+
+            child.OnInputRootChanged(root);
+        }
     }
 
-    private void PropagateInputToChild(UIWidget child, IInputRoot root) =>
-        PropagateInputToChild(child, root, _inheritedInputScale * EffectiveScale);
+    private void PropagateInputToChild(UIWidget child, IInputRoot root)
+    {
+        lock (FrameworkSync.Gate)
+            PropagateInputToChild(child, root, _inheritedInputScale * EffectiveScale);
+    }
 
     #endregion
 
@@ -875,31 +970,68 @@ public class UIContainer : UIWidget
     {
         add
         {
-            if (value != null)
-                hitTestFilters.Add(value);
+            lock (FrameworkSync.Gate)
+            {
+                if (value != null)
+                    hitTestFilters.Add(value);
+            }
         }
         remove
         {
-            if (value != null)
-                hitTestFilters.Remove(value);
+            lock (FrameworkSync.Gate)
+            {
+                if (value != null)
+                    hitTestFilters.Remove(value);
+            }
         }
     }
 
     /// <summary>本容器自身是否被裁剪（<see cref="UIClipItem"/> 写入；自身命中也要受裁剪约束）。</summary>
-    internal bool SelfHasClip { get; set; }
+    internal bool SelfHasClip
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _selfHasClip;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _selfHasClip = value;
+        }
+    }
+
+    private bool _selfHasClip;
 
     /// <summary>本容器自身的裁剪矩形（本容器空间）。</summary>
-    internal UIRect SelfClipRect { get; set; }
+    internal UIRect SelfClipRect
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _selfClipRect;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                _selfClipRect = value;
+        }
+    }
+
+    private UIRect _selfClipRect;
 
     /// <summary>依次执行本容器的命中过滤器：全部通过才返回 true。</summary>
     private bool PassesHitTest(Vector2 point, UIWidget widget)
     {
-        for (int i = 0; i < hitTestFilters.Count; i++)
+        lock (FrameworkSync.Gate)
         {
-            if (!hitTestFilters[i](point, widget))
-                return false;
+            for (int i = 0; i < hitTestFilters.Count; i++)
+            {
+                if (!hitTestFilters[i](point, widget))
+                    return false;
+            }
+            return true;
         }
-        return true;
     }
 
     /// <summary>
@@ -919,6 +1051,12 @@ public class UIContainer : UIWidget
     /// </para>
     /// </summary>
     public virtual UIWidget HitTest(Vector2 point, out UIView hitView, bool includeSelf = true)
+    {
+        lock (FrameworkSync.Gate)
+            return HitTestCore(point, out hitView, includeSelf);
+    }
+
+    private UIWidget HitTestCore(Vector2 point, out UIView hitView, bool includeSelf)
     {
         // 根上的命中查询先按需重建布局：否则读到的会是上一帧的 view 矩形。
         // 子树递归调用时 FocusRoot != this，不会重复构建。
@@ -1032,7 +1170,14 @@ public class UIContainer : UIWidget
     /// <para><b>只读</b>：写入走 <see cref="FocusAt"/> / <see cref="SetPersistentFocus"/> /
     /// <see cref="AddPersistentFocus"/> / <see cref="RemovePersistentFocus"/>。</para>
     /// </summary>
-    public IReadOnlyList<UIWidget> Focus => _focusUnion;
+    public IReadOnlyList<UIWidget> Focus
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _focusUnion.ToArray();
+        }
+    }
 
     /// <summary>
     /// 把输入焦点交给 <paramref name="point"/> 处命中的控件；没命中则清空焦点。
@@ -1046,74 +1191,91 @@ public class UIContainer : UIWidget
     /// </summary>
     public void FocusAt(Vector2 point)
     {
-        var root = FocusRoot;
-        if (!ReferenceEquals(root, this))
+        lock (FrameworkSync.Gate)
         {
-            root.FocusAt(point);
-            return;
+            var root = FocusRoot;
+            if (!ReferenceEquals(root, this))
+            {
+                root.FocusAt(point);
+                return;
+            }
+
+            var hit = HitTest(point, out _);
+
+            _positionFocus.Clear();
+            if (hit != null)
+                _positionFocus[hit] = [point];
+
+            ApplyFocusDiff();
         }
-
-        var hit = HitTest(point, out _);
-
-        _positionFocus.Clear();
-        if (hit != null)
-            _positionFocus[hit] = [point];
-
-        ApplyFocusDiff();
     }
 
     /// <summary>焦点作用的根源容器（单层焦点：子容器一律委托到它）。</summary>
-    public UIContainer FocusRoot => ParentContainer?.FocusRoot ?? this;
+    public UIContainer FocusRoot
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return ParentContainer?.FocusRoot ?? this;
+        }
+    }
 
     /// <summary>整体替换常焦点名单。</summary>
     public void SetPersistentFocus(IEnumerable<UIWidget> widgets)
     {
-        var root = FocusRoot;
-        if (!ReferenceEquals(root, this))
+        lock (FrameworkSync.Gate)
         {
-            root.SetPersistentFocus(widgets);
-            return;
+            var root = FocusRoot;
+            if (!ReferenceEquals(root, this))
+            {
+                root.SetPersistentFocus(widgets);
+                return;
+            }
+
+            _persistentFocus.Clear();
+            if (widgets != null)
+                foreach (var w in widgets)
+                    if (w != null)
+                        _persistentFocus.Add(w);
+
+            ApplyFocusDiff();
         }
-
-        _persistentFocus.Clear();
-        if (widgets != null)
-            foreach (var w in widgets)
-                if (w != null)
-                    _persistentFocus.Add(w);
-
-        ApplyFocusDiff();
     }
 
     /// <summary>追加一个常焦点控件。</summary>
     public void AddPersistentFocus(UIWidget widget)
     {
         ArgumentNullException.ThrowIfNull(widget);
-
-        var root = FocusRoot;
-        if (!ReferenceEquals(root, this))
+        lock (FrameworkSync.Gate)
         {
-            root.AddPersistentFocus(widget);
-            return;
-        }
+            var root = FocusRoot;
+            if (!ReferenceEquals(root, this))
+            {
+                root.AddPersistentFocus(widget);
+                return;
+            }
 
-        if (_persistentFocus.Add(widget))
-            ApplyFocusDiff();
+            if (_persistentFocus.Add(widget))
+                ApplyFocusDiff();
+        }
     }
 
     /// <summary>移除一个常焦点控件。</summary>
     public void RemovePersistentFocus(UIWidget widget)
     {
         ArgumentNullException.ThrowIfNull(widget);
-
-        var root = FocusRoot;
-        if (!ReferenceEquals(root, this))
+        lock (FrameworkSync.Gate)
         {
-            root.RemovePersistentFocus(widget);
-            return;
-        }
+            var root = FocusRoot;
+            if (!ReferenceEquals(root, this))
+            {
+                root.RemovePersistentFocus(widget);
+                return;
+            }
 
-        if (_persistentFocus.Remove(widget))
-            ApplyFocusDiff();
+            if (_persistentFocus.Remove(widget))
+                ApplyFocusDiff();
+        }
     }
 
     /// <summary>
@@ -1124,49 +1286,55 @@ public class UIContainer : UIWidget
     /// <param name="forceLayout">先强制跑一次布局再算命中，用于“刚创建/刚改尺寸还没画过”。</param>
     public void SetFocusPosition(IEnumerable<Vector2> positions, bool forceLayout = false)
     {
-        var root = FocusRoot;
-        if (!ReferenceEquals(root, this))
+        lock (FrameworkSync.Gate)
         {
-            root.SetFocusPosition(positions, forceLayout);
-            return;
-        }
-
-        if (forceLayout)
-            EnsureLayoutForQuery();
-
-        _positionFocus.Clear();
-
-        if (positions != null)
-            foreach (var p in positions)
+            var root = FocusRoot;
+            if (!ReferenceEquals(root, this))
             {
-                var hit = HitTest(p, out _);
-                if (hit == null)
-                    continue;
-
-                if (!_positionFocus.TryGetValue(hit, out var list))
-                    _positionFocus[hit] = list = [];
-
-                list.Add(p);
+                root.SetFocusPosition(positions, forceLayout);
+                return;
             }
 
-        ApplyFocusDiff();
+            if (forceLayout)
+                EnsureLayoutForQuery();
+
+            _positionFocus.Clear();
+
+            if (positions != null)
+                foreach (var p in positions)
+                {
+                    var hit = HitTest(p, out _);
+                    if (hit == null)
+                        continue;
+
+                    if (!_positionFocus.TryGetValue(hit, out var list))
+                        _positionFocus[hit] = list = [];
+
+                    list.Add(p);
+                }
+
+            ApplyFocusDiff();
+        }
     }
 
     /// <summary>清空位置焦点（常焦点不受影响）。</summary>
     public void ClearFocusPosition()
     {
-        var root = FocusRoot;
-        if (!ReferenceEquals(root, this))
+        lock (FrameworkSync.Gate)
         {
-            root.ClearFocusPosition();
-            return;
+            var root = FocusRoot;
+            if (!ReferenceEquals(root, this))
+            {
+                root.ClearFocusPosition();
+                return;
+            }
+
+            if (_positionFocus.Count == 0)
+                return;
+
+            _positionFocus.Clear();
+            ApplyFocusDiff();
         }
-
-        if (_positionFocus.Count == 0)
-            return;
-
-        _positionFocus.Clear();
-        ApplyFocusDiff();
     }
 
     /// <summary>
@@ -1183,49 +1351,55 @@ public class UIContainer : UIWidget
     /// </summary>
     public void EnsureLayout()
     {
-        if (ParentContainer != null)
+        lock (FrameworkSync.Gate)
         {
-            ParentContainer.FocusRoot.EnsureLayout();
-            return;
-        }
+            if (ParentContainer != null)
+            {
+                ParentContainer.FocusRoot.EnsureLayout();
+                return;
+            }
 
-        EnsureLayoutForQuery();
+            EnsureLayoutForQuery();
+        }
     }
 
     private void EnsureLayoutForQuery()
     {
-        // OnComposing 理论上可能再次触发命中查询（自定义容器）。此时布局
-        // 正在重建，重入只会读到半成品，直接复用当前状态。
-        if (_layoutQueryInProgress)
-            return;
-
-        // 从未 Compose 过：没有可用的容器尺寸，构不出有意义的布局。
-        if (_selfViewLayoutSize.X <= 0f || _selfViewLayoutSize.Y <= 0f)
-            return;
-
-        // 焦点/命中可能在任何一帧 Compose 之前被问到。此时 _pendingOffsetScale
-        // 还是初始值 1 —— 但祖先可能已经缩放过（例如外层容器 Scale=0.5），
-        // 用 1 会让命中矩形比实际绘制的小一圈。
-        //
-        // 优先用上一次真实布局用过的倍数（_layoutScale），它就是“屏幕上
-        // 现在这个矩形是怎么摆出来的”那个值；退回到 Input.CoordinateScale
-        // 只在还没跑过任何一次布局时才有意义。
-        float inheritedScale;
-        if (!float.IsNaN(_layoutScale))
-            inheritedScale = _layoutScale / MathF.Max(EffectiveScale, 1e-6f);
-        else if (Input.CoordinateScale > 0f)
-            inheritedScale = Input.CoordinateScale / MathF.Max(EffectiveScale, 1e-6f);
-        else
-            inheritedScale = 1f;
-
-        _layoutQueryInProgress = true;
-        try
+        lock (FrameworkSync.Gate)
         {
-            EnsureTreeForQuery(_selfViewLayoutSize, inheritedScale);
-        }
-        finally
-        {
-            _layoutQueryInProgress = false;
+            // OnComposing 理论上可能再次触发命中查询（自定义容器）。此时布局
+            // 正在重建，重入只会读到半成品，直接复用当前状态。
+            if (_layoutQueryInProgress)
+                return;
+
+            // 从未 Compose 过：没有可用的容器尺寸，构不出有意义的布局。
+            if (_selfViewLayoutSize.X <= 0f || _selfViewLayoutSize.Y <= 0f)
+                return;
+
+            // 焦点/命中可能在任何一帧 Compose 之前被问到。此时 _pendingOffsetScale
+            // 还是初始值 1 —— 但祖先可能已经缩放过（例如外层容器 Scale=0.5），
+            // 用 1 会让命中矩形比实际绘制的小一圈。
+            //
+            // 优先用上一次真实布局用过的倍数（_layoutScale），它就是“屏幕上
+            // 现在这个矩形是怎么摆出来的”那个值；退回到 Input.CoordinateScale
+            // 只在还没跑过任何一次布局时才有意义。
+            float inheritedScale;
+            if (!float.IsNaN(_layoutScale))
+                inheritedScale = _layoutScale / MathF.Max(EffectiveScale, 1e-6f);
+            else if (Input.CoordinateScale > 0f)
+                inheritedScale = Input.CoordinateScale / MathF.Max(EffectiveScale, 1e-6f);
+            else
+                inheritedScale = 1f;
+
+            _layoutQueryInProgress = true;
+            try
+            {
+                EnsureTreeForQuery(_selfViewLayoutSize, inheritedScale);
+            }
+            finally
+            {
+                _layoutQueryInProgress = false;
+            }
         }
     }
 
@@ -1234,28 +1408,31 @@ public class UIContainer : UIWidget
     /// </summary>
     private void EnsureTreeForQuery(Vector2 size, float inheritedScale)
     {
-        // 与 ComposeContent 的顺序保持一致：OnComposing → PrepareViews →
-        // 自身矩形 → RunLayoutIfDirty → 子容器递归。
-        _pendingOffsetScale = inheritedScale;
-        _selfViewLayoutSize = size;
-
-        OnComposing(size, LayoutScale);
-
-        // 强制重新同步一次 widget 参数：DynamicValue 的 lambda 可能在两次
-        // Compose 之间变化而不会触发 OnChange。查询用固定帧号，
-        // 与渲染帧（>=0）不冲突。
-        PrepareViews(int.MinValue, size, force: true);
-
-        float selfScale = LayoutScale;
-        _selfView.ContentScale = selfScale;
-        _selfView.Rect = new UIRect(Vector2.Zero, size * selfScale);
-
-        RunLayoutIfDirty();
-
-        foreach (var view in _ordered)
+        lock (FrameworkSync.Gate)
         {
-            if (view.Widget is UIContainer child && view.Visible)
-                child.EnsureTreeForQuery(view.LayoutSize, LayoutScale);
+            // 与 ComposeContent 的顺序保持一致：OnComposing → PrepareViews →
+            // 自身矩形 → RunLayoutIfDirty → 子容器递归。
+            _pendingOffsetScale = inheritedScale;
+            _selfViewLayoutSize = size;
+
+            OnComposing(size, LayoutScale);
+
+            // 强制重新同步一次 widget 参数：DynamicValue 的 lambda 可能在两次
+            // Compose 之间变化而不会触发 OnChange。查询用固定帧号，
+            // 与渲染帧（>=0）不冲突。
+            PrepareViews(int.MinValue, size, force: true);
+
+            float selfScale = LayoutScale;
+            _selfView.ContentScale = selfScale;
+            _selfView.Rect = new UIRect(Vector2.Zero, size * selfScale);
+
+            RunLayoutIfDirty();
+
+            foreach (var view in _ordered)
+            {
+                if (view.Widget is UIContainer child && view.Visible)
+                    child.EnsureTreeForQuery(view.LayoutSize, LayoutScale);
+            }
         }
     }
 
@@ -1267,6 +1444,12 @@ public class UIContainer : UIWidget
     /// </para>
     /// </summary>
     private void ApplyFocusDiff()
+    {
+        lock (FrameworkSync.Gate)
+            ApplyFocusDiffCore();
+    }
+
+    private void ApplyFocusDiffCore()
     {
         _focusUnion.Clear();
         foreach (var w in _persistentFocus)
@@ -1302,7 +1485,10 @@ public class UIContainer : UIWidget
     /// <inheritdoc/>
     public override void Dispose()
     {
-        ClearChildren();
-        base.Dispose();
+        lock (FrameworkSync.Gate)
+        {
+            ClearChildren();
+            base.Dispose();
+        }
     }
 }

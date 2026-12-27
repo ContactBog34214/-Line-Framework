@@ -344,12 +344,15 @@ void main()
         UIClipRegion inheritedClip = default
     )
     {
-        // 在材质 pass 之前把采样写进 UBO。数据没变时不 SetUniforms，
-        // 这样图表静止期间材质可以完全复用缓存。
-        if (Visible.Value)
-            SyncMaterialData(size, inheritedScale * EffectiveScale);
+        lock (FrameworkSync.Gate)
+        {
+            // 在材质 pass 之前把采样写进 UBO。数据没变时不 SetUniforms，
+            // 这样图表静止期间材质可以完全复用缓存。
+            if (Visible.Value)
+                SyncMaterialData(size, inheritedScale * EffectiveScale);
 
-        return base.Compose(arena, transform, size, opacity, frame, inheritedScale, inheritedClip);
+            return base.Compose(arena, transform, size, opacity, frame, inheritedScale, inheritedClip);
+        }
     }
 
     /// <summary>

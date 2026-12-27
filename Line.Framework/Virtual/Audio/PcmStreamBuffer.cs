@@ -11,6 +11,7 @@ namespace Line.Framework.Virtual.Audio;
 /// </summary>
 public sealed class PcmStreamBuffer
 {
+    private readonly Lock _lock = new();
     private readonly Stream stream;
     private readonly int channelCount;
 
@@ -48,20 +49,44 @@ public sealed class PcmStreamBuffer
     }
 
     /// <summary>当前把流样本转换成 float 时按哪种样本格式解读。</summary>
-    public AudioFormat Format => format;
+    public AudioFormat Format
+    {
+        get
+        {
+            lock (_lock)
+                return format;
+        }
+    }
 
-    public int BufferedFrames => dataFrames;
+    public int BufferedFrames
+    {
+        get
+        {
+            lock (_lock)
+                return dataFrames;
+        }
+    }
 
-    public bool IsComplete => eof;
+    public bool IsComplete
+    {
+        get
+        {
+            lock (_lock)
+                return eof;
+        }
+    }
 
     /// <summary>
     /// 还没开始读取时更换样本格式（用于「指定解码格式」）；已有缓冲数据时抛异常。
     /// </summary>
     public void SetFormat(AudioFormat newFormat)
     {
-        if (dataFrames > 0 || eof)
-            throw new InvalidOperationException("已经开始读取数据，不能再更换格式。");
-        ApplyFormat(newFormat);
+        lock (_lock)
+        {
+            if (dataFrames > 0 || eof)
+                throw new InvalidOperationException("已经开始读取数据，不能再更换格式。");
+            ApplyFormat(newFormat);
+        }
     }
 
     private void ApplyFormat(AudioFormat newFormat)
@@ -76,37 +101,49 @@ public sealed class PcmStreamBuffer
     /// <summary>确保第 frameIndex 帧已缓冲（必要时继续从流里读）。返回该帧当前是否可用。</summary>
     public bool EnsureFrame(int frameIndex)
     {
-        if (frameIndex < dataFrames)
-            return true;
-        if (eof || stream == null)
-            return false;
-        Fill(frameIndex + 1);
-        return frameIndex < dataFrames;
+        lock (_lock)
+        {
+            if (frameIndex < dataFrames)
+                return true;
+            if (eof || stream == null)
+                return false;
+            Fill(frameIndex + 1);
+            return frameIndex < dataFrames;
+        }
     }
 
     /// <summary>读取样本（已转成 float）；越界返回 0。</summary>
     public float GetSample(int frame, int channel)
     {
-        if (frame < 0 || frame >= dataFrames)
-            return 0f;
-        return data[frame * channelCount + channel];
+        lock (_lock)
+        {
+            if (frame < 0 || frame >= dataFrames)
+                return 0f;
+            return data[frame * channelCount + channel];
+        }
     }
 
     /// <summary>可定位流：一次性读入全部 PCM。</summary>
     public void LoadAll()
     {
-        const int chunkFrames = 4096;
-        while (!eof && stream != null)
-            Fill(dataFrames + chunkFrames);
+        lock (_lock)
+        {
+            const int chunkFrames = 4096;
+            while (!eof && stream != null)
+                Fill(dataFrames + chunkFrames);
+        }
     }
 
     /// <summary>丢弃全部缓冲（释放时用）。</summary>
     public void Reset()
     {
-        data = [];
-        dataFrames = 0;
-        eof = true;
-        pendingBytes = 0;
+        lock (_lock)
+        {
+            data = [];
+            dataFrames = 0;
+            eof = true;
+            pendingBytes = 0;
+        }
     }
 
     /// <summary>从流里读取直到达到目标帧数或 EOF（可轮询流暂时没数据时返回，不算结束）。</summary>

@@ -1,29 +1,46 @@
 namespace Line.Framework.Types;
 
 /// <summary>
-/// 动态值
+/// 动态值（线程安全）。
+/// <para>
+/// 状态由一把私有锁保护；<see cref="OnChange"/> 回调在释放锁之后调用，
+/// 因此回调里可以安全地再访问本对象或其它框架对象，不会引入跨对象锁顺序死锁。
+/// </para>
 /// </summary>
 /// <typeparam name="T"></typeparam>
 public class DynamicValue<T>
 {
-    Func<T> fc = () => default;
+    private readonly Lock _lock = new();
+    private Func<T> fc = () => default;
+    private Action<T> onChange;
+
     public T Value
     {
         get
         {
-            if (usingLambda)
-                return fc();
-            return val;
+            bool lambda;
+            Func<T> reader;
+            T stored;
+            lock (_lock)
+            {
+                lambda = usingLambda;
+                reader = fc;
+                stored = val;
+            }
+
+            return lambda ? (reader != null ? reader() : default) : stored;
         }
     }
-    T val = default;
-    bool usingLambda = false;
+
+    private T val = default;
+    private bool usingLambda = false;
 
     public DynamicValue(T value, bool readOnly = false)
     {
         SetValue(value);
         ReadOnly = readOnly;
     }
+
     public DynamicValue(T value, Action<T> WhenUpdate, bool readOnly = false)
     {
         SetValue(value);
@@ -36,6 +53,7 @@ public class DynamicValue<T>
         SetValueAsLambda(lambda);
         ReadOnly = readOnly;
     }
+
     public DynamicValue(Func<T> lambda, Action<T> WhenUpdate, bool readOnly = false)
     {
         SetValueAsLambda(lambda);
@@ -48,6 +66,7 @@ public class DynamicValue<T>
         SetValue(default);
         ReadOnly = readOnly;
     }
+
     public DynamicValue(Action<T> WhenUpdate, bool readOnly = false)
     {
         SetValue(default);
@@ -62,11 +81,17 @@ public class DynamicValue<T>
     /// <exception cref="InvalidOperationException"></exception>
     public void SetValue(T value)
     {
-        if (ReadOnly)
-            throw new InvalidOperationException("This DynamicValue is read-only");
-        val = value;
-        usingLambda = false;
-        OnChange?.Invoke(value);
+        Action<T> handler;
+        lock (_lock)
+        {
+            if (ReadOnly)
+                throw new InvalidOperationException("This DynamicValue is read-only");
+            val = value;
+            usingLambda = false;
+            handler = onChange;
+        }
+
+        handler?.Invoke(value);
     }
 
     /// <summary>
@@ -76,16 +101,25 @@ public class DynamicValue<T>
     /// <exception cref="InvalidOperationException"></exception>
     public void SetValueAsLambda(Func<T> Lambda)
     {
-        if (ReadOnly)
-            throw new InvalidOperationException("This DynamicValue is read-only");
-        usingLambda = true;
-        if (Lambda == null)
+        Action<T> handler;
+        T current;
+        lock (_lock)
         {
-            fc = default;
+            if (ReadOnly)
+                throw new InvalidOperationException("This DynamicValue is read-only");
+            usingLambda = true;
+            fc = Lambda ?? default;
+            // 求值放到锁外，避免用户 lambda 在持有内部锁时回调框架。
+            handler = onChange;
+            current = val;
         }
-        else
-            fc = Lambda;
-        OnChange?.Invoke(Value ?? default);
+
+        // 求值可能执行用户代码：放到锁外；没有订阅者时不求值。
+        if (handler != null)
+        {
+            current = Lambda == null ? default : Lambda();
+            handler.Invoke(current);
+        }
     }
 
     /// <summary>
@@ -105,9 +139,18 @@ public class DynamicValue<T>
     /// <returns>克隆后的动态值</returns>
     public DynamicValue<T> Clone(bool readOnly)
     {
-        if (usingLambda)
-            return new(fc, readOnly);
-        return new(val, readOnly);
+        bool lambda;
+        Func<T> reader;
+        T stored;
+        lock (_lock)
+        {
+            lambda = usingLambda;
+            reader = fc;
+            stored = val;
+        }
+
+        // 构造/求值可能在 lambda 里读取其它 DynamicValue：必须放到源锁外。
+        return lambda ? new(reader, readOnly) : new(stored, readOnly);
     }
 
     /// <summary>
@@ -120,5 +163,18 @@ public class DynamicValue<T>
     public static implicit operator DynamicValue<T>(T value) => new DynamicValue<T>(value);
 
     public static implicit operator DynamicValue<T>(Func<T> lambda) => new DynamicValue<T>(lambda);
-    public event Action<T> OnChange;
+
+    public event Action<T> OnChange
+    {
+        add
+        {
+            lock (_lock)
+                onChange += value;
+        }
+        remove
+        {
+            lock (_lock)
+                onChange -= value;
+        }
+    }
 }

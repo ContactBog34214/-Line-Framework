@@ -11,9 +11,7 @@ namespace Line.Framework.UI;
 /// 每层只上报自己那段 <c>(start, count)</c>。
 /// </para>
 /// <para>
-/// <b>线程</b>：整个 Compose 过程跑在渲染线程上（<c>BuildFrame</c> → <c>RaiseRender</c>），
-/// 所以这里不需要任何锁，也不需要双缓冲。UIUpdateThread 只允许改控件状态并置
-/// <c>Refresh</c>，不允许碰 arena。
+/// <b>线程</b>：所有操作由框架共享门保护；底层列表仍由调用方持有，不要绕过写入器直接改它。
 /// </para>
 /// </summary>
 public sealed class ArenaWriter : IArenaWriter
@@ -33,13 +31,30 @@ public sealed class ArenaWriter : IArenaWriter
     public List<Vertex> Arena => _arena;
 
     /// <inheritdoc/>
-    public int Count => _arena.Count;
+    public int Count
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _arena.Count;
+        }
+    }
 
     /// <inheritdoc/>
-    public int Mark() => _arena.Count;
+    public int Mark()
+    {
+        lock (FrameworkSync.Gate)
+            return _arena.Count;
+    }
 
     /// <inheritdoc/>
     public void Rewind(int mark)
+    {
+        lock (FrameworkSync.Gate)
+            RewindCore(mark);
+    }
+
+    private void RewindCore(int mark)
     {
         // 越界说明调用方把 mark 记错了（例如跨容器复用）。这里必须抛，
         // 否则“打回”会变成“把别人的顶点也一起吃掉”，症状极难追。
@@ -60,9 +75,12 @@ public sealed class ArenaWriter : IArenaWriter
     /// <inheritdoc/>
     public void Triangle(in Vertex v0, in Vertex v1, in Vertex v2)
     {
-        _arena.Add(v0);
-        _arena.Add(v1);
-        _arena.Add(v2);
+        lock (FrameworkSync.Gate)
+        {
+            _arena.Add(v0);
+            _arena.Add(v1);
+            _arena.Add(v2);
+        }
     }
 
     /// <inheritdoc/>

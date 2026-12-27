@@ -44,6 +44,18 @@ public sealed class VertexClipper
         IVertexWriter output
     )
     {
+        lock (FrameworkSync.Gate)
+            return ClipAndEmitCore(clipPolygon, v0, v1, v2, output);
+    }
+
+    private int ClipAndEmitCore(
+        ReadOnlySpan<Vector2> clipPolygon,
+        in Vertex v0,
+        in Vertex v1,
+        in Vertex v2,
+        IVertexWriter output
+    )
+    {
         int polygonCount = clipPolygon.Length;
         if (polygonCount < 3)
             return 0;

@@ -8,7 +8,11 @@ public class RResourceSet : IResource
 {
     public bool IsLoaded
     {
-        get { return resourceSet != null; }
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return resourceSet != null;
+        }
     }
 
     /// <summary>
@@ -40,7 +44,8 @@ public class RResourceSet : IResource
 
     public object GetHandle()
     {
-        return new ResourceSetArg(t, resourceSet);
+        lock (FrameworkSync.Gate)
+            return new ResourceSetArg(t, resourceSet);
     }
 
     /// <summary>
@@ -59,14 +64,17 @@ public class RResourceSet : IResource
     /// </summary>
     public Task Load()
     {
-        gate.Wait();
-        try
+        lock (FrameworkSync.Gate)
         {
-            LoadCore();
-        }
-        finally
-        {
-            gate.Release();
+            gate.Wait();
+            try
+            {
+                LoadCore();
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
 
         return Task.CompletedTask;
@@ -239,31 +247,34 @@ public class RResourceSet : IResource
     /// </summary>
     public Task Release()
     {
-        gate.Wait();
-        try
+        lock (FrameworkSync.Gate)
         {
-            // 交给设备的延迟释放：资源可能仍被在途命令引用。
-            // SDL3 的 SDL_ReleaseGPU* 本身延迟回收；Veldrid 入队等设备空闲。
-            var dev = parent?.Dev;
-            if (dev is null)
+            gate.Wait();
+            try
             {
-                resourceSet?.Dispose();
-                t?.Dispose();
-            }
-            else
-            {
-                if (resourceSet is not null)
-                    dev.DisposeWhenIdle(resourceSet);
-                if (t is not null)
-                    dev.DisposeWhenIdle(t);
-            }
+                // 交给设备的延迟释放：资源可能仍被在途命令引用。
+                // SDL3 的 SDL_ReleaseGPU* 本身延迟回收；Veldrid 入队等设备空闲。
+                var dev = parent?.Dev;
+                if (dev is null)
+                {
+                    resourceSet?.Dispose();
+                    t?.Dispose();
+                }
+                else
+                {
+                    if (resourceSet is not null)
+                        dev.DisposeWhenIdle(resourceSet);
+                    if (t is not null)
+                        dev.DisposeWhenIdle(t);
+                }
 
-            resourceSet = null;
-            t = null;
-        }
-        finally
-        {
-            gate.Release();
+                resourceSet = null;
+                t = null;
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
 
         return Task.CompletedTask;
@@ -322,17 +333,24 @@ public class RResourceSet : IResource
     /// </summary>
     public bool EnableMipmap
     {
-        get;
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return field;
+        }
         set
         {
-            if (value == field)
-                return;
-            field = value;
+            lock (FrameworkSync.Gate)
+            {
+                if (value == field)
+                    return;
+                field = value;
 
-            var wasLoaded = IsLoaded;
-            Release().GetAwaiter().GetResult();
-            if (wasLoaded)
-                Load().GetAwaiter().GetResult();
+                var wasLoaded = IsLoaded;
+                Release().GetAwaiter().GetResult();
+                if (wasLoaded)
+                    Load().GetAwaiter().GetResult();
+            }
         }
     } = true;
 }

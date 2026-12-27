@@ -23,21 +23,91 @@ namespace Line.Framework.UI;
 public sealed class UIView
 {
     /// <summary>对应的控件。</summary>
-    public UIWidget Widget { get; internal set; }
+    private UIWidget _widget;
+
+    public UIWidget Widget
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return _widget;
+        }
+        internal set
+        {
+            lock (FrameworkSync.Gate)
+                _widget = value;
+        }
+    }
+
+    private int stamp = -1;
 
     /// <summary>最近一次被访问的帧号；用于回收孤儿 view。</summary>
-    public int Stamp { get; internal set; } = -1;
+    public int Stamp
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return stamp;
+        }
+        internal set
+        {
+            lock (FrameworkSync.Gate)
+                stamp = value;
+        }
+    }
 
     #region Slot（容器写）
 
     /// <summary>在父容器坐标系里的矩形。</summary>
-    public UIRect Rect { get; set; }
+    private UIRect rect;
+
+    public UIRect Rect
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return rect;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                rect = value;
+        }
+    }
 
     /// <summary>局部 → 屏幕的完整变换（含全部祖先）。</summary>
-    public Matrix3x2 Matrix { get; internal set; } = Matrix3x2.Identity;
+    private Matrix3x2 matrix = Matrix3x2.Identity;
+
+    public Matrix3x2 Matrix
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return matrix;
+        }
+        internal set
+        {
+            lock (FrameworkSync.Gate)
+                matrix = value;
+        }
+    }
 
     /// <summary>含全部祖先的最终不透明度（0..1）。</summary>
-    public float FinalOpacity { get; internal set; } = 1f;
+    private float finalOpacity = 1f;
+
+    public float FinalOpacity
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return finalOpacity;
+        }
+        internal set
+        {
+            lock (FrameworkSync.Gate)
+                finalOpacity = value;
+        }
+    }
 
     /// <summary>
     /// 是否存在裁剪。<c>false</c> 表示不受限（相当于“无限大矩形”）。
@@ -46,35 +116,161 @@ public sealed class UIView
     /// 混用一定会出现“什么都没画”的沉默故障。
     /// </para>
     /// </summary>
-    public bool HasClip { get; internal set; }
+    private bool hasClip;
+
+    public bool HasClip
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return hasClip;
+        }
+        internal set
+        {
+            lock (FrameworkSync.Gate)
+                hasClip = value;
+        }
+    }
 
     /// <summary>祖先与本级裁剪的交集；仅 <see cref="HasClip"/> 为真时有意义。</summary>
-    public UIRect ClipRect { get; internal set; }
+    private UIRect clipRect;
+
+    public UIRect ClipRect
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return clipRect;
+        }
+        internal set
+        {
+            lock (FrameworkSync.Gate)
+                clipRect = value;
+        }
+    }
 
     #endregion
 
     #region Visual（从控件复原）
 
     /// <summary>未解析的位置参数（含百分比）。</summary>
-    public Coord2 SourcePosition;
+    private Coord2 sourcePosition;
+
+    public Coord2 SourcePosition
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return sourcePosition;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                sourcePosition = value;
+        }
+    }
 
     /// <summary>未解析的尺寸参数（含百分比）。</summary>
-    public Coord2 SourceSize;
+    private Coord2 sourceSize;
+
+    public Coord2 SourceSize
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return sourceSize;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                sourceSize = value;
+        }
+    }
 
     /// <summary>锚点（0..1），旋转支点。</summary>
-    public Vector2 Anchor;
+    private Vector2 anchor;
+
+    public Vector2 Anchor
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return anchor;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                anchor = value;
+        }
+    }
 
     /// <summary>原点对齐（0..1）：<c>SourcePosition</c> 指向自身矩形里的这一点。</summary>
-    public Vector2 Origin;
+    private Vector2 origin;
+
+    public Vector2 Origin
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return origin;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                origin = value;
+        }
+    }
 
     /// <summary>旋转角（度）。</summary>
-    public float Rotation;
+    private float rotation;
+
+    public float Rotation
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return rotation;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                rotation = value;
+        }
+    }
 
     /// <summary>控件自身不透明度（未乘祖先）。</summary>
-    public float LocalOpacity = 1f;
+    private float localOpacity = 1f;
+
+    public float LocalOpacity
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return localOpacity;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                localOpacity = value;
+        }
+    }
 
     /// <summary>是否绘制与参与命中（筛选项可改它）。</summary>
-    public bool Visible = true;
+    private bool visible = true;
+
+    public bool Visible
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return visible;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                visible = value;
+        }
+    }
 
     /// <summary>
     /// 缩放倍数，<b>只用于内容构建</b>（让文字按比例放大字号）。
@@ -87,7 +283,21 @@ public sealed class UIView
     /// 否则深层文字会是被拉伸的糊图。
     /// </para>
     /// </summary>
-    public float ContentScale = 1f;
+    private float contentScale = 1f;
+
+    public float ContentScale
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return contentScale;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                contentScale = value;
+        }
+    }
 
     /// <summary>
     /// 实际占据的矩形 —— <b>就是 <see cref="Rect"/> 本身</b>。
@@ -96,7 +306,14 @@ public sealed class UIView
     /// 数值上与 <see cref="Rect"/> 完全一致：缩放已在解析阶段折进矩形了。
     /// </para>
     /// </summary>
-    public UIRect HitRect => Rect;
+    public UIRect HitRect
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return Rect;
+        }
+    }
 
     /// <summary>
     /// 内容构建时使用的尺寸。
@@ -105,17 +322,52 @@ public sealed class UIView
     /// 时就把 offset 乘上了缩放倍数，所以这里直接返回 <see cref="Rect"/>.Size。
     /// </para>
     /// </summary>
-    public Vector2 RenderSize => Rect.Size;
+    public Vector2 RenderSize
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return Rect.Size;
+        }
+    }
 
     #endregion
 
     #region 交互状态（view 独占）
 
     /// <summary>光标是否悬停在本 view 上。</summary>
-    public bool Hover;
+    private bool hover;
+
+    public bool Hover
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return hover;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                hover = value;
+        }
+    }
 
     /// <summary>是否被按下。</summary>
-    public bool Pressed;
+    private bool pressed;
+
+    public bool Pressed
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return pressed;
+        }
+        set
+        {
+            lock (FrameworkSync.Gate)
+                pressed = value;
+        }
+    }
 
     #endregion
 
@@ -126,23 +378,40 @@ public sealed class UIView
     /// 上一帧实际写进 arena 的顶点数（诊断用）。
     /// <para>0 表示这一帧什么都没画：可能是不可见、尺寸为 0、被裁掉、内容构建失败。</para>
     /// </summary>
-    public int LastWrittenVertices { get; private set; }
+    private int lastWrittenVertices;
+
+    public int LastWrittenVertices
+    {
+        get
+        {
+            lock (FrameworkSync.Gate)
+                return lastWrittenVertices;
+        }
+        private set
+        {
+            lock (FrameworkSync.Gate)
+                lastWrittenVertices = value;
+        }
+    }
 
     /// <summary>从控件复原 Visual 部分，并消费控件的 <c>Refresh</c>。</summary>
     public void SyncFromWidget()
     {
-        SourcePosition = Widget.Position.Value;
-        SourceSize = Widget.Size.Value;
-        Anchor = Widget.Anchor.Value;
-        Origin = Widget.Origin.Value;
-        Rotation = Widget.Rotation.Value;
-        LocalOpacity = Math.Clamp(Widget.Opacity.Value, 0f, 1f);
-        Visible = Widget.Visible.Value;
-
-        if (Widget.Refresh)
+        lock (FrameworkSync.Gate)
         {
-            Widget.Refresh = false;
-            Cache.Invalidate();
+            SourcePosition = Widget.Position.Value;
+            SourceSize = Widget.Size.Value;
+            Anchor = Widget.Anchor.Value;
+            Origin = Widget.Origin.Value;
+            Rotation = Widget.Rotation.Value;
+            LocalOpacity = Math.Clamp(Widget.Opacity.Value, 0f, 1f);
+            Visible = Widget.Visible.Value;
+
+            if (Widget.Refresh)
+            {
+                Widget.Refresh = false;
+                Cache.Invalidate();
+            }
         }
     }
 
@@ -170,14 +439,17 @@ public sealed class UIView
     /// </param>
     public void ResetRect(Vector2 containerSize, float offsetScale = 1f)
     {
-        // 布局空间（未缩放）下的裸矩形。容器的子项在这个空间里排版，
-        // 百分比（Coord2.scale）的基准就是它。
-        Vector2 rawSize = SourceSize.Offset + SourceSize.Scale * containerSize;
-        Vector2 rawPos =
-            SourcePosition.Offset + SourcePosition.Scale * containerSize - Origin * rawSize;
+        lock (FrameworkSync.Gate)
+        {
+            // 布局空间（未缩放）下的裸矩形。容器的子项在这个空间里排版，
+            // 百分比（Coord2.scale）的基准就是它。
+            Vector2 rawSize = SourceSize.Offset + SourceSize.Scale * containerSize;
+            Vector2 rawPos =
+                SourcePosition.Offset + SourcePosition.Scale * containerSize - Origin * rawSize;
 
-        LayoutSize = rawSize;
-        Rect = new UIRect(rawPos * offsetScale, rawSize * offsetScale);
+            LayoutSize = rawSize;
+            Rect = new UIRect(rawPos * offsetScale, rawSize * offsetScale);
+        }
     }
 
     /// <summary>
@@ -207,17 +479,20 @@ public sealed class UIView
     /// </remarks>
     public void UpdateTransform(in Matrix3x2 parentTransform, float parentOpacity)
     {
-        // Rect 已经是最终几何（缩放折在 offset 里），所以这里不再有任何缩放分支。
-        Vector2 pivot = Rect.Size * Anchor;
+        lock (FrameworkSync.Gate)
+        {
+            // Rect 已经是最终几何（缩放折在 offset 里），所以这里不再有任何缩放分支。
+            Vector2 pivot = Rect.Size * Anchor;
 
-        // p' = R(p - anchor*size) + anchor*size + position
-        Matrix3x2 own =
-            Matrix3x2.CreateTranslation(-pivot)
-            * Matrix3x2.CreateRotation(Rotation * (MathF.PI / 180f))
-            * Matrix3x2.CreateTranslation(pivot + Rect.Position);
+            // p' = R(p - anchor*size) + anchor*size + position
+            Matrix3x2 own =
+                Matrix3x2.CreateTranslation(-pivot)
+                * Matrix3x2.CreateRotation(Rotation * (MathF.PI / 180f))
+                * Matrix3x2.CreateTranslation(pivot + Rect.Position);
 
-        Matrix = own * parentTransform;
-        FinalOpacity = Math.Clamp(parentOpacity * LocalOpacity, 0f, 1f);
+            Matrix = own * parentTransform;
+            FinalOpacity = Math.Clamp(parentOpacity * LocalOpacity, 0f, 1f);
+        }
     }
 
     /// <summary>
@@ -257,14 +532,20 @@ public sealed class UIView
     /// 所以形状判定必须传 <see cref="HitRect"/>.Size —— 两处用同一个基准。
     /// </para>
     /// </remarks>
-    public Vector2 ToLocal(Vector2 containerPoint) =>
-        HitRect.ToLocal(containerPoint, Rotation, Anchor);
+    public Vector2 ToLocal(Vector2 containerPoint)
+    {
+        lock (FrameworkSync.Gate)
+            return HitRect.ToLocal(containerPoint, Rotation, Anchor);
+    }
 
     /// <summary>局部坐标（显示空间）是否落在本 view 内。</summary>
     public bool ContainsLocal(Vector2 local)
     {
-        var s = HitRect.Size;
-        return local.X >= 0f && local.Y >= 0f && local.X < s.X && local.Y < s.Y;
+        lock (FrameworkSync.Gate)
+        {
+            var s = HitRect.Size;
+            return local.X >= 0f && local.Y >= 0f && local.X < s.X && local.Y < s.Y;
+        }
     }
 
     /// <summary>
@@ -272,6 +553,12 @@ public sealed class UIView
     /// <para>供容器的命中测试使用（它逐级向下走，手里拿的正是父空间坐标）。</para>
     /// </summary>
     public bool WidgetHitTest(Vector2 parentPoint)
+    {
+        lock (FrameworkSync.Gate)
+            return WidgetHitTestCore(parentPoint);
+    }
+
+    private bool WidgetHitTestCore(Vector2 parentPoint)
     {
         if (Widget == null || !Visible || HitRect.IsEmpty)
             return false;
@@ -293,6 +580,12 @@ public sealed class UIView
     /// </summary>
     public bool HitTestScreen(Vector2 screenPoint)
     {
+        lock (FrameworkSync.Gate)
+            return HitTestScreenCore(screenPoint);
+    }
+
+    private bool HitTestScreenCore(Vector2 screenPoint)
+    {
         if (Widget == null || !Visible || HitRect.IsEmpty)
             return false;
 
@@ -304,6 +597,12 @@ public sealed class UIView
 
     /// <summary>确保内容缓存可用（必要时调 <see cref="UIWidget.BuildContent"/> 重建）。</summary>
     public bool EnsureContent()
+    {
+        lock (FrameworkSync.Gate)
+            return EnsureContentCore();
+    }
+
+    private bool EnsureContentCore()
     {
         // 缓存键用「构建尺寸」：可缩放控件是缩放后的大小（换个 scale 就重建，
         // 于是重画出来仍然清晰）；不可缩放控件是原始大小（跨 scale 复用，只靠矩阵拉伸）。
@@ -366,6 +665,16 @@ public sealed class UIView
         UIClipRegion inheritedClip = default
     )
     {
+        lock (FrameworkSync.Gate)
+            WriteVerticesCore(arena, parentTransform, inheritedClip);
+    }
+
+    private void WriteVerticesCore(
+        IArenaWriter arena,
+        in Matrix3x2 parentTransform,
+        UIClipRegion inheritedClip
+    )
+    {
         LastWrittenVertices = 0;
 
         if (!Visible || FinalOpacity <= 0f || HitRect.IsEmpty)
@@ -381,7 +690,7 @@ public sealed class UIView
         if (!EnsureContent())
             return;
 
-        var src = Cache.Span;
+        var src = Cache.SpanUnsafe;
         if (src.Length == 0)
             return;
 

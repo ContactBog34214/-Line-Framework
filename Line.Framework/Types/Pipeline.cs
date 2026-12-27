@@ -15,13 +15,16 @@ namespace Line.Framework.Types;
 /// 在任何增删次序下都是确定的，布局结果不会因为一次移除而整体跳位。
 /// </para>
 /// <para>
-/// <b>线程</b>：不加锁。UI 的布局/顶点收集跑在渲染线程上（<c>BuildFrame</c> 内），
-/// 增删与执行不跨线程；若将来要把管线搬到别的线程，必须在调用方一侧串行化。
+/// <b>线程</b>：状态由一把私有锁保护，执行由独立的运行门串行化；执行环节时
+/// <b>不持有</b>状态锁，所以父管线嵌子管线、子管线又通知父管线（例如改优先级）
+/// 不会产生锁顺序死锁。同一线程内允许在环节里增删，本轮仍按进入时的快照执行。
 /// </para>
 /// </summary>
 /// <typeparam name="T">上下文类型（引用类型）</typeparam>
 public sealed class Pipeline<T> : IPipelineItem<T>
 {
+    private readonly Lock _gate = new();
+    private readonly Lock _runGate = new();
     private readonly List<Entry> _entries = [];
 
     /// <summary>排序结果缓存；结构或任一环节更新时作废。</summary>
@@ -38,24 +41,54 @@ public sealed class Pipeline<T> : IPipelineItem<T>
     }
 
     /// <summary>环节数量。</summary>
-    public int Count => _entries.Count;
+    public int Count
+    {
+        get
+        {
+            lock (_gate)
+                return _entries.Count;
+        }
+    }
 
     /// <inheritdoc/>
     public int Priority
     {
-        get => _priority;
+        get
+        {
+            lock (_gate)
+                return _priority;
+        }
         set
         {
-            if (_priority == value)
-                return;
-            _priority = value;
-            OnUpdate?.Invoke(this);
+            Action<IPipelineItem<T>> handler;
+            lock (_gate)
+            {
+                if (_priority == value)
+                    return;
+                _priority = value;
+                handler = onUpdate;
+            }
+            handler?.Invoke(this);
         }
     }
 
     /// <inheritdoc/>
     /// <remarks>管线被当作父管线的一环时，收到的是<b>发生变化的那个子环节</b>。</remarks>
-    public event Action<IPipelineItem<T>> OnUpdate;
+    private Action<IPipelineItem<T>> onUpdate;
+
+    public event Action<IPipelineItem<T>> OnUpdate
+    {
+        add
+        {
+            lock (_gate)
+                onUpdate += value;
+        }
+        remove
+        {
+            lock (_gate)
+                onUpdate -= value;
+        }
+    }
 
     /// <summary>
     /// 加入一个环节。
@@ -65,16 +98,19 @@ public sealed class Pipeline<T> : IPipelineItem<T>
     {
         ArgumentNullException.ThrowIfNull(item);
 
-        // 同一实例加两次会让它在快照里出现两遍，表现为“这个环节被执行了两次”
-        // （布局项会写两次 Slot，虽然幂等，但 filter 之类会重复统计）。
-        for (int i = 0; i < _entries.Count; i++)
-            if (ReferenceEquals(_entries[i].Item, item))
-                return false;
+        lock (_gate)
+        {
+            // 同一实例加两次会让它在快照里出现两遍，表现为“这个环节被执行了两次”
+            // （布局项会写两次 Slot，虽然幂等，但 filter 之类会重复统计）。
+            for (int i = 0; i < _entries.Count; i++)
+                if (ReferenceEquals(_entries[i].Item, item))
+                    return false;
 
-        _entries.Add(new Entry(item, _nextSequence++));
-        item.OnUpdate += HandleItemUpdated;
-        Invalidate();
-        return true;
+            _entries.Add(new Entry(item, _nextSequence++));
+            item.OnUpdate += HandleItemUpdated;
+            Invalidate();
+            return true;
+        }
     }
 
     /// <summary>
@@ -85,18 +121,21 @@ public sealed class Pipeline<T> : IPipelineItem<T>
     {
         ArgumentNullException.ThrowIfNull(item);
 
-        for (int i = 0; i < _entries.Count; i++)
+        lock (_gate)
         {
-            if (!ReferenceEquals(_entries[i].Item, item))
-                continue;
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                if (!ReferenceEquals(_entries[i].Item, item))
+                    continue;
 
-            _entries[i].Item.OnUpdate -= HandleItemUpdated;
-            _entries.RemoveAt(i);
-            Invalidate();
-            return true;
+                _entries[i].Item.OnUpdate -= HandleItemUpdated;
+                _entries.RemoveAt(i);
+                Invalidate();
+                return true;
+            }
+
+            return false;
         }
-
-        return false;
     }
 
     /// <summary>
@@ -104,14 +143,17 @@ public sealed class Pipeline<T> : IPipelineItem<T>
     /// </summary>
     public void Clear()
     {
-        foreach (var e in _entries)
-            e.Item.OnUpdate -= HandleItemUpdated;
+        lock (_gate)
+        {
+            foreach (var e in _entries)
+                e.Item.OnUpdate -= HandleItemUpdated;
 
-        if (_entries.Count == 0)
-            return;
+            if (_entries.Count == 0)
+                return;
 
-        _entries.Clear();
-        Invalidate();
+            _entries.Clear();
+            Invalidate();
+        }
     }
 
     /// <summary>
@@ -119,10 +161,13 @@ public sealed class Pipeline<T> : IPipelineItem<T>
     /// </summary>
     public bool Contains(IPipelineItem<T> item)
     {
-        foreach (var e in _entries)
-            if (ReferenceEquals(e.Item, item))
-                return true;
-        return false;
+        lock (_gate)
+        {
+            foreach (var e in _entries)
+                if (ReferenceEquals(e.Item, item))
+                    return true;
+            return false;
+        }
     }
 
     /// <summary>
@@ -140,23 +185,32 @@ public sealed class Pipeline<T> : IPipelineItem<T>
         // 快照是缓冲复用的：运行期间有人 Add/Remove 是允许的（不会炸集合修改），
         // 但本轮仍然按进入时的成员执行 —— 这样可以保证“同一帧内管线版本一致”，
         // 避免某个环节改动了管线之后，后续环节看到的是半新半旧的成员集。
-        if (_running)
-            throw new InvalidOperationException(
-                "Pipeline is already running. A pipeline nested inside itself would recurse forever."
-            );
+        lock (_runGate)
+        {
+            IPipelineItem<T>[] items;
+            lock (_gate)
+            {
+                if (_running)
+                    throw new InvalidOperationException(
+                        "Pipeline is already running. A pipeline nested inside itself would recurse forever."
+                    );
 
-        _running = true;
-        try
-        {
-            var items = GetSnapshot();
-            for (int i = 0; i < items.Length; i++)
-                if (!items[i].Do(ctx))
-                    break;
-            return ctx;
-        }
-        finally
-        {
-            _running = false;
+                _running = true;
+                items = GetSnapshot();
+            }
+
+            try
+            {
+                for (int i = 0; i < items.Length; i++)
+                    if (!items[i].Do(ctx))
+                        break;
+                return ctx;
+            }
+            finally
+            {
+                lock (_gate)
+                    _running = false;
+            }
         }
     }
 
@@ -170,10 +224,15 @@ public sealed class Pipeline<T> : IPipelineItem<T>
 
     private void HandleItemUpdated(IPipelineItem<T> item)
     {
-        // 优先级可能在 Do 里被改写（例如“按内容长度重排”这类 item），
-        // 所以任何环节更新都作废排序快照，而不仅仅依赖结构变化。
-        Invalidate();
-        OnUpdate?.Invoke(item);
+        Action<IPipelineItem<T>> handler;
+        lock (_gate)
+        {
+            // 优先级可能在 Do 里被改写（例如“按内容长度重排”这类 item），
+            // 所以任何环节更新都作废排序快照，而不仅仅依赖结构变化。
+            Invalidate();
+            handler = onUpdate;
+        }
+        handler?.Invoke(item);
     }
 
     private void Invalidate() => _snapshot = null;
