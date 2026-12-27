@@ -22,7 +22,7 @@ namespace Line.Framework.UI;
 /// </summary>
 public sealed class VertexSink : IVertexWriter
 {
-    private readonly Lock _lock = new();
+    private readonly Lock _lock = FrameworkSync.Gate;
     private readonly List<Vertex> _vertices = [];
 
     /// <summary>

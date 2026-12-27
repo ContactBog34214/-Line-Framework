@@ -15,14 +15,16 @@ namespace Line.Framework.Types;
 /// 在任何增删次序下都是确定的，布局结果不会因为一次移除而整体跳位。
 /// </para>
 /// <para>
-/// <b>线程</b>：全部操作由一把私有锁保护；并发 <see cref="Run"/> 会串行执行，
-/// 执行期间其它线程的增删会等待本轮结束（同一线程内允许在环节里增删，本轮仍按快照执行）。
+/// <b>线程</b>：状态由一把私有锁保护，执行由独立的运行门串行化；执行环节时
+/// <b>不持有</b>状态锁，所以父管线嵌子管线、子管线又通知父管线（例如改优先级）
+/// 不会产生锁顺序死锁。同一线程内允许在环节里增删，本轮仍按进入时的快照执行。
 /// </para>
 /// </summary>
 /// <typeparam name="T">上下文类型（引用类型）</typeparam>
 public sealed class Pipeline<T> : IPipelineItem<T>
 {
     private readonly Lock _gate = new();
+    private readonly Lock _runGate = new();
     private readonly List<Entry> _entries = [];
 
     /// <summary>排序结果缓存；结构或任一环节更新时作废。</summary>
@@ -58,13 +60,15 @@ public sealed class Pipeline<T> : IPipelineItem<T>
         }
         set
         {
+            Action<IPipelineItem<T>> handler;
             lock (_gate)
             {
                 if (_priority == value)
                     return;
                 _priority = value;
-                onUpdate?.Invoke(this);
+                handler = onUpdate;
             }
+            handler?.Invoke(this);
         }
     }
 
@@ -181,17 +185,22 @@ public sealed class Pipeline<T> : IPipelineItem<T>
         // 快照是缓冲复用的：运行期间有人 Add/Remove 是允许的（不会炸集合修改），
         // 但本轮仍然按进入时的成员执行 —— 这样可以保证“同一帧内管线版本一致”，
         // 避免某个环节改动了管线之后，后续环节看到的是半新半旧的成员集。
-        lock (_gate)
+        lock (_runGate)
         {
-            if (_running)
-                throw new InvalidOperationException(
-                    "Pipeline is already running. A pipeline nested inside itself would recurse forever."
-                );
+            IPipelineItem<T>[] items;
+            lock (_gate)
+            {
+                if (_running)
+                    throw new InvalidOperationException(
+                        "Pipeline is already running. A pipeline nested inside itself would recurse forever."
+                    );
 
-            _running = true;
+                _running = true;
+                items = GetSnapshot();
+            }
+
             try
             {
-                var items = GetSnapshot();
                 for (int i = 0; i < items.Length; i++)
                     if (!items[i].Do(ctx))
                         break;
@@ -199,7 +208,8 @@ public sealed class Pipeline<T> : IPipelineItem<T>
             }
             finally
             {
-                _running = false;
+                lock (_gate)
+                    _running = false;
             }
         }
     }
@@ -214,13 +224,15 @@ public sealed class Pipeline<T> : IPipelineItem<T>
 
     private void HandleItemUpdated(IPipelineItem<T> item)
     {
+        Action<IPipelineItem<T>> handler;
         lock (_gate)
         {
             // 优先级可能在 Do 里被改写（例如“按内容长度重排”这类 item），
             // 所以任何环节更新都作废排序快照，而不仅仅依赖结构变化。
             Invalidate();
-            onUpdate?.Invoke(item);
+            handler = onUpdate;
         }
+        handler?.Invoke(item);
     }
 
     private void Invalidate() => _snapshot = null;

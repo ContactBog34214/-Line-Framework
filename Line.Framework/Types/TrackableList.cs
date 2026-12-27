@@ -35,9 +35,12 @@ public class TrackableList<T> : IEnumerable<T>
 
     public void AddRange(IEnumerable<T> items)
     {
+        // 先物化输入：若 items 是另一个 TrackableList（甚至互相对 AddRange），
+        // 不能在持有目标锁时去枚举对方的锁。
+        List<T> copy = items is null ? [] : new List<T>(items);
         lock (_lock)
         {
-            _list.AddRange(items);
+            _list.AddRange(copy);
             _dirty = true;
         }
     }

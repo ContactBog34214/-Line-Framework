@@ -14,13 +14,14 @@ public class LongArray<T> : IEnumerable<T>
 
     public IEnumerator<T> GetEnumerator()
     {
-        T[] snapshot = new T[Length];
-        lock (_lock)
+        // 按页读取，绝不分配与 Length 等长的连续副本：Length 可能超过单数组上限。
+        for (long i = 0; i < Length; i++)
         {
-            for (long i = 0; i < Length; i++)
-                snapshot[i] = GetUnlocked(i);
+            T value;
+            lock (_lock)
+                value = GetUnlocked(i);
+            yield return value;
         }
-        return ((IEnumerable<T>)snapshot).GetEnumerator();
     }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();

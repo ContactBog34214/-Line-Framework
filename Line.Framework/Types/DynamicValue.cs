@@ -114,9 +114,12 @@ public class DynamicValue<T>
             current = val;
         }
 
-        // 求值可能执行用户代码：放到锁外。
-        current = Lambda == null ? default : Lambda();
-        handler?.Invoke(current);
+        // 求值可能执行用户代码：放到锁外；没有订阅者时不求值。
+        if (handler != null)
+        {
+            current = Lambda == null ? default : Lambda();
+            handler.Invoke(current);
+        }
     }
 
     /// <summary>
@@ -136,12 +139,18 @@ public class DynamicValue<T>
     /// <returns>克隆后的动态值</returns>
     public DynamicValue<T> Clone(bool readOnly)
     {
+        bool lambda;
+        Func<T> reader;
+        T stored;
         lock (_lock)
         {
-            if (usingLambda)
-                return new(fc, readOnly);
-            return new(val, readOnly);
+            lambda = usingLambda;
+            reader = fc;
+            stored = val;
         }
+
+        // 构造/求值可能在 lambda 里读取其它 DynamicValue：必须放到源锁外。
+        return lambda ? new(reader, readOnly) : new(stored, readOnly);
     }
 
     /// <summary>

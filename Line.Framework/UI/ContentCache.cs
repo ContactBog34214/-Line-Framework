@@ -24,7 +24,7 @@ namespace Line.Framework.UI;
 /// </summary>
 public sealed class ContentCache
 {
-    private readonly Lock _gate = new();
+    private readonly Lock _gate = FrameworkSync.Gate;
     private readonly VertexSink _sink = new();
 
     /// <summary>构建这份缓存时控件的 <c>ContentVersion</c>；-1 表示尚未成功构建。</summary>

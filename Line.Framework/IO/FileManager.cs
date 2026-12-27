@@ -236,16 +236,21 @@ public class FileManager : IDisposable
         {
             string realPath = FormatPath(Path);
             string m = System.IO.Path.Combine(MapDir, realPath);
-            string Hash = "";
             lock (FrameworkSync.Gate)
-                MapCache.TryGetValue(realPath, out Hash);
-            if (string.IsNullOrEmpty(Hash))
             {
-                Hash = await File.ReadAllTextAsync(m);
-                lock (FrameworkSync.Gate)
-                    MapCache[realPath] = Hash;
-            } else if (!MapCache.ContainsKey(realPath)) { lock (FrameworkSync.Gate) MapCache.TryAdd(realPath, Hash); }
-            return Hash;
+                if (MapCache.TryGetValue(realPath, out var cached))
+                    return cached;
+            }
+
+            string loaded = await File.ReadAllTextAsync(m);
+            lock (FrameworkSync.Gate)
+            {
+                // 异步读取期间别的线程可能已经写入了更新的映射：保留它。
+                if (MapCache.TryGetValue(realPath, out var newer))
+                    return newer;
+                MapCache[realPath] = loaded;
+            }
+            return loaded;
         }
         catch
         {

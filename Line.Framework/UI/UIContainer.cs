@@ -676,10 +676,10 @@ public class UIContainer : UIWidget
     {
         ArgumentNullException.ThrowIfNull(arena);
 
-        int start = arena.Mark();
-        try
+        lock (FrameworkSync.Gate)
         {
-            lock (FrameworkSync.Gate)
+            int start = arena.Mark();
+            try
             {
                 if (!Visible.Value)
                 {
@@ -697,15 +697,15 @@ public class UIContainer : UIWidget
                     inheritedClip: inheritedClip
                 );
             }
-        }
-        catch (Exception ex)
-        {
-            // 整体回滚：不留半截数据，上级与 GPU 完全感知不到这段被放弃的内容。
-            arena.Rewind(start);
-            Log.Error($"[UI] Compose failed on container '{Name ?? GetType().Name}': {ex}");
-        }
+            catch (Exception ex)
+            {
+                // 整体回滚：不留半截数据，上级与 GPU 完全感知不到这段被放弃的内容。
+                arena.Rewind(start);
+                Log.Error($"[UI] Compose failed on container '{Name ?? GetType().Name}': {ex}");
+            }
 
-        return (start, arena.Count - start);
+            return (start, arena.Count - start);
+        }
     }
 
     /// <summary>

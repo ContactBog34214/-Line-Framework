@@ -11,16 +11,24 @@ public class CircularBuffer<T> : IEnumerable<T>
 {
     public IEnumerator<T> GetEnumerator()
     {
-        T[] snapshot;
+        // 不复制整份缓冲（Size 可以超过单数组长度）；逐项在锁内取值，
+        // 并发 Reset/Remove 导致下标失效时安全结束枚举。
+        long initialCount;
         lock (_lock)
-        {
-            long count = Count;
-            snapshot = new T[count];
-            for (long i = 0; i < count; i++)
-                snapshot[i] = Buffer[PhysicalIndex(i)];
-        }
+            initialCount = Count;
 
-        return ((IEnumerable<T>)snapshot).GetEnumerator();
+        for (long i = 0; i < initialCount; i++)
+        {
+            T value;
+            lock (_lock)
+            {
+                long count = Count;
+                if (i >= count)
+                    yield break;
+                value = Buffer[PhysicalIndex(i)];
+            }
+            yield return value;
+        }
     }
 
     private readonly Lock _lock = new();
