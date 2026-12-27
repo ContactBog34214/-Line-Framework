@@ -12,9 +12,8 @@ namespace Line.Framework.Default.Graphics.SDL3;
 /// 纹理句柄 + 格式信息的容器，没有额外的 GPU 对象。
 /// </para>
 /// <para>
-/// <b>单颜色附件限制</b>：SDL3 的渲染通道在本框架里只支持一个颜色目标
-/// （见 <c>SDL3CommandList.EnsurePass</c>）。传多个会在创建时被拒绝，
-/// 而不是静默只画第一个 —— 后者是这类错误里最难查的一种。
+/// <b>多颜色附件（MRT）</b>：颜色纹理按 <see cref="RenderTargetCreateInfo.ColorFormats"/> /
+/// <c>ColorTextures</c> 的顺序作为附件 0..N-1（SDL3 GPU 最多 8 个）。
 /// </para>
 /// </summary>
 public sealed class SDL3RenderTarget : IRenderTarget
@@ -24,6 +23,9 @@ public sealed class SDL3RenderTarget : IRenderTarget
 
     /// <summary>颜色附件 0 的原生句柄。</summary>
     internal IntPtr PrimaryColorHandle { get; }
+
+    /// <summary>全部颜色附件的原生句柄（顺序 = 附件 index）。</summary>
+    internal IntPtr[] ColorHandles { get; }
 
     /// <summary>深度附件原生句柄；没有深度时为 <see cref="IntPtr.Zero"/>。</summary>
     internal IntPtr DepthHandle { get; }
@@ -51,6 +53,7 @@ public sealed class SDL3RenderTarget : IRenderTarget
     internal SDL3RenderTarget(
         ITexture[] colors,
         IntPtr primaryColorHandle,
+        IntPtr[] colorHandles,
         ITexture depth,
         IntPtr depthHandle,
         bool ownsColorTextures,
@@ -59,6 +62,7 @@ public sealed class SDL3RenderTarget : IRenderTarget
     {
         this.colorTextures = colors;
         PrimaryColorHandle = primaryColorHandle;
+        ColorHandles = colorHandles;
         depthTexture = depth;
         DepthHandle = depthHandle;
         this.ownsColorTextures = ownsColorTextures;
@@ -73,10 +77,9 @@ public sealed class SDL3RenderTarget : IRenderTarget
         // 深度开关也传了、但完全不遮挡且不报错。
         OutputFormat = new OutputFormatDescription
         {
-            ColorAttachments =
-            [
-                new OutputAttachmentDescription { Format = colors[0].Format },
-            ],
+            ColorAttachments = colors
+                .Select(c => new OutputAttachmentDescription { Format = c.Format })
+                .ToArray(),
             DepthAttachment = depth is null
                 ? null
                 : new OutputAttachmentDescription { Format = depth.Format },
@@ -136,12 +139,21 @@ public partial class SDL3ResourceFactory
                 colors = providedColors;
                 ownsColorTextures = false;
 
-                if ((colors[0].Usage & TextureUsage.ColorTarget) == 0)
-                    throw new ArgumentException(
-                        $"ColorTextures[0] was created without TextureUsage.ColorTarget "
-                            + $"(actual: {colors[0].Usage}).",
-                        nameof(createInfo)
-                    );
+                for (int ci = 0; ci < colors.Length; ci++)
+                {
+                    if ((colors[ci].Usage & TextureUsage.ColorTarget) == 0)
+                        throw new ArgumentException(
+                            $"ColorTextures[{ci}] was created without TextureUsage.ColorTarget "
+                                + $"(actual: {colors[ci].Usage}).",
+                            nameof(createInfo)
+                        );
+                    if (colors[ci].Width != width || colors[ci].Height != height)
+                        throw new ArgumentException(
+                            $"ColorTextures[{ci}] is {colors[ci].Width}x{colors[ci].Height} but "
+                                + $"the target is {width}x{height}; all attachments must match.",
+                            nameof(createInfo)
+                        );
+                }
 
                 if (width == 0)
                     width = colors[0].Width;
@@ -175,22 +187,27 @@ public partial class SDL3ResourceFactory
                         nameof(createInfo)
                     );
 
-                var tex = CreateTexture(
-                    new TextureCreateInfo
-                    {
-                        Width = width,
-                        Height = height,
-                        Format = formats[0],
-                        // Sampled 必须一起声明：离屏渲染的主要用途就是渲完再采样。
-                        Usage = TextureUsage.ColorTarget | TextureUsage.Sampled,
-                        SampleCount = createInfo.SampleCount,
-                        // 渲染目标不申请 mip：只上传 0 级会留下未初始化的后续层。
-                        MipLevels = 1,
-                        ArrayLayers = 1,
-                    }
-                );
-                created.Add(tex);
-                colors = [tex];
+                var colorList = new List<ITexture>(formats.Length);
+                foreach (var fmt in formats)
+                {
+                    var tex = CreateTexture(
+                        new TextureCreateInfo
+                        {
+                            Width = width,
+                            Height = height,
+                            Format = fmt,
+                            // Sampled 必须一起声明：离屏渲染的主要用途就是渲完再采样。
+                            Usage = TextureUsage.ColorTarget | TextureUsage.Sampled,
+                            SampleCount = createInfo.SampleCount,
+                            // 渲染目标不申请 mip：只上传 0 级会留下未初始化的后续层。
+                            MipLevels = 1,
+                            ArrayLayers = 1,
+                        }
+                    );
+                    created.Add(tex);
+                    colorList.Add(tex);
+                }
+                colors = colorList.ToArray();
                 ownsColorTextures = true;
             }
 
@@ -229,12 +246,16 @@ public partial class SDL3ResourceFactory
                 ownsDepthTexture = true;
             }
 
-            var colorHandle = ToHandle(colors[0], nameof(createInfo));
+            var colorHandles = new IntPtr[colors.Length];
+            for (int ci = 0; ci < colors.Length; ci++)
+                colorHandles[ci] = ToHandle(colors[ci], nameof(createInfo));
+            var colorHandle = colorHandles[0];
             var depthHandle = depth is null ? IntPtr.Zero : ToHandle(depth, nameof(createInfo));
 
             return new SDL3RenderTarget(
                 colors,
                 colorHandle,
+                colorHandles,
                 depth,
                 depthHandle,
                 ownsColorTextures,
