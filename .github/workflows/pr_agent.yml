@@ -1,0 +1,33 @@
+# Qodo Merge 开源版（PR-Agent）自动评审工作流。
+# 使用自备的 DeepSeek API Key（仓库 Secrets 里的 DEEPSEEK_API_KEY，模型见 .pr_agent.toml）。
+# 触发方式：PR 打开/更新（push 新提交自动重审），或在 PR 评论里用命令：
+#   /review、/describe、/improve、/ask "..."、/update_changelog、/help
+name: PR Agent
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created]
+
+jobs:
+  pr_agent_job:
+    # 忽略 Bot 自己的评论/事件；issue_comment 只在评论属于 PR 时处理
+    if: ${{ github.event.sender.type != 'Bot' && (github.event_name != 'issue_comment' || github.event.issue.pull_request) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: PR Agent action step
+        uses: the-pr-agent/pr-agent@main
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 自动动作：开 PR 时自动 review + describe；不自动 improve（可在评论里手动触发）
+          github_action_config.auto_review: "true"
+          github_action_config.auto_describe: "true"
+          github_action_config.auto_improve: "false"
+          # 明确包含 synchronize：push 新提交后自动复审（默认不含）
+          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review", "synchronize"]'

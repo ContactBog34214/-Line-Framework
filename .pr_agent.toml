@@ -1,0 +1,22 @@
+# Qodo Merge 开源版（PR-Agent）仓库配置：只写覆盖项，其余用官方默认值。
+# 模型：DeepSeek V4.1 Flash（API 模型名 deepseek-flash，经 LiteLLM 的 deepseek/ 前缀调用）
+[config]
+model = "deepseek/deepseek-flash"
+# 弱模型也指到 DeepSeek：否则 PR 描述/分类等辅助任务会默认回落 OpenAI 并因无 key 报 401
+model_weak = "deepseek/deepseek-flash"
+fallback_models = []
+response_language = "zh-CN"
+
+[pr_reviewer]
+# 每次评审最多给几条发现（默认 5，这里放宽一点）
+num_max_findings = 8
+# 仓库没有测试工程（测试基建不在本期路线图），不要求补充测试
+require_tests_review = false
+extra_instructions = """
+- 评审意见用简体中文，代码注释用中文。
+- 重点检查：并发/线程安全（锁顺序、volatile/快照）、资源释放（IDisposable、原生句柄、子进程）、
+  跨平台差异（Windows / Android / iOS / macOS，x64/arm64）、.NET 10 兼容性、
+  NuGet 打包（nativeLibs/runtimes、buildTransitive targets）。
+- 文档类改动（docs/、readme.md）只检查与实现是否一致，不要求代码或测试。
+- 不引入新的第三方依赖除非确实必要；仓库无单元测试工程，不要求新建测试项目。
+"""
