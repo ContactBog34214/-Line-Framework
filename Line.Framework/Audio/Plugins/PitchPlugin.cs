@@ -91,10 +91,12 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
         float semi = semitones;
         EnsureConfig(channels, sampleRate, semi);
 
-        // 音高为 0：直通
+        // 音高为 0：直通。只有从非零切回 0（或上次还留有状态）时清一次，
+        // 不能每块都整块清零环形缓冲（默认状态也是 0 时会造成无意义的数百 KB memset）。
         if (Math.Abs(semi) < 0.001f)
         {
-            ResetState();
+            if (inputTotal != 0 || hasGrain)
+                ResetState();
             return;
         }
 
@@ -224,11 +226,13 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
                 window[i] = 0.5f * (1f - MathF.Cos(2f * MathF.PI * i / frameLen));
         }
 
+        // 预卷延迟：能凑出首批 WSOLA 粒度输入即可（分析帧 + 对齐搜索 + 伸缩比放大的步长），
+        // 留少许安全边际；过大（原 *2 与 +2048）会让每次定位/停止后静音 0.1~0.2 秒才出声。
         primeFrames =
             frameLen
-            + searchLen * 2
-            + (int)Math.Ceiling(hopLen / Math.Min(ratio, 1.0)) * 2
-            + 2048;
+            + searchLen
+            + (int)Math.Ceiling(hopLen / Math.Min(ratio, 1.0))
+            + 256;
 
         if (!sameStream)
         {

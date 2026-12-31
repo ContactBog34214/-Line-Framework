@@ -109,6 +109,8 @@ public sealed class CompressorPlugin : AudioPlugin, IAudioResetPlugin
             Array.Clear(envelopes);
             if (gainState.Length > 0)
                 Array.Fill(gainState, 1f);
+            // 读数一并清零：停止/定位后不再 Process，否则 UI 表会停在旧值
+            gainReductionDb = 0f;
         }
     }
 
