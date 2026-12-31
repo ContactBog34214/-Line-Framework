@@ -146,7 +146,17 @@ public sealed class Font : ITextFont, IDisposable
 
     public bool HasColorGlyphs => hasColorTables;
 
-    public void Shape(string text, int start, int length, float pixelSize, List<ShapedGlyph> glyphs)
+    public void Shape(string text, int start, int length, float pixelSize, List<ShapedGlyph> glyphs) =>
+        Shape(text, start, length, pixelSize, false, glyphs);
+
+    public void Shape(
+        string text,
+        int start,
+        int length,
+        float pixelSize,
+        bool rightToLeft,
+        List<ShapedGlyph> glyphs
+    )
     {
         glyphs.Clear();
         if (string.IsNullOrEmpty(text) || length <= 0 || start < 0 || start >= text.Length)
@@ -161,6 +171,9 @@ public sealed class Font : ITextFont, IDisposable
             hbBuffer.ClearContents();
             hbBuffer.AddUtf16(text, start, length);
             hbBuffer.GuessSegmentProperties();
+            // 显式方向：双向文本的每个 run 由排版器按 bidi 级别指定方向，
+            // 不能只靠 GuessSegmentProperties（它按整段猜，混排时会把 run 猜反）。
+            hbBuffer.Direction = rightToLeft ? Direction.RightToLeft : Direction.LeftToRight;
             hbFont.SetScale(hbScale, hbScale);
             hbFont.Shape(hbBuffer);
 

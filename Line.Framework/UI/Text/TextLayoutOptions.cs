@@ -40,4 +40,7 @@ public struct TextLayoutOptions
 
     /// <summary>垂直对齐。</summary>
     public TextAlignment YAlignment;
+
+    /// <summary>段落基础方向（双向文本；默认按首个强字符自动判断）。</summary>
+    public ParagraphDirection Direction;
 }

@@ -19,8 +19,19 @@ public sealed class DefaultTextLayout : ITextLayout
 
     private static int SnapIndex(string text, int index) => TextGrapheme.Snap(text, index);
 
+    private struct ShapedRun
+    {
+        public int RunStart;
+        public int RunEnd;
+        public int Level;
+        public ITextFont Font;
+        public List<ShapedGlyph> Glyphs;
+        public float Width;
+    }
+
     /// <summary>
-    /// 对一行中的连续同字体文本做整形，返回行宽（构建空间）。
+    /// 对一行做整形（按双向级别切 run、同 run 内按字体切段、按视觉顺序重排），
+    /// 返回行宽（构建空间）。
     /// </summary>
     private static float ShapeLine(
         string line,
@@ -33,45 +44,111 @@ public sealed class DefaultTextLayout : ITextLayout
 
         float fs = options.FontSize;
         float letterSpacing = options.LetterSpacing;
-        float width = 0f;
+        int[] levels = Bidi.ComputeLevels(line, options.Direction);
         var clusters = TextGrapheme.Split(line);
-        var scratch = new List<ShapedGlyph>(Math.Max(8, line.Length));
-        int runStart = 0;
+
+        // 1) 按「同字体 + 同 bidi 级别」切逻辑 run
+        var runs = new List<ShapedRun>(Math.Max(4, clusters.Count));
+        int runStart = -1;
+        int runEnd = -1;
+        int runLevel = 0;
         ITextFont runFont = null;
 
         void Flush(int end)
         {
-            int length = end - runStart;
-            if (runFont == null || length <= 0)
+            if (runFont == null || runEnd <= runStart)
                 return;
-
-            runFont.Shape(line, runStart, length, fs, scratch);
-
-            // HarfBuzz 的输出已经是视觉顺序：RTL 文本的 cluster 会反向，
-            // 这里按左→右累加正好得到正确的视觉排列，不要再按 cluster 反转。
-            float runX = 0f;
-            foreach (var glyph in scratch)
-            {
-                float advance = glyph.Advance * letterSpacing;
-                onGlyph?.Invoke(runFont, glyph, width + runX + glyph.OffsetX);
-                runX += advance;
-            }
-
-            width += runX;
+            var glyphs = new List<ShapedGlyph>(Math.Max(8, end - runStart));
+            bool rtl = (runLevel & 1) == 1;
+            runFont.Shape(line, runStart, runEnd - runStart, fs, rtl, glyphs);
+            float runWidth = 0f;
+            for (int i = 0; i < glyphs.Count; i++)
+                runWidth += glyphs[i].Advance * letterSpacing;
+            runs.Add(
+                new ShapedRun
+                {
+                    RunStart = runStart,
+                    RunEnd = runEnd,
+                    Level = runLevel,
+                    Font = runFont,
+                    Glyphs = glyphs,
+                    Width = runWidth,
+                }
+            );
         }
 
         foreach (var cluster in clusters)
         {
+            if (cluster.Length <= 0)
+                continue;
             var font = options.Fonts.SelectFont(line, cluster.Start, cluster.Length);
-            if (!ReferenceEquals(font, runFont))
+            int level = levels[Math.Clamp(cluster.Start, 0, levels.Length - 1)];
+            int end = cluster.Start + cluster.Length;
+            if (runFont != null && ReferenceEquals(font, runFont) && level == runLevel)
             {
-                Flush(cluster.Start);
-                runFont = font;
-                runStart = cluster.Start;
+                runEnd = end;
+                continue;
+            }
+            if (runFont != null)
+                Flush(runEnd);
+            runFont = font;
+            runStart = cluster.Start;
+            runEnd = end;
+            runLevel = level;
+        }
+        if (runFont != null)
+            Flush(runEnd);
+
+        if (runs.Count == 0)
+            return 0f;
+
+        // 2) L2 重排：按级别从高到低反转所有 >= 该级别的连续 run
+        int maxLevel = 0;
+        int minOdd = int.MaxValue;
+        for (int i = 0; i < runs.Count; i++)
+        {
+            int lv = runs[i].Level;
+            if (lv > maxLevel)
+                maxLevel = lv;
+            if ((lv & 1) == 1 && lv < minOdd)
+                minOdd = lv;
+        }
+        var order = new int[runs.Count];
+        for (int i = 0; i < order.Length; i++)
+            order[i] = i;
+        for (int lvl = maxLevel; lvl >= 1 && lvl >= minOdd; lvl--)
+        {
+            int i = 0;
+            while (i < order.Length)
+            {
+                if (runs[order[i]].Level < lvl)
+                {
+                    i++;
+                    continue;
+                }
+                int j = i;
+                while (j + 1 < order.Length && runs[order[j + 1]].Level >= lvl)
+                    j++;
+                for (int a = i, b = j; a < b; a++, b--)
+                    (order[a], order[b]) = (order[b], order[a]);
+                i = j + 1;
             }
         }
 
-        Flush(line.Length);
+        // 3) 按视觉顺序累加位置
+        float width = 0f;
+        foreach (int idx in order)
+        {
+            var run = runs[idx];
+            float runX = 0f;
+            foreach (var glyph in run.Glyphs)
+            {
+                float advance = glyph.Advance * letterSpacing;
+                onGlyph?.Invoke(run.Font, glyph, width + runX + glyph.OffsetX);
+                runX += advance;
+            }
+            width += run.Width;
+        }
         return width;
     }
 
@@ -143,10 +220,49 @@ public sealed class DefaultTextLayout : ITextLayout
         string[] lines = before.Split('\n');
         string currentLine = lines.Length > 0 ? lines[^1] : "";
 
-        float x = MeasureLine(currentLine, options);
+        // 前缀宽度：行首到插入点之间的那一段。
+        int lineStartInBefore = before.Length - currentLine.Length;
+        string prefix = text[lineStartInBefore..index];
+        float x = MeasureLine(prefix, options);
+        if (Bidi.ResolveParagraphIsRtl(currentLine, options.Direction))
+        {
+            // RTL 段落：插入点在视觉上从右侧算起。
+            float total = MeasureLine(currentLine, options);
+            x = MathF.Max(0f, total - x);
+        }
         float y = Math.Max(lines.Length - 1, 0) * LineStep(options);
 
         return new Vector2(x, y);
+    }
+
+    private static int FirstCodepoint(string s, int start, int length)
+    {
+        if (length <= 0)
+            return -1;
+        Rune.DecodeFromUtf16(s.AsSpan(start, length), out var rune, out _);
+        return rune.Value;
+    }
+
+    private static int LastCodepoint(string s, int start, int length)
+    {
+        if (length <= 0)
+            return -1;
+        Rune.DecodeLastFromUtf16(s.AsSpan(start, length), out var rune, out _);
+        return rune.Value;
+    }
+
+    private static float ClusterAdvance(string source, GraphemeSpan cluster, in TextLayoutOptions options)
+    {
+        var font = options.Fonts.SelectFont(source, cluster.Start, cluster.Length);
+        if (font == null)
+            return 0f;
+        var glyphs = new List<ShapedGlyph>(4);
+        // 双向方向只影响字形排列，不影响单字素簇的总前进量（这里只用来量宽）。
+        font.Shape(source, cluster.Start, cluster.Length, options.FontSize, glyphs);
+        float advance = 0f;
+        foreach (var glyph in glyphs)
+            advance += glyph.Advance * options.LetterSpacing;
+        return advance;
     }
 
     public string Wrap(string source, float availableWidth, in TextLayoutOptions options)
@@ -158,43 +274,94 @@ public sealed class DefaultTextLayout : ITextLayout
         if (first == null)
             return source;
 
-        float fs = options.FontSize;
-        var sb = new StringBuilder(source.Length + 16);
-        float current = 0f;
+        var clusters = TextGrapheme.Split(source);
+        int count = clusters.Count;
+        if (count == 0)
+            return source;
 
-        foreach (var cluster in TextGrapheme.Split(source))
+        float[] widths = new float[count];
+        int[] firstCp = new int[count];
+        int[] lastCp = new int[count];
+        bool[] isNewline = new bool[count];
+        for (int i = 0; i < count; i++)
         {
-            string element = source.Substring(cluster.Start, cluster.Length);
-
-            if (element is "\n" or "\r\n")
+            var c = clusters[i];
+            string element = source.Substring(c.Start, c.Length);
+            if (element is "\n" or "\r\n" or "\r")
             {
-                sb.Append(element);
+                isNewline[i] = true;
+                continue;
+            }
+            widths[i] = ClusterAdvance(source, c, options);
+            firstCp[i] = FirstCodepoint(source, c.Start, c.Length);
+            lastCp[i] = LastCodepoint(source, c.Start, c.Length);
+        }
+
+        var sb = new StringBuilder(source.Length + 16);
+
+        void AppendRange(int from, int to)
+        {
+            for (int i = from; i < to; i++)
+                sb.Append(source, clusters[i].Start, clusters[i].Length);
+        }
+
+        int lineStart = 0;
+        float current = 0f;
+        int lastBreak = -1;
+
+        for (int k = 0; k < count; k++)
+        {
+            if (isNewline[k])
+            {
+                AppendRange(lineStart, k);
+                AppendRange(k, k + 1);
+                lineStart = k + 1;
                 current = 0f;
+                lastBreak = -1;
                 continue;
             }
 
-            var font = options.Fonts.SelectFont(source, cluster.Start, cluster.Length);
-            float advance = 0f;
-
-            if (font != null)
+            float w = widths[k];
+            if (current > 0f && current + w > availableWidth && LineBreak.IsSpace(firstCp[k]))
             {
-                var glyphs = new List<ShapedGlyph>(4);
-                font.Shape(element, 0, element.Length, fs, glyphs);
-
-                foreach (var glyph in glyphs)
-                    advance += glyph.Advance * options.LetterSpacing;
-            }
-
-            if (current > 0f && current + advance > availableWidth)
-            {
+                // 行尾空格：挂在上一行行尾后立即断行，不要把它挤到下一行开头。
+                AppendRange(lineStart, k + 1);
                 sb.Append('\n');
+                lineStart = k + 1;
                 current = 0f;
+                lastBreak = -1;
+                continue;
+            }
+            if (current > 0f && current + w > availableWidth)
+            {
+                // 有断行机会就断在最后一个机会处（把溢出前的那部分留在上一行），
+                // 没有就硬断（超长单词/无空格长串）。
+                int breakAt = lastBreak > lineStart ? lastBreak : k;
+                AppendRange(lineStart, breakAt);
+                sb.Append('\n');
+                lineStart = breakAt;
+                current = 0f;
+                lastBreak = -1;
+                for (int j = lineStart; j < k; j++)
+                    current += widths[j];
+                for (int j = lineStart + 1; j <= k; j++)
+                {
+                    if (!isNewline[j] && !isNewline[j - 1] && LineBreak.IsBreakAllowed(lastCp[j - 1], firstCp[j]))
+                        lastBreak = j;
+                }
             }
 
-            sb.Append(element);
-            current += advance;
+            current += w;
+            if (
+                k + 1 < count
+                && !isNewline[k]
+                && !isNewline[k + 1]
+                && LineBreak.IsBreakAllowed(lastCp[k], firstCp[k + 1])
+            )
+                lastBreak = k + 1;
         }
 
+        AppendRange(lineStart, count);
         return sb.ToString();
     }
 
