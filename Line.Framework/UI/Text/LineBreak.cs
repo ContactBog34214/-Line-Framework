@@ -57,8 +57,14 @@ public static class LineBreak
             or System.Globalization.UnicodeCategory.ConnectorPunctuation;
     }
 
+    /// <summary>
+    /// 可断行的空白（不含不换行空格 U+00A0 / U+202F —— 它们是不折行胶水）。
+    /// </summary>
     public static bool IsSpace(int cp) =>
-        cp is ' ' or '\t' or 0x00A0 or 0x202F or 0x205F or 0x3000 || (cp >= 0x2000 && cp <= 0x200A);
+        cp is ' ' or '\t' or 0x205F or 0x3000 || (cp >= 0x2000 && cp <= 0x200A);
+
+    /// <summary>不换行空格（不允许在此处断行）。</summary>
+    public static bool IsNoBreakSpace(int cp) => cp is 0x00A0 or 0x202F;
 
     public static bool IsCjk(int cp) =>
         (cp >= 0x2E80 && cp <= 0x9FFF) // CJK 部首扩展、标点、假名、统一表意

@@ -219,20 +219,101 @@ public sealed class DefaultTextLayout : ITextLayout
         string before = text[..index];
         string[] lines = before.Split('\n');
         string currentLine = lines.Length > 0 ? lines[^1] : "";
-
-        // 前缀宽度：行首到插入点之间的那一段。
         int lineStartInBefore = before.Length - currentLine.Length;
-        string prefix = text[lineStartInBefore..index];
-        float x = MeasureLine(prefix, options);
-        if (Bidi.ResolveParagraphIsRtl(currentLine, options.Direction))
-        {
-            // RTL 段落：插入点在视觉上从右侧算起。
-            float total = MeasureLine(currentLine, options);
-            x = MathF.Max(0f, total - x);
-        }
-        float y = Math.Max(lines.Length - 1, 0) * LineStep(options);
+        int caretInLine = Math.Clamp(index - lineStartInBefore, 0, currentLine.Length);
 
+        float x = CaretX(currentLine, caretInLine, options);
+        float y = Math.Max(lines.Length - 1, 0) * LineStep(options);
         return new Vector2(x, y);
+    }
+
+    /// <summary>
+    /// 把行内逻辑 UTF-16 位置映射到视觉 x（按双向级别重排字素簇，
+    /// 插入点贴着前一个字素簇：LTR 在右侧、RTL 在左侧）。
+    /// </summary>
+    private static float CaretX(string line, int caret, in TextLayoutOptions options)
+    {
+        if (line.Length == 0)
+            return 0f;
+
+        int[] levels = Bidi.ComputeLevels(line, options.Direction);
+        var clusters = TextGrapheme.Split(line);
+        int count = clusters.Count;
+        if (count == 0)
+            return 0f;
+
+        float[] widths = new float[count];
+        int[] clusterLevels = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            var c = clusters[i];
+            widths[i] = ClusterAdvance(line, c, options);
+            clusterLevels[i] = levels[Math.Clamp(c.Start, 0, levels.Length - 1)];
+        }
+
+        // 视觉顺序（L2）
+        int maxLevel = 0,
+            minOdd = int.MaxValue;
+        for (int i = 0; i < count; i++)
+        {
+            maxLevel = Math.Max(maxLevel, clusterLevels[i]);
+            if ((clusterLevels[i] & 1) == 1)
+                minOdd = Math.Min(minOdd, clusterLevels[i]);
+        }
+        int[] order = new int[count];
+        for (int i = 0; i < count; i++)
+            order[i] = i;
+        for (int lvl = maxLevel; lvl >= 1 && lvl >= minOdd; lvl--)
+        {
+            int i = 0;
+            while (i < count)
+            {
+                if (clusterLevels[order[i]] < lvl)
+                {
+                    i++;
+                    continue;
+                }
+                int j = i;
+                while (j + 1 < count && clusterLevels[order[j + 1]] >= lvl)
+                    j++;
+                for (int a = i, b = j; a < b; a++, b--)
+                    (order[a], order[b]) = (order[b], order[a]);
+                i = j + 1;
+            }
+        }
+
+        float[] xLeft = new float[count];
+        float total = 0f;
+        for (int v = 0; v < count; v++)
+        {
+            int ci = order[v];
+            xLeft[ci] = total;
+            total += widths[ci];
+        }
+
+        if (caret <= 0)
+        {
+            // 行首：RTL 基础方向时插入点在右边
+            bool rtlBase = Bidi.ResolveParagraphIsRtl(line, options.Direction);
+            return rtlBase ? total : 0f;
+        }
+
+        // 找到「紧挨插入点之前」的字素簇（caret 落在簇内部时按该簇起点算）
+        int prev = -1;
+        for (int i = 0; i < count; i++)
+        {
+            var c = clusters[i];
+            if (c.Start + c.Length <= caret)
+                prev = i;
+            else if (c.Start >= caret)
+                break;
+        }
+        if (prev < 0)
+            return Bidi.ResolveParagraphIsRtl(line, options.Direction) ? total : 0f;
+
+        return (clusterLevels[prev] & 1) == 0
+            ? xLeft[prev] + widths[prev]
+            : xLeft[prev];
     }
 
     private static int FirstCodepoint(string s, int start, int length)
