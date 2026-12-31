@@ -114,6 +114,57 @@ public class Localization
     }
 
     /// <summary>
+    /// 按<b>指定语言</b>获取本地化字符串（只查该语言，不回落当前语言链）。
+    /// <para>
+    /// 语言不存在或键缺失时返回 <paramref name="key"/> 本身；格式参数错误与
+    /// <see cref="Get"/> 一致（记日志并返回 key）。
+    /// </para>
+    /// </summary>
+    /// <param name="languageId">语言 ID（<see cref="SetLanguage"/> 时用的 ID）</param>
+    /// <param name="key">翻译键</param>
+    /// <param name="args">格式化参数（可为 null）</param>
+    public string GetForLanguage(string languageId, string key, params string[] args)
+    {
+        if (!TryGetForLanguage(languageId, key, out string value, args))
+            return key;
+        return value;
+    }
+
+    /// <summary>
+    /// 尝试按指定语言获取本地化字符串：成功返回 <c>true</c> 并带出结果；
+    /// 语言未加载或键不存在返回 <c>false</c>（<paramref name="value"/> 为 <paramref name="key"/>）。
+    /// </summary>
+    public bool TryGetForLanguage(string languageId, string key, out string value, string[] args = null)
+    {
+        args ??= [];
+        value = key;
+        if (string.IsNullOrEmpty(languageId) || string.IsNullOrEmpty(key))
+            return false;
+
+        lock (_lock)
+        {
+            if (!sources.TryGetValue(languageId, out var table) || table == null)
+                return false;
+            if (!table.TryGetValue(key, out var template))
+                return false;
+
+            try
+            {
+                value = string.Format(template, args);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(
+                    $"Localization Error. Key:{key},Args:[{string.Join("|", args)}],LangId:{languageId}{(EnableFullExceptionOutput ? $"Full Exception:{ex}" : "")}"
+                );
+                value = key;
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
     /// 清除语言
     /// </summary>
     public void ClearLanguage()
