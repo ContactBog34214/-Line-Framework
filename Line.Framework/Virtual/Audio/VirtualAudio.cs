@@ -276,6 +276,8 @@ public sealed class VirtualAudio : IAudio
             else if (!Loop.Value && channel.IsComplete && total > 0 && positionFrames >= total)
                 positionFrames = channel.BaseFrame;
 
+            // 从头/自然播完后复位也立即上报，避免被其它实例的卸载越过重启点
+            channel.ReportPosition(this, positionFrames);
             state = PlayState.Playing;
         }
     }
@@ -519,6 +521,9 @@ public sealed class VirtualAudio : IAudio
         PushWindowAt(processedWindow, scratch, rendered, srcCh, windowWriteStart);
         windowWrite = (windowWriteStart + rendered) % SpectrumWindowFrames;
         windowFill = Math.Min(SpectrumWindowFrames, windowFill + rendered);
+        // 本块只渲染出前缀（流欠载）：剩余帧实际输出静音，也要计入分析窗口
+        if (rendered < frames && !channel.IsComplete)
+            PushSilenceWindows(frames - rendered, srcCh);
 
         // 输出录制：把最终输出（经插件与自身音量后、源声道/源采样率）写入传入的流
         Stream writer = outputWriter;
