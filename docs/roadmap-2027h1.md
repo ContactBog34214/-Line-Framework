@@ -23,8 +23,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 `PcmStreamBuffer` 引入**窗口基址**：
 
-- `BaseFrame`（绝对帧号，`data[0]` 对应它）与 `TotalFrames`（已从流读入的总帧数，
-  即原先的 `BufferedFrames` 语义：绝对上界）。
+- `BaseFrame`（绝对帧号，64 位 `long`，`data[0]` 对应它）与 `TotalFrames`（已从流读入的总帧数，
+  即原先的 `BufferedFrames` 语义：绝对上界）。流式长时间运行会超过 `int` 帧范围
+  （48k 下约 12.4 小时即溢出），所以绝对帧坐标统一用 64 位。
 - `BufferedFrames` 保持「已读总帧数」不变；新增 `BaseFrame`。
 - `GetSample(frame, ch)`：`frame < BaseFrame` 或 `>= TotalFrames` 返回 0（已被卸载的历史帧）。
 - `EnsureFrame(frame)`：`frame < BaseFrame` 直接返回 `false`（不再尝试补读历史）。
@@ -50,6 +51,8 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `Play(restart: true)` 仍走 `BaseFrame` 而不是 0，可定位 Channel 的 BaseFrame 恒 0）。
 - `Position` 对非可定位流：语义仍为绝对源时间轴；允许读取的窗口是 `[BaseFrame, BufferedFrames]`，
   定位到已被卸载的位置抛 `NotSupportedException`。
+- `Stop()` 与 `Play(restart: true)` 也复位到 `BaseFrame`（而不是 0）；非可定位流停止/从头
+  播放都从当前保留窗口起点开始，避免落到已卸载的历史帧上。
 
 ### 验收
 
@@ -142,12 +145,13 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 ### 设计（全部在 Core 的 `Line.Framework/UI/Text/`，Default 只补 HarfBuzz 方向）
 
 - **双向文本（UAX #9 简化实现）** `Bidi.cs`：
-  - 字符分类（L/R/AL/EN/AN/ES/ET/CS/NSM/BN/B/S/WS/ON/LRE/RLE/LRO/RLO/PDF/LRI/RLI/FSI/PDI）、
-    段落级 base direction 推断（首个强字符，缺省 LTR）、嵌入/覆盖栈、弱类型（W/N）、
-    中性类型（括号对简化处理为 ON 规则）、隐式级别（I1/I2）、重排级别（L1/L2）。
+  - 字符分类（L/R/AL/EN/AN/ES/ET/CS/NSM/BN/B/S/WS/ON）、段落级 base direction 推断
+    （首个强字符，缺省 LTR）、弱类型（W1–W7）、中性类型（N1/N2，括号对简化为 ON）、
+    隐式级别（I1/I2）、行尾复位（L1）与重排（L2）；不含显式嵌入/覆盖控制符。
   - 输出每字符的 bidi level；`ParagraphDirection` 选项（自动/LTR/RTL）。
-  - 在 `DefaultTextLayout` 中按行运行 bidi，切出 level 相同的 run，按视觉顺序（L2）
-    重排，run 内以 RTL/LTR 方向调用 `ITextFont.Shape`。
+  - 在 `DefaultTextLayout` 中对每行解析级别并按段落基础方向（Auto 时从行内首个强字符推断），
+    切出 level 相同的 run，按视觉顺序（L2）重排，run 内以 RTL/LTR 方向调用
+    `ITextFont.Shape`（HarfBuzz 显式设置 Direction）。
 - **UAX #14 断行机会（简化）** `LineBreak.cs`：按 Unicode 行类近似表（空格、连字符、
   CJK 表意字、标点、数字等）给出可断点；优先在断点处断行，超长单词再逐字素硬断；
   禁则（行首闭合标点、行尾开始标点）用简表处理。
@@ -186,8 +190,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   - 排版：按 span 切行（段内按 font/scale 选择字体，Bold/Italic 通过字体链/合成
     —— 若字体 id 含 Bold/Italic 变体？不强制，先作为样式标记透传并允许字体实现用
     `ITextFont` 的变体；若字体不支持则退化为同字形、颜色/字号仍生效）。
-  - 逐字素测量（用 `ITextFont.Shape` 单字素前瞻）+ 断行（复用 Core `LineBreak`
-    的断行机会），逐字形调用 `Font.GetGlyphTexture` 写 quad，复用 `UIText` 的颜色/颜色字形处理。
+  - 同一样式连续文本合并整形（含 bidi 级别 run 切分/L2 重排）；测量与绘制共用同一套
+    `BuildVisualRuns` 结果，换行/对齐与实际字形宽度一致；粗体双绘偏移、斜体切变合成。
+    逐字形调用 `Font.GetGlyphTexture` 写 quad，复用 `UIText` 的颜色/颜色字形处理。
   - 与 `UIText` 一致的 `ContentIncomplete`（字体未就绪重试）与重建缓存（靠 `Refresh`）。
   - 提供 `PlainText`（去标签后的文本）、`RichTextSpans` 供测试/外部使用。
 
@@ -211,7 +216,7 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - `GamepadEvent`：
   - `GamepadEventType`：`Button` / `Axis` / `Connected` / `Disconnected`（或分开成字段）。
   - 字段：`int DeviceId`、`GamepadButton Button`、`bool IsDown`、`GamepadAxis Axis`、`float AxisValue`
-    （-1..1）、`bool IsConnected`（连接/断开时的设备名 `string Name`）。
+    （-1..1）、`GamepadEventType Type`（Button/Axis/Connected/Disconnected）与设备名 `DeviceName`。
   - 枚举 `GamepadButton`：South/East/West/North/Back/Guide/Start/LeftStick/RightStick/
     LeftShoulder/RightShoulder/DpadUp/Down/Left/Right/Misc1..6/Paddle1..4/Touchpad/Misc 等
     （对齐 SDL3 GamepadButton 语义，值由核心定义，后端映射）。
@@ -312,7 +317,7 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   - 以最近 N 帧（默认 2048，按声道平均/或 `channel` 参数？约定多声道取最大，简单且安全）
     加 Hann 窗做 Goertzel，幅度归一化到满幅正弦 = 0dB（除以 N/2 与窗增益），
     下限钳到 `MinDb`。
-  - 频率 ≤ 0 或 ≥ Nyquist/2？超 Nyquist 直接返回 `MinDb`（不抛）。
+  - 频率 ≤ 0 或 ≥ 采样率/2（真实 Nyquist 频率）直接返回 `MinDb`（不抛）。
   - 默认不含插件/增益；`includeEffects=true` 用处理后缓冲。
 - 线程安全：逻辑线程读取（持系统锁，与混音互斥）；缓冲只保留最近 `SpectrumWindowFrames`
   （常量 2048，可配置 `SoftwareAudioSystem.SpectrumWindowFrames`? 先固定 2048）。
@@ -339,15 +344,14 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   - 构造 `PixelMaterial(int width, int height)`、`PixelMaterial(int width, int height, RgbaFloat[]/float[])`、
     `Clone()`、`Clear(RgbaFloat)`、`GetPixel/SetPixel`、`ToRgba32(Span<byte>)` / `FromRgba32`。
 - 滤镜契约：
-  - `public delegate void GraphicsFilter<TMaterial>(ref TMaterial material);`？ 泛型委托 + 结构包装：
-  - `public readonly struct GraphicsFilter<TMaterial>`：`Apply(ref TMaterial material)`，
-    隐式转换自 `GraphicsFilterDelegate<TMaterial>` 与 `Action<TMaterial>`（重建材质方式不佳，
-    只保留 `ref` 委托）；
+  - `public delegate void GraphicsFilterDelegate<TMaterial>(ref TMaterial material);`
+  - `public readonly struct GraphicsFilter<TMaterial>`：包装 `GraphicsFilterDelegate<TMaterial>`，
+    `Apply(ref TMaterial material)`，从委托隐式转换（委托与结构体名字不同，避免同名冲突）；
   - `public interface IGraphicsFilter`：`string Name { get; }`、`bool Enabled { get; }`、
     `void Apply(IGraphicsMaterial material)`（可选，方便异构管线）；`IGraphicsMaterial` 抽象
     `Width/Height/Pixels`。
   - 预设滤镜都是 `readonly struct` 且同时提供泛型 `GraphicsFilter` 便捷构造：
-    - `GrayscaleFilter(WeightR/G/B)`、`InvertFilter`、`BrightnessFilter(Offset/Amount)`、
+    - `GrayscaleFilter(WeightR/G/B)`、`InvertFilter`、`BrightnessFilter(Offset)`、
       `ContrastFilter(Factor)`、`SaturationFilter(Factor)`、`SepiaFilter`、`TintFilter(RgbaFloat)`、
       `GammaFilter(Gamma)`、`ThresholdFilter(Level)`、`BoxBlurFilter(Radius)`（可分离）、
       `SharpenFilter(Amount)`、`VignetteFilter(Strength)`、`ChannelMixerFilter`（3×3 + offset）。
@@ -371,15 +375,13 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 ### 设计（`Line.Framework/Localization.cs`）
 
-- `string Get(string key, string[] args, string languageId)`：按指定语言取（找不到语言/键则
-  回退当前语言链；仍无则返回 key 本身或缺失行为与现有 `Get` 一致）。
-- 增加参数化重载 `Get(string key, string languageId, params string[] args)`？为避免与
-  `Get(key, args)` 歧义，直接加：
-  - `string GetForLanguage(string languageId, string key, params string[] args)`；
-  - `bool TryGetForLanguage(string languageId, string key, out string value, params string[] args)`；
-  - `string GetForLanguage(string languageId, string key, string[] args)`（与现有 `Get(key, args)` 同形）。
-- 语义：`GetForLanguage` **只查该语言**，不存在时返回 `key`（不回落当前语言链），
-  格式失败与现有实现一致（日志 + 返回 key）。参数为 null 视为空数组。
+- `string GetForLanguage(string languageId, string key, params string[] args)`：
+  按指定语言取，只查该语言、不回落当前语言链；不存在时返回 `key`。
+  （`params string[]` 的签名就是 `(string, string, string[])`，只保留这一个重载，
+  调用写 `GetForLanguage(lang, key)` / `GetForLanguage(lang, key, arg0, arg1)`。）
+- `bool TryGetForLanguage(string languageId, string key, out string value, string[] args = null)`：
+  成功返回 true 并带出结果；语言/键缺失返回 false（`value` 为 key）。
+- 语义：格式失败与现有实现一致（日志 + 返回 key）；参数为 null 视为空数组。
 - 文档注释补全。
 
 ### 验收
