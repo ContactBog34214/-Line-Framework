@@ -1,0 +1,398 @@
+# 2027 H1 路线图实施方案
+
+状态：**进行中**（2026-12-27 起）。范围与顺序来自记忆图谱里的「Line.Framework 2027 H1 路线图」，
+本文档给出每个条目的设计、接口、验收点与风险。标签：C = `Line.Framework`（Core）、
+D = `Line.Framework.Default`、3C/3D = DepthScope（本期无条目）。
+
+已完成的路线图条目：**4) D Audio｜内置 miniaudio 多平台原生库**（PR #132/#133，10 平台原生库 +
+iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
+
+明确的非目标（不变）：不做控件库、不做动画变换系统、不做配置管理层、不做「按清单创建实例」层。
+
+---
+
+## 1) D Audio｜Miniaudio 流式缓冲自动卸载
+
+### 问题
+
+不可定位的流式 Channel（输入回环、实时 PCM）走 `PcmStreamBuffer` 的增量缓冲：
+历史帧全部保留在 `float[]` 里，`Position` / `GetSample` 依赖从 0 开始的绝对时间轴，
+长时间运行内存线性增长（2ch/48k ≈ 384 KB/s）。
+
+### 设计
+
+`PcmStreamBuffer` 引入**窗口基址**：
+
+- `BaseFrame`（绝对帧号，`data[0]` 对应它）与 `TotalFrames`（已从流读入的总帧数，
+  即原先的 `BufferedFrames` 语义：绝对上界）。
+- `BufferedFrames` 保持「已读总帧数」不变；新增 `BaseFrame`。
+- `GetSample(frame, ch)`：`frame < BaseFrame` 或 `>= TotalFrames` 返回 0（已被卸载的历史帧）。
+- `EnsureFrame(frame)`：`frame < BaseFrame` 直接返回 `false`（不再尝试补读历史）。
+- `TrimBefore(int frame)`：把 `[BaseFrame, frame)` 从数组头部移到 `BaseFrame`，
+  剩余帧数不够时丢弃全部；数组在空闲时压缩（`data` 只保留活动窗口，容量超过活动量 2 倍且
+  活动量 < 容量/4 时 `Array.Resize` 收缩）。`Reset()` 归零基址。
+
+`IPcmChannelSource` 增加：
+
+- `int BaseFrame { get; }` —— 当前窗口基址（可定位/全量载入的 Channel 恒为 0）。
+- `void DiscardBefore(int frame)` —— 语义：调用方保证 `< frame` 的帧以后不再被读取。
+
+`VirtualAudioChannel` / `MiniaudioChannel`（非可定位、非 `allowSeek` 的流式模式）：
+
+- `DiscardBefore(frame)` 转发到 `buffer.TrimBefore(frame)`（可定位 Channel 是 no-op）。
+- 每个 `Audio` 实例记录自己当前的最小需要帧（`VirtualAudio.PositionFrames` 向下取整），
+  `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 列表，在混音步之后请求
+  「已消费帧卸载」：`trim = min(存活 Audio 位置) - MarginFrames`，`MarginFrames = 1s` 采样帧
+  （给插值/微小回退留余量）。
+- 没有存活 Audio 时保留基址不动（新 Audio 从 `BaseFrame` 开始播放，而不是从 0 ——
+  卸载掉的历史帧不可回放，文档明确说明；这与「流式 Channel 只能定位到已缓冲位置」一致）。
+- 新 Audio 的初始位置 = 当前 `BaseFrame`（`VirtualAudio` 构造时读 `channel.BaseFrame`；
+  `Play(restart: true)` 仍走 `BaseFrame` 而不是 0，可定位 Channel 的 BaseFrame 恒 0）。
+- `Position` 对非可定位流：语义仍为绝对源时间轴；允许读取的窗口是 `[BaseFrame, BufferedFrames]`，
+  定位到已被卸载的位置抛 `NotSupportedException`。
+
+### 验收
+
+- 虚拟输入回环串进播放，长时间推进（模拟分钟级）后 `PcmStreamBuffer` 活动帧数保持有界
+  （约 1 秒 + 混音块），不再线性增长。
+- 可定位（文件/字节/PcmFloatStream）行为完全不变（BaseFrame 恒 0、可 seek/loop）。
+- 单 Audio 暂停时该 Audio 位置之前的帧不卸载（不会吃掉它需要的帧）。
+- 多 Audio 复用同一流式 Channel 时以最小位置为准。
+
+---
+
+## 2) C Audio｜混响 / 压缩 / EQ 等音频插件
+
+在 `Line.Framework/Audio/Plugins/`（纯托管、跨后端、实现 `IPcmAudioPlugin`）：
+
+- `ReverbPlugin`（Schroeder 经典结构）：每声道 4 个并行梳状滤波器（带阻尼低通）+
+  2 个串联全通滤波器；参数 `RoomSize`（0~1，反馈系数）、`Damping`（0~1）、`Wet`（0~1）、
+  `Dry`（0~1）；延迟线长度按采样率缩放（基准 44.1k）。`Reset()` 清状态。
+- `CompressorPlugin`：阈值 `ThresholdDb`（默认 -18）、压缩比 `Ratio`（1~20）、
+  启动 `AttackMs`、释放 `ReleaseMs`、补偿增益 `MakeupDb`、软拐点 `KneeDb`；
+  每声道独立包络跟随（峰值检波），增益约简量 `GainReductionDb` 只读供 UI 显示；
+  内部 64-bit 计算防炸，输出硬限幅到 [-1, 1] 可选（`LimitOutput`）。
+- `EqPlugin`：多段双二阶滤波器（Direct Form II Transposed），默认三段：
+  LowShelf（低架，可调 `LowGainDb`，频率 `LowFreq`）、Peak（`MidGainDb`/`MidFreq`/`MidQ`）、
+  HighShelf（`HighGainDb`/`HighFreq`）。也提供 `AddBand(EqBandType, freq, gainDb, q)`
+  任意段数；参数变化时重算系数（在 `Process` 中按脏标志原子切换）。
+- 所有插件共用：`Enabled` 旁路、线程安全（音频线程读参数用 volatile / 快照）、
+  构造即用、`Dispose` 走 `AudioPlugin` 基类。
+
+### 验收
+
+- 用 `SoftwareAudioSystem` + 1kHz 正弦测：EQ 低/中/高增益改变对应频段幅度、压缩器把
+  0dBFS 输入压到 -18dB 附近并给出 `GainReductionDb`、混响延长尾音（能量衰减变慢）。
+- 插件可挂 Audio/Group（既有语义），多次 `Process` 不分配托管内存。
+
+---
+
+## 3) D Video｜视频解码
+
+### Core 抽象（`Line.Framework/Video/`，零原生依赖）
+
+- `VideoInfo`：`Width`、`Height`、`FrameRate`（double）、`Duration`（TimeSpan，未知为负）、
+  `FrameCount`（long，未知为 -1）、`PixelFormat`（RGBA32）。
+- `VideoFrame`：`byte[] Pixels`（交错 RGBA，一行 `Width*4` 字节）、`Width`、`Height`、
+  `TimeSpan Time`、`long Index`；`CopyTo(Span<byte>)`。
+- `IVideoDecoder : IDisposable`：`VideoInfo Info`、`VideoFrame ReadFrame()`（返回 null = 读完）、
+  `bool Seek(TimeSpan position)`、`void Reset()`、`event Action<IVideoDecoder> Ended`?（不需要，
+  ReadFrame 返回 null 即可）。
+- `IVideoDecoderFactory`：`bool CanDecode(Stream)` / `IVideoDecoder Create(Stream)`；
+  `VideoDecoders` 静态注册表（Core 提供 `RegisterFactory` / `Create(Stream)`，
+  Default 模块初始化时注册 FFmpeg 工厂）。
+
+### Default 实现（`Line.Framework.Default/Video/`）
+
+`FfmpegVideoDecoder`：不引入 P/Invoke 绑定，而是**调用 `ffmpeg` 子进程**产出 `rawvideo rgba`
+（`-i <path> -f rawvideo -pix_fmt rgba -vsync 0 -`），逐帧读 `Width*Height*4` 字节：
+
+- 打开时先 `ffprobe`（`-v quiet -print_format json -show_streams -show_format`）取宽高/帧率/时长；
+  没有 ffprobe 时退回 `ffmpeg -i` 解析（stderr 解析）。找不到 ffmpeg 抛
+  `NotSupportedException`（明确提示安装 FFmpeg）。
+- 流输入（`Stream`）：先落临时文件（`Path.GetTempFileName()`，Dispose 删除），
+  文件名由 `VideoDecoder.Open(string path)` 也可直接打开。
+- `Seek`：重新启动子进程带 `-ss <seconds>`（粗定位，帧时间按 `-ss` 之后重建）。
+- 子进程标准输出被异步/同步逐帧读取；结束时读不满一帧即视为 EOF；Dispose 杀进程。
+- 同时提供 `VideoModule`（`Line.Framework.Default/App/Modules/Video/VideoModule.cs`？）
+  —— 按现有模块结构提供 `IVideoDecoderFactory` 的注册与 `Video` 资源类型（`TVideo/RVideo`
+  可选；先提供 `VideoDecoder` 工厂 + `VideoResource` 包装，模块注册 `Video` 类型供资源管理器加载）。
+
+### 验收
+
+- 本机用 ffmpeg 生成测试 mp4（lavfi testsrc），`FfmpegVideoDecoder` 读出正确宽高/帧数，
+  帧像素首帧非空、时间递增；`Seek(0.5s)` 后读帧时间接近目标；读完 `ReadFrame()==null`。
+- 无 ffmpeg 环境：`VideoDecoders.Create` 抛带提示的 `NotSupportedException`，
+  不崩溃、不影响框架其它功能。
+
+---
+
+## 4) D Audio｜内置 miniaudio 多平台原生库 —— 已完成
+
+见 `docs/native-build.md` §11；收尾只需同步文档开头的「未实施」旧状态（顺手做）。
+
+---
+
+## 5) D Text｜复杂文本（shaping）
+
+现状：HarfBuzz 整形 + Skia 光栅化已落地（PR #113），但只有**词/字级别的逐字素断行**
+（任意位置可断）与**单方向左→右**输出：缺 bidi（双向文本）、缺 UAX #14 断行机会、
+整形时未显式传方向/脚本（HarfBuzz `GuessSegmentProperties` 按全段猜，混合方向段会错）。
+
+### 设计（全部在 Core 的 `Line.Framework/UI/Text/`，Default 只补 HarfBuzz 方向）
+
+- **双向文本（UAX #9 简化实现）** `Bidi.cs`：
+  - 字符分类（L/R/AL/EN/AN/ES/ET/CS/NSM/BN/B/S/WS/ON/LRE/RLE/LRO/RLO/PDF/LRI/RLI/FSI/PDI）、
+    段落级 base direction 推断（首个强字符，缺省 LTR）、嵌入/覆盖栈、弱类型（W/N）、
+    中性类型（括号对简化处理为 ON 规则）、隐式级别（I1/I2）、重排级别（L1/L2）。
+  - 输出每字符的 bidi level；`ParagraphDirection` 选项（自动/LTR/RTL）。
+  - 在 `DefaultTextLayout` 中按行运行 bidi，切出 level 相同的 run，按视觉顺序（L2）
+    重排，run 内以 RTL/LTR 方向调用 `ITextFont.Shape`。
+- **UAX #14 断行机会（简化）** `LineBreak.cs`：按 Unicode 行类近似表（空格、连字符、
+  CJK 表意字、标点、数字等）给出可断点；优先在断点处断行，超长单词再逐字素硬断；
+  禁则（行首闭合标点、行尾开始标点）用简表处理。
+- `ITextFont` 增加带方向的整形重载：
+  `void Shape(string text, int start, int length, float pixelSize, bool rightToLeft, List<ShapedGlyph> glyphs)`；
+  接口给默认实现（DIM）转发旧签名，Default 的 `Font` 实现为 `hbBuffer.Direction = rightToLeft ? RTL : LTR`，
+  并显式设 `Script`（按文本脚本猜测，HarfBuzz `GuessSegmentProperties` 之后覆盖方向即可）。
+- `TextLayoutOptions` 增加 `ParagraphDirection`（枚举 `Auto`/`LeftToRight`/`RightToLeft`）。
+- `ITextLayout.IndexPosition` / `Wrap` 在 bidi/断行变化下仍正确（测试覆盖 RTL/阿拉伯文/中文标点）。
+
+### 验收
+
+- 混排「hello مرحبا 123」：视觉顺序正确，阿拉伯文字母连写（HarfBuzz 负责），
+  `IndexPosition` 与视觉位置单调一致（LTR 部分）。
+- 纯中文长句在标点处优先断行、行首不出现 `，。！？`；超长英文单词能硬断不溢出。
+- 现有 LTR 文本行为、`Wrap` 结果与旧版一致（除新增断行机会外）。
+
+---
+
+## 6) D Text｜富文本
+
+### 设计
+
+- **Core 解析器** `Line.Framework/UI/Text/RichText.cs`：
+  - 标记语法：`<b>…</b>` 粗体、`<i>…</i>` 斜体、`<color=#RRGGBBAA>…</color>`（也支持
+    `#RGB`/命名色？先支持 `#RRGGBB` 与 `#RRGGBBAA`）、`<size=数字>…</size>`（相对缩放倍率或
+    px？用相对 `FontScale`，更利于缩放）、`<font=id>…</font>`（字体资源 id）、
+    `<br/>` 换行；`<<` 与 `>>` 转义尖括号；未知标签按文本保留。
+  - 输出 `List<RichTextSpan>`：`Text`、`Bold`、`Italic`、`Color`（`RgbaFloat?`）、
+    `FontScale`（float，默认 1）、`FontId`（string，null=控件默认链）。
+  - 栈式解析，未闭合标签容忍；解析 O(n)。
+- **Default 控件** `UIRichText : UIWidget`（`Line.Framework.Default/UIWidgets/UIRichText.cs`）：
+  - 属性沿用 `UIText` 风格：`Text`（DynamicValue<string>）、`FontId`、`FontSize`、`LineSpacing`、
+    `LetterSpacing`、`XAlignment`/`YAlignment`、`color`（基色，span 的颜色覆盖它）、
+    `AutoBreakLine`、`CanScale = true`、`AutoSize`? 暂不做自动尺寸。
+  - 排版：按 span 切行（段内按 font/scale 选择字体，Bold/Italic 通过字体链/合成
+    —— 若字体 id 含 Bold/Italic 变体？不强制，先作为样式标记透传并允许字体实现用
+    `ITextFont` 的变体；若字体不支持则退化为同字形、颜色/字号仍生效）。
+  - 逐字素测量（用 `ITextFont.Shape` 单字素前瞻）+ 断行（复用 Core `LineBreak`
+    的断行机会），逐字形调用 `Font.GetGlyphTexture` 写 quad，复用 `UIText` 的颜色/颜色字形处理。
+  - 与 `UIText` 一致的 `ContentIncomplete`（字体未就绪重试）与重建缓存（靠 `Refresh`）。
+  - 提供 `PlainText`（去标签后的文本）、`RichTextSpans` 供测试/外部使用。
+
+### 验收
+
+- 解析器测试：嵌套、属性、转义、未闭合、未知标签。
+- 控件：多颜色/多字号混排能构建顶点（用字体资源 + 无头渲染测试或顶点写入器假实现检查）。
+- 与 `UIText` 相同字体的纯文本渲染结果一致（基线/断行/字距）。
+
+---
+
+## 7) C Input｜手柄 / Joystick / MIDI / Tablet / Pen 的事件类型
+
+现状：`TouchEvent`、`PenEvent`、`KeyboardEvent`、`Mouse*Event`、`TextInputEvent` 已有
+（`IO/Events/`）；缺手柄、Joystick、MIDI。Tablet = 数位板/笔，`PenEvent` 已覆盖
+（`PenId`/`Phase`/`Pressure`/`Tilt`/`IsEraser`），补 `TabletEvent` 别名不必要，
+文档里注明「数位板/触控笔由 PenEvent 承载」。
+
+新增（`Line.Framework/IO/Events/DeviceEvents.cs` 或 `PeripheralEvents.cs`，全部是 `IWindowEvent`）：
+
+- `GamepadEvent`：
+  - `GamepadEventType`：`Button` / `Axis` / `Connected` / `Disconnected`（或分开成字段）。
+  - 字段：`int DeviceId`、`GamepadButton Button`、`bool IsDown`、`GamepadAxis Axis`、`float AxisValue`
+    （-1..1）、`bool IsConnected`（连接/断开时的设备名 `string Name`）。
+  - 枚举 `GamepadButton`：South/East/West/North/Back/Guide/Start/LeftStick/RightStick/
+    LeftShoulder/RightShoulder/DpadUp/Down/Left/Right/Misc1..6/Paddle1..4/Touchpad/Misc 等
+    （对齐 SDL3 GamepadButton 语义，值由核心定义，后端映射）。
+  - 枚举 `GamepadAxis`：LeftX/LeftY/RightX/RightY/LeftTrigger/RightTrigger。
+- `JoystickEvent`：`int DeviceId`、`JoystickEventType`（Button/Axis/Hat/Connected/Disconnected）、
+  `int ButtonIndex`、`bool IsDown`、`int AxisIndex`、`float AxisValue`、`int HatIndex`、
+  `HatDirection Direction`（枚举 U/R/D/L/RightUp…/Centered）、`string Name`。
+- `MidiEvent`：`MidiMessageType`（NoteOff/NoteOn/PolyPressure/ControlChange/ProgramChange/
+  ChannelPressure/PitchBend/Sysex/Raw）、`int Channel`（0~15）、`int Data1`、`int Data2`、
+  `int Value`（PitchBend 合并 14 位）、`ReadOnlyMemory<byte> Data`（原始消息字节）；
+  提供一个静态 `MidiEvent.Parse(ReadOnlySpan<byte>)`（不完整/实时消息处理）？
+  解析器放 Core 的 `Line.Framework/IO/MidiMessage.cs`，供任意后端复用。
+- `DeviceDescriptor`（Core，通用外设信息）：`int Id`、`string Name`、`DeviceType`（Gamepad/
+  Joystick/Midi/Pen/Touch）、`bool IsConnected`。
+
+### 验收
+
+- 事件类字段齐全、可构造、属于 `IWindowEvent`；`MidiMessage.Parse` 单测覆盖
+  NoteOn/NoteOff/CC/ProgramChange/PitchBend/SysEx 与 running status/实时字节。
+
+---
+
+## 8) D Input｜外设事件的具体实现
+
+- **SDL3 事件转换** `SDL3EventConverter`：`SDL.EventType.GamepadAxisMotion/GamepadButtonDown/Up/
+  GamepadAdded/Removed、JoystickAxisMotion/JoystickButtonDown/Up/JoystickHatMotion/
+  JoystickAdded/Removed` → 新的 `GamepadEvent`/`JoystickEvent`。
+  `SDL3EventConverter` 已经接收 `SDL.Event evt`，字段名按 SDL3-CS 的 XML 核对。
+- **InputManager 状态**（`Line.Framework/IO/`）：
+  - `IInputRoot` / `InputManager` 增加手柄/摇杆查询：`GamepadState`（按钮、轴、连接状态）、
+    `JoystickState`、`IReadOnlyList<DeviceDescriptor> Gamepads/Joysticks/MidiDevices`。
+  - Core 定义轻量 `GamepadState`/`JoystickState` 快照类（值数组/字典）。
+- **MIDI**：SDL3 没有 MIDI，Default 提供 `MidiInputManager`：
+  - 后端 1（Linux，零依赖）：读取 `/dev/snd/midiC*D*`（O_RDONLY 非阻塞）不可靠 → 改用
+    `ffmpeg`? no。实际可用路径：`Line.Framework.Default/IO/Midi/MidiInputDevice.cs`
+    以「文件/命名管道/任意 `Stream`」为输入源轮询原始 MIDI 字节并调用 Core 的
+    `MidiMessage.Parse` 产出 `MidiEvent`；同时在 Linux 上可选探测 ALSA seq
+    （`/dev/snd/seq` 需要 ioctl，不做）；提供 `OpenStream(Stream)` 公开入口，便于测试与
+    第三方接入。这条在文档中说明平台限制（无 OS MIDI API 依赖，不做原生驱动）。
+- **WindowModule / InputModule 接线**：SDLK 设备事件经 `RawEvent` 流自动到达；
+  `InputModule` 在 `SDL3Device` 初始化时启用 Gamepad/Joystick 子系统；
+  事件转换器把连接/断开映射成相应事件并更新设备表。
+- **测试**：用合成的 `SDL.Event`（或直接调用转换器辅助方法）验证映射；
+  对 `GamepadState` 的按键/轴更新做单元测试。
+
+### 验收
+
+- 有手柄时 SDL3 事件能转换为 `GamepadEvent`（无设备时不影响既有流程）；
+- `MidiMessage.Parse` + `MidiInputDevice` 通过内存流喂入字节产出对应 `MidiEvent`；
+- `InputManager` 设备表/状态更新正确，断开后状态清空。
+
+---
+
+## 9) D Audio｜变调插件（抵消变速变调）
+
+### 设计
+
+`PitchPlugin : AudioPlugin, IPcmAudioPlugin`（`Line.Framework/Audio/Plugins/PitchPlugin.cs`）：
+
+- 语义：**保持时长、改变音高**（相对原音高 `Semitones` 半音偏移，范围 -12..+12 或 ±24）。
+  与 `SpeedPlugin` 叠加时：`Speed` 改变速率（带变调），`PitchPlugin` 负责把音高拉回或额外偏移
+  —— 用户可把 `PitchPlugin.Semitones` 设为 `-12 * log2(rate)` 抵消变速变调（插件本身不读取
+  Speed，纯粹做音高偏移，文档给出抵消公式；`Tempo` 能力位保持未实现）。
+- 实现：经典 WSOLA（波形相似重叠相加）流式移调器：
+  - 环形输入/输出缓冲；分析帧长按采样率定（约 30ms）、重叠 50%；
+  - 读取速率 = 2^(semitones/12)，输出以原速率产生、通过 WSOLA 在附近搜索最相似分析位置
+    （归一化互相关，搜索范围约 ±10ms）并平滑拼接，保证不改时长、不引入明显噪声；
+  - 支持多声道（以第一声道做相似度搜索，所有声道用同一位置）；
+  - 参数 `Semitones`、`OverlapMs`? 仅暴露 `Semitones`、`Mix`（干湿混合 0..1，
+    默认 1=全变调；0=原声）与 `Enabled`；
+  - `Process` 无托管分配（预分配环形数组）；`Reset()` 清状态。
+- 采样率变化（`Process` 传入的 `sampleRate` 与上次不同）时重建缓冲参数。
+
+### 验收
+
+- 用 `SoftwareAudioSystem`：把 440Hz 正弦以 Speed=2 播放，再挂 `PitchPlugin(Semitones=-12)`，
+  输出主频回到 ~440Hz 且时长与 Speed=2 一致（DFT/过零率验证）。
+- 单独 `PitchPlugin(Semitones=+12)`：440Hz → ~880Hz，时长不变。
+- 无分配（稳态）与长时间运行无漂移。
+
+---
+
+## 10) C Audio｜实例某一时刻的 dB 与某一频率的 dB
+
+### 设计
+
+`IAudio` 增加：
+
+- `float GetInstantDb(bool includeEffects = false)` —— 实例**当前时刻**的瞬时电平（dB）。
+  - 默认（`false`）：**不含**自身插件与自身音量（原始输入电平，即「素材的电平」）；
+  - `true`：含自身插件 + 自身音量（与 `LevelsDb` 一致的处理后电平）。
+  - 多声道取平均能量/最大？约定：多声道取各声道 RMS 的均方根（即总功率的 dB），
+    静音返回 `MinDb`/`-∞` 用系统 `MinDb` 表示（与 `LevelsDb` 一致：低于 MinDb 返回 MinDb）。
+  - 实现：`VirtualAudio` 在 `MixInto` 里保存最近一块的原始样本与处理后样本（按声道），
+    读取时取最近若干帧的 RMS（例如最近一次混合块）；无数据返回系统 `MinDb`。
+- `float GetFrequencyDb(float frequencyHz, bool includeEffects = false)` —— 实例在给定频率
+  （Hz）上的 dB（单频点 DFT/Goertzel）：
+  - 以最近 N 帧（默认 2048，按声道平均/或 `channel` 参数？约定多声道取最大，简单且安全）
+    加 Hann 窗做 Goertzel，幅度归一化到满幅正弦 = 0dB（除以 N/2 与窗增益），
+    下限钳到 `MinDb`。
+  - 频率 ≤ 0 或 ≥ Nyquist/2？超 Nyquist 直接返回 `MinDb`（不抛）。
+  - 默认不含插件/增益；`includeEffects=true` 用处理后缓冲。
+- 线程安全：逻辑线程读取（持系统锁，与混音互斥）；缓冲只保留最近 `SpectrumWindowFrames`
+  （常量 2048，可配置 `SoftwareAudioSystem.SpectrumWindowFrames`? 先固定 2048）。
+- 记录最近样本的缓冲只在播放时更新；停止/暂停后保持最后一块（或清零？按「某一时刻」
+  语义：停止时清为静音）。
+
+### 验收
+
+- 正弦 1kHz 满幅（0.5 幅度 → 约 -6dB）测 `GetInstantDb()` 与 `GetFrequencyDb(1000)` 接近
+  -6 dB；邻近频率（如 2kHz）显著更低（< -40dB 相对）；`includeEffects` 在挂 GainPlugin(0.5)
+  后差 6dB；静音返回 MinDb。
+- 多声道与 `MinDb` 钳制正确。
+
+---
+
+## 11) C Graphics｜FilterContainer
+
+> 路线图：一条管线，泛型 `GraphicsFilter`，Filter 结构是输入材质并原地更改，附带默认预设滤镜（标签 C）。
+
+### 设计（`Line.Framework/Graphics/Filters/`，纯 CPU、零后端依赖）
+
+- 材质：`PixelMaterial`（核心的「材质」= 可被滤镜原地修改的像素缓冲）：
+  - `int Width`、`int Height`、`float[] Pixels`（交错 RGBA，长度 `Width*Height*4`，线性 0..1）；
+  - 构造 `PixelMaterial(int width, int height)`、`PixelMaterial(int width, int height, RgbaFloat[]/float[])`、
+    `Clone()`、`Clear(RgbaFloat)`、`GetPixel/SetPixel`、`ToRgba32(Span<byte>)` / `FromRgba32`。
+- 滤镜契约：
+  - `public delegate void GraphicsFilter<TMaterial>(ref TMaterial material);`？ 泛型委托 + 结构包装：
+  - `public readonly struct GraphicsFilter<TMaterial>`：`Apply(ref TMaterial material)`，
+    隐式转换自 `GraphicsFilterDelegate<TMaterial>` 与 `Action<TMaterial>`（重建材质方式不佳，
+    只保留 `ref` 委托）；
+  - `public interface IGraphicsFilter`：`string Name { get; }`、`bool Enabled { get; }`、
+    `void Apply(IGraphicsMaterial material)`（可选，方便异构管线）；`IGraphicsMaterial` 抽象
+    `Width/Height/Pixels`。
+  - 预设滤镜都是 `readonly struct` 且同时提供泛型 `GraphicsFilter` 便捷构造：
+    - `GrayscaleFilter(WeightR/G/B)`、`InvertFilter`、`BrightnessFilter(Offset/Amount)`、
+      `ContrastFilter(Factor)`、`SaturationFilter(Factor)`、`SepiaFilter`、`TintFilter(RgbaFloat)`、
+      `GammaFilter(Gamma)`、`ThresholdFilter(Level)`、`BoxBlurFilter(Radius)`（可分离）、
+      `SharpenFilter(Amount)`、`VignetteFilter(Strength)`、`ChannelMixerFilter`（3×3 + offset）。
+- 容器：`FilterContainer<TMaterial>`（泛型）+ 默认 `FilterContainer`（操作 `PixelMaterial`）：
+  - 有序管线 `Add` / `Insert` / `Remove` / `Clear`、`Count`、`this[int]`；
+  - `Apply(ref TMaterial material)`：按顺序执行所有启用滤镜（**原地修改**，不分配）；
+  - `Apply(TMaterial material)` 便捷；
+  - 支持把一条管线接另一条（`AddRange`）。
+- 备注：GPU 着色器容器（`ShaderContainer`）与 UI 材质在 Default；Core 的 FilterContainer 是
+  与后端无关的滤镜管线，Default 可以把它用在 `UIImage`/纹理读回（后续接入点）。
+
+### 验收
+
+- 预置滤镜各自作用于已知像素得到预期值（灰度公式、反相 1-p、亮度/对比度钳制、
+  模糊核归一化、阈值二值化）；管线顺序敏感（先灰度后色调 vs 反之）。
+- 大图（1920×1080）应用若干滤镜不产生额外托管分配（除结果本身）。
+
+---
+
+## 12) C Localization｜指定语言获取结果
+
+### 设计（`Line.Framework/Localization.cs`）
+
+- `string Get(string key, string[] args, string languageId)`：按指定语言取（找不到语言/键则
+  回退当前语言链；仍无则返回 key 本身或缺失行为与现有 `Get` 一致）。
+- 增加参数化重载 `Get(string key, string languageId, params string[] args)`？为避免与
+  `Get(key, args)` 歧义，直接加：
+  - `string GetForLanguage(string languageId, string key, params string[] args)`；
+  - `bool TryGetForLanguage(string languageId, string key, out string value, params string[] args)`；
+  - `string GetForLanguage(string languageId, string key, string[] args)`（与现有 `Get(key, args)` 同形）。
+- 语义：`GetForLanguage` **只查该语言**，不存在时返回 `key`（不回落当前语言链），
+  格式失败与现有实现一致（日志 + 返回 key）。参数为 null 视为空数组。
+- 文档注释补全。
+
+### 验收
+
+- 装载 en/zh 两种语言，当前语言 zh：`Get` 走 zh，`GetForLanguage("en", key, args)` 必走 en；
+  `GetForLanguage("fr", key)` 返回 key；带格式参数与坏格式不崩。
+- 并发读写安全（沿用 `_lock`）。
+
+---
+
+## 实施顺序与提交
+
+按路线图顺序：1 → 2 → 3 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12。
+每项完成后 `dotnet build` 全解决方案通过，并在合适处补自测（临时控制台或仓库内验证脚本，
+不引入新测试工程——测试基建不在本期路线图里）。文档同步：`readme.md` 路线图更新、
+`docs/audio.md` §6 对应条目划掉/更新。
