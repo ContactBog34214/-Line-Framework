@@ -2,6 +2,8 @@
 # 模型：DeepSeek V4.1 Flash（API 模型名 deepseek-flash，经 LiteLLM 的 deepseek/ 前缀调用）
 [config]
 model = "deepseek/deepseek-flash"
+# 弱模型也指到 DeepSeek：否则 PR 描述/分类等辅助任务会默认回落 OpenAI 并因无 key 报 401
+model_weak = "deepseek/deepseek-flash"
 fallback_models = []
 response_language = "zh-CN"
 
