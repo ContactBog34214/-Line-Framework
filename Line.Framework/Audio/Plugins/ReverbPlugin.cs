@@ -9,7 +9,7 @@ namespace Line.Framework.Audio.Plugins;
 /// 延迟线长度按 44.1k 基准设计，按实际 <c>sampleRate</c> 等比缩放。
 /// </para>
 /// </summary>
-public sealed class ReverbPlugin : AudioPlugin, IPcmAudioPlugin
+public sealed class ReverbPlugin : AudioPlugin, IAudioTailPlugin
 {
     private volatile float roomSize = 0.7f;
     private volatile float damping = 0.4f;
@@ -57,6 +57,17 @@ public sealed class ReverbPlugin : AudioPlugin, IPcmAudioPlugin
     {
         get => mix;
         set => mix = float.IsNaN(value) ? 0.3f : Math.Clamp(value, 0f, 1f);
+    }
+
+    /// <inheritdoc />
+    public int TailFrames(int sampleRate)
+    {
+        float fb = Math.Clamp(roomSize, 0f, 0.98f);
+        if (fb <= 0f || sampleRate <= 0)
+            return 0;
+        // 按反馈衰减估算尾音时长（秒）：反馈越接近 1 越长，封顶 8 秒
+        double seconds = Math.Min(8.0, 0.1 + 1.5 * fb / (0.05 + 1.0 - fb));
+        return (int)Math.Round(sampleRate * seconds);
     }
 
     public void Process(Span<float> samples, int channels, int sampleRate)

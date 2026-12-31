@@ -98,6 +98,23 @@ public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
             return;
         }
 
+        // 单块超过环形缓冲容量时（离线/批处理大块）分块处理：否则先写输入会把
+        // 尚未生成粒度用到的历史帧覆盖掉，导致整块乃至后续都没有输出。
+        int maxChunkFrames = Math.Max(1, inRingFrames / 4);
+        if (frames > maxChunkFrames)
+        {
+            for (int off = 0; off < frames; off += maxChunkFrames)
+            {
+                int chunk = Math.Min(maxChunkFrames, frames - off);
+                ProcessCore(
+                    samples.Slice(off * channels, chunk * channels),
+                    channels,
+                    sampleRate
+                );
+            }
+            return;
+        }
+
         int total = frames * channels;
         if (wetScratch.Length < total)
             wetScratch = new float[total];

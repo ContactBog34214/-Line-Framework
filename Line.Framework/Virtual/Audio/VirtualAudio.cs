@@ -27,6 +27,7 @@ public sealed class VirtualAudio : IAudio
     private readonly List<IAudioPlugin> plugins = new();
     private readonly float[] peaks;
     private float[] scratch = [];
+    private int tailRemaining;
 
     // 最近窗口（用于瞬时 dB 与频点 dB）：原始（插件/音量之前）与处理后两份。
     private const int SpectrumWindowFrames = 2048;
@@ -354,6 +355,7 @@ public sealed class VirtualAudio : IAudio
                 return;
             disposed = true;
             state = PlayState.Stopped;
+            tailRemaining = 0;
             outputWriter = null;
             Array.Clear(peaks);
             ClearWindows();
@@ -463,6 +465,31 @@ public sealed class VirtualAudio : IAudio
             positionFrames += rate;
             i++;
             rendered = i;
+        }
+
+        // 尾音排空：源播完后，带尾音的插件（混响/延迟等）继续处理静音块，
+        // 直到尾音衰完才真正进入 Stopped / 触发 Ended。
+        if (ended && tailRemaining <= 0)
+        {
+            int tailFrames = 0;
+            int tailRate = channel.SampleRate;
+            foreach (var p in pluginSnapshot)
+            {
+                if (!p.IsDisposed && p.Enabled && p is IAudioTailPlugin tp)
+                    tailFrames = Math.Max(tailFrames, tp.TailFrames(tailRate));
+            }
+            if (tailFrames > 0)
+                tailRemaining = tailFrames;
+        }
+        if (ended && tailRemaining > 0)
+        {
+            int remaining = frames - rendered;
+            if (remaining > 0)
+            {
+                // scratch 的未渲染部分在块开始时已清零：直接把整块交给插件链生成尾音
+                rendered = frames;
+                tailRemaining -= remaining;
+            }
         }
 
         // 上报当前位置：流式 Channel 据此自动卸载所有存活 Audio 都已消费的历史帧。
@@ -575,7 +602,7 @@ public sealed class VirtualAudio : IAudio
             }
         }
 
-        if (ended)
+        if (ended && tailRemaining <= 0)
             RaiseEnded();
     }
 

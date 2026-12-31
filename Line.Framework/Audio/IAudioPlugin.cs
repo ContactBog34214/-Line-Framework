@@ -46,6 +46,17 @@ public interface IPcmAudioPlugin : IAudioPlugin
 }
 
 /// <summary>
+/// 带尾音的 PCM 插件（如混响/延迟）：源播完后还需要继续处理静音帧把内部状态衰完。
+/// <para>实现本接口后，<see cref="IAudio"/> 在素材播完时会额外渲染
+/// <see cref="TailFrames"/> 帧静音再真正进入 Stopped 并触发 Ended。</para>
+/// </summary>
+public interface IAudioTailPlugin : IPcmAudioPlugin
+{
+    /// <summary>源播完后建议继续渲染的尾音帧数（按采样率计算）。</summary>
+    int TailFrames(int sampleRate);
+}
+
+/// <summary>
 /// 插件基类：实现 <see cref="IAudioPlugin"/> 的通用部分（启用开关、释放通知）。
 /// </summary>
 public abstract class AudioPlugin : IAudioPlugin

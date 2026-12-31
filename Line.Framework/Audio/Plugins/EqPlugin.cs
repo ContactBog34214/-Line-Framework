@@ -291,9 +291,11 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
         float rawFreq = band.FrequencyHz;
         float rawGain = band.GainDb;
         float rawQ = band.Q;
+        // 极低采样率（1~2Hz）下 sampleRate*0.49 < 1 会让 Math.Clamp 抛异常：上下界兜底。
+        float maxFreq = Math.Max(1f, sampleRate * 0.49f);
         float freq = float.IsNaN(rawFreq) || float.IsInfinity(rawFreq)
-            ? 1000f
-            : Math.Clamp(rawFreq, 1f, sampleRate * 0.49f);
+            ? Math.Min(1000f, maxFreq)
+            : Math.Clamp(rawFreq, 1f, maxFreq);
         float gainDb = float.IsNaN(rawGain) || float.IsInfinity(rawGain)
             ? 0f
             : Math.Clamp(rawGain, -24f, 24f);
