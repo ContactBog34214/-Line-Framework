@@ -264,10 +264,10 @@ namespace Line.Framework.Default.App.Modules.IO
         {
             // 幂等：正常路径上 OnShutdown 已经停过了。
             StopEventThread();
+            // 无论子系统是不是本模块初始化的，都要关掉连接事件里打开的句柄并归还自己拿的引用。
+            SDL3DeviceTracker.CloseAll();
             if (ownsPeripheralSubsystem)
             {
-                // 关掉本模块为连接事件打开的句柄，再归还子系统引用
-                SDL3DeviceTracker.CloseAll();
                 SDL3.SDL.QuitSubSystem(SDL3.SDL.InitFlags.Gamepad | SDL3.SDL.InitFlags.Joystick);
                 ownsPeripheralSubsystem = false;
             }

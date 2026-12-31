@@ -5,6 +5,7 @@ namespace Line.Framework.IO;
 /// <summary>单个手柄的当前状态快照（由处理器根据事件更新）。</summary>
 public sealed class GamepadState
 {
+    private readonly object gate = new();
     private readonly Dictionary<GamepadButton, bool> buttons = [];
     private readonly Dictionary<GamepadAxis, float> axes = [];
 
@@ -17,31 +18,58 @@ public sealed class GamepadState
     public int DeviceId { get; }
 
     /// <summary>设备名（连接事件提供；可能为 null）。</summary>
-    public string Name { get; set; }
+    private string name;
+    private bool isConnected = true;
+
+    public string Name
+    {
+        get { lock (gate) return name; }
+        set { lock (gate) name = value; }
+    }
 
     /// <summary>是否仍处于连接状态。</summary>
-    public bool IsConnected { get; set; } = true;
+    public bool IsConnected
+    {
+        get { lock (gate) return isConnected; }
+        set { lock (gate) isConnected = value; }
+    }
 
-    public void SetButton(GamepadButton button, bool down) => buttons[button] = down;
+    public void SetButton(GamepadButton button, bool down)
+    {
+        lock (gate) buttons[button] = down;
+    }
 
-    public void SetAxis(GamepadAxis axis, float value) => axes[axis] = value;
+    public void SetAxis(GamepadAxis axis, float value)
+    {
+        lock (gate) axes[axis] = value;
+    }
 
     /// <summary>按钮是否按下（未出现过的按钮视为松开）。</summary>
-    public bool IsButtonDown(GamepadButton button) => buttons.TryGetValue(button, out var v) && v;
+    public bool IsButtonDown(GamepadButton button)
+    {
+        lock (gate) return buttons.TryGetValue(button, out var v) && v;
+    }
 
     /// <summary>轴当前值（未出现过的轴视为 0）。</summary>
-    public float GetAxis(GamepadAxis axis) => axes.TryGetValue(axis, out var v) ? v : 0f;
+    public float GetAxis(GamepadAxis axis)
+    {
+        lock (gate) return axes.TryGetValue(axis, out var v) ? v : 0f;
+    }
 
     public void Clear()
     {
-        buttons.Clear();
-        axes.Clear();
+        lock (gate)
+        {
+            buttons.Clear();
+            axes.Clear();
+        }
     }
 }
 
 /// <summary>单个 Joystick 的当前状态快照。</summary>
 public sealed class JoystickState
 {
+    private readonly object gate = new();
     private readonly Dictionary<int, bool> buttons = [];
     private readonly Dictionary<int, float> axes = [];
     private readonly Dictionary<int, HatDirection> hats = [];
@@ -54,26 +82,58 @@ public sealed class JoystickState
 
     public int DeviceId { get; }
 
-    public string Name { get; set; }
+    private string name;
+    private bool isConnected = true;
 
-    public bool IsConnected { get; set; } = true;
+    public string Name
+    {
+        get { lock (gate) return name; }
+        set { lock (gate) name = value; }
+    }
 
-    public void SetButton(int index, bool down) => buttons[index] = down;
+    public bool IsConnected
+    {
+        get { lock (gate) return isConnected; }
+        set { lock (gate) isConnected = value; }
+    }
 
-    public void SetAxis(int index, float value) => axes[index] = value;
+    public void SetButton(int index, bool down)
+    {
+        lock (gate) buttons[index] = down;
+    }
 
-    public void SetHat(int index, HatDirection direction) => hats[index] = direction;
+    public void SetAxis(int index, float value)
+    {
+        lock (gate) axes[index] = value;
+    }
 
-    public bool IsButtonDown(int index) => buttons.TryGetValue(index, out var v) && v;
+    public void SetHat(int index, HatDirection direction)
+    {
+        lock (gate) hats[index] = direction;
+    }
 
-    public float GetAxis(int index) => axes.TryGetValue(index, out var v) ? v : 0f;
+    public bool IsButtonDown(int index)
+    {
+        lock (gate) return buttons.TryGetValue(index, out var v) && v;
+    }
 
-    public HatDirection GetHat(int index) => hats.TryGetValue(index, out var v) ? v : HatDirection.Centered;
+    public float GetAxis(int index)
+    {
+        lock (gate) return axes.TryGetValue(index, out var v) ? v : 0f;
+    }
+
+    public HatDirection GetHat(int index)
+    {
+        lock (gate) return hats.TryGetValue(index, out var v) ? v : HatDirection.Centered;
+    }
 
     public void Clear()
     {
-        buttons.Clear();
-        axes.Clear();
-        hats.Clear();
+        lock (gate)
+        {
+            buttons.Clear();
+            axes.Clear();
+            hats.Clear();
+        }
     }
 }
