@@ -123,6 +123,8 @@ public sealed class CompressorPlugin : AudioPlugin, IPcmAudioPlugin
             cachedChannels = channels;
             envelopes = new float[channels];
             gainState = new float[channels];
+            // 增益状态从 1（单位增益）开始：低于阈值的输入不应被「从 0 渐入」衰减。
+            Array.Fill(gainState, 1f);
         }
         if (cachedSampleRate != sampleRate || cachedAttack != attack || cachedRelease != release)
         {
@@ -153,7 +155,9 @@ public sealed class CompressorPlugin : AudioPlugin, IPcmAudioPlugin
                 envelopes[c] = env;
 
                 float gain;
-                float envDb = AudioMath.LinearToDb(env, -120f);
+                // 检波电平不做 0dB 上限截断：PCM 峰值超过 1.0 时仍要按真实电平压缩
+                // （否则 Threshold=0、Knee=0 时超 0dB 的峰值会完全绕过压缩）。
+                float envDb = env <= 1e-9f ? -120f : 20f * MathF.Log10(env);
                 float over = envDb - threshold;
                 if (over <= -knee * 0.5f)
                 {

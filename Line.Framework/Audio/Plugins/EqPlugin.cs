@@ -68,8 +68,7 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
     private float highFreqHz = 5000f;
 
     private bool useDefaultBands = true;
-    private long configVersion;
-    private long cachedVersion = -1;
+    private long cachedSignature = -1;
     private int cachedSampleRate = -1;
     private int cachedChannels = -1;
 
@@ -88,49 +87,49 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
     public float LowGainDb
     {
         get { lock (_lock) return lowGainDb; }
-        set { lock (_lock) { lowGainDb = ClampGain(value); configVersion++; } }
+        set { lock (_lock) { lowGainDb = ClampGain(value);  } }
     }
 
     /// <summary>低架频率（Hz，20~2000）。</summary>
     public float LowFreqHz
     {
         get { lock (_lock) return lowFreqHz; }
-        set { lock (_lock) { lowFreqHz = ClampFreq(value, 20f, 2000f, 200f); configVersion++; } }
+        set { lock (_lock) { lowFreqHz = ClampFreq(value, 20f, 2000f, 200f);  } }
     }
 
     /// <summary>中频增益（dB，-24~24）。</summary>
     public float MidGainDb
     {
         get { lock (_lock) return midGainDb; }
-        set { lock (_lock) { midGainDb = ClampGain(value); configVersion++; } }
+        set { lock (_lock) { midGainDb = ClampGain(value);  } }
     }
 
     /// <summary>中频中心频率（Hz，200~12000）。</summary>
     public float MidFreqHz
     {
         get { lock (_lock) return midFreqHz; }
-        set { lock (_lock) { midFreqHz = ClampFreq(value, 200f, 12000f, 1000f); configVersion++; } }
+        set { lock (_lock) { midFreqHz = ClampFreq(value, 200f, 12000f, 1000f);  } }
     }
 
     /// <summary>中频 Q（0.1~10）。</summary>
     public float MidQ
     {
         get { lock (_lock) return midQ; }
-        set { lock (_lock) { midQ = float.IsNaN(value) ? 0.707f : Math.Clamp(value, 0.1f, 10f); configVersion++; } }
+        set { lock (_lock) { midQ = float.IsNaN(value) ? 0.707f : Math.Clamp(value, 0.1f, 10f);  } }
     }
 
     /// <summary>高频增益（dB，-24~24；高架）。</summary>
     public float HighGainDb
     {
         get { lock (_lock) return highGainDb; }
-        set { lock (_lock) { highGainDb = ClampGain(value); configVersion++; } }
+        set { lock (_lock) { highGainDb = ClampGain(value);  } }
     }
 
     /// <summary>高架频率（Hz，1000~20000）。</summary>
     public float HighFreqHz
     {
         get { lock (_lock) return highFreqHz; }
-        set { lock (_lock) { highFreqHz = ClampFreq(value, 1000f, 20000f, 5000f); configVersion++; } }
+        set { lock (_lock) { highFreqHz = ClampFreq(value, 1000f, 20000f, 5000f);  } }
     }
 
     /// <summary>显式追加的频段（<see cref="AddBand"/> 添加的那些；默认三段不含在内）。</summary>
@@ -143,7 +142,7 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
     public bool UseDefaultBands
     {
         get { lock (_lock) return useDefaultBands; }
-        set { lock (_lock) { useDefaultBands = value; configVersion++; } }
+        set { lock (_lock) { useDefaultBands = value;  } }
     }
 
     /// <summary>追加一个频段（已释放后抛异常）。</summary>
@@ -155,7 +154,6 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
             if (IsDisposed)
                 throw new ObjectDisposedException(nameof(EqPlugin));
             bands.Add(band);
-            configVersion++;
         }
     }
 
@@ -164,10 +162,7 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
     {
         lock (_lock)
         {
-            bool removed = bands.Remove(band);
-            if (removed)
-                configVersion++;
-            return removed;
+            return bands.Remove(band);
         }
     }
 
@@ -179,7 +174,7 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
             if (bands.Count == 0)
                 return;
             bands.Clear();
-            configVersion++;
+            
         }
     }
 
@@ -194,12 +189,15 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
         if (channels <= 0 || sampleRate <= 0)
             return;
 
-        if (cachedSampleRate != sampleRate || cachedChannels != channels || cachedVersion != configVersion)
+        // 每块都算一次配置签名：EqBand 是可变的（AddBand 后调用方仍可能改它），
+        // 不能只靠增删时的 configVersion 才重建系数。
+        long signature = ComputeSignature();
+        if (cachedSampleRate != sampleRate || cachedChannels != channels || cachedSignature != signature)
         {
             Rebuild(channels, sampleRate);
             cachedSampleRate = sampleRate;
             cachedChannels = channels;
-            cachedVersion = configVersion;
+            cachedSignature = signature;
         }
         if (bandCount == 0)
             return;
@@ -227,6 +225,32 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
                 index++;
             }
         }
+    }
+
+    private long ComputeSignature()
+    {
+        long h = 17;
+        void Mix(float v) => h = h * 31 + BitConverter.SingleToInt32Bits(v);
+        Mix(useDefaultBands ? 1f : 0f);
+        if (useDefaultBands)
+        {
+            Mix(lowGainDb);
+            Mix(lowFreqHz);
+            Mix(midGainDb);
+            Mix(midFreqHz);
+            Mix(midQ);
+            Mix(highGainDb);
+            Mix(highFreqHz);
+        }
+        for (int i = 0; i < bands.Count; i++)
+        {
+            var b = bands[i];
+            Mix((float)b.Type);
+            Mix(b.FrequencyHz);
+            Mix(b.GainDb);
+            Mix(b.Q);
+        }
+        return h;
     }
 
     private void Rebuild(int channels, int sampleRate)
@@ -264,96 +288,86 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
         EqBand band, int sampleRate, out float b0, out float b1, out float b2, out float a1, out float a2
     )
     {
-        float freq = Math.Clamp(band.FrequencyHz, 1f, sampleRate * 0.49f);
-        float q = float.IsNaN(band.Q) ? 0.707f : Math.Clamp(band.Q, 0.1f, 10f);
+        float rawFreq = band.FrequencyHz;
+        float rawGain = band.GainDb;
+        float rawQ = band.Q;
+        float freq = float.IsNaN(rawFreq) || float.IsInfinity(rawFreq)
+            ? 1000f
+            : Math.Clamp(rawFreq, 1f, sampleRate * 0.49f);
+        float gainDb = float.IsNaN(rawGain) || float.IsInfinity(rawGain)
+            ? 0f
+            : Math.Clamp(rawGain, -24f, 24f);
+        float q = float.IsNaN(rawQ) || float.IsInfinity(rawQ) ? 0.707f : Math.Clamp(rawQ, 0.1f, 10f);
+
         double w0 = 2.0 * Math.PI * freq / sampleRate;
         double cos = Math.Cos(w0);
         double sin = Math.Sin(w0);
         double alpha = sin / (2.0 * q);
-        double A = Math.Pow(10.0, Math.Clamp(band.GainDb, -24f, 24f) / 40.0);
+        double A = Math.Pow(10.0, gainDb / 40.0);
 
-        double d0, d1, d2;
+        double d0, d1, d2, n0, n1, n2;
         switch (band.Type)
         {
             case EqBandType.LowShelf:
             {
                 double sqrtA = Math.Sqrt(A);
-                d0 = A * ((A + 1) - (A - 1) * cos + 2 * sqrtA * alpha);
-                d1 = 2 * A * ((A - 1) - (A + 1) * cos);
-                d2 = A * ((A + 1) - (A - 1) * cos - 2 * sqrtA * alpha);
-                double n0 = A * ((A + 1) + (A - 1) * cos + 2 * sqrtA * alpha);
-                double n1 = -2 * A * ((A - 1) + (A + 1) * cos);
-                double n2 = A * ((A + 1) + (A - 1) * cos - 2 * sqrtA * alpha);
-                b0 = (float)(n0 / d0);
-                b1 = (float)(n1 / d0);
-                b2 = (float)(n2 / d0);
-                a1 = (float)(d1 / d0);
-                a2 = (float)(d2 / d0);
-                return;
+                n0 = A * ((A + 1) - (A - 1) * cos + 2 * sqrtA * alpha);
+                n1 = 2 * A * ((A - 1) - (A + 1) * cos);
+                n2 = A * ((A + 1) - (A - 1) * cos - 2 * sqrtA * alpha);
+                d0 = (A + 1) + (A - 1) * cos + 2 * sqrtA * alpha;
+                d1 = -2 * ((A - 1) + (A + 1) * cos);
+                d2 = (A + 1) + (A - 1) * cos - 2 * sqrtA * alpha;
+                break;
             }
             case EqBandType.HighShelf:
             {
                 double sqrtA = Math.Sqrt(A);
-                d0 = A * ((A + 1) + (A - 1) * cos + 2 * sqrtA * alpha);
-                d1 = -2 * A * ((A - 1) + (A + 1) * cos);
-                d2 = A * ((A + 1) + (A - 1) * cos - 2 * sqrtA * alpha);
-                double n0 = A * ((A + 1) - (A - 1) * cos + 2 * sqrtA * alpha);
-                double n1 = 2 * A * ((A - 1) - (A + 1) * cos);
-                double n2 = A * ((A + 1) - (A - 1) * cos - 2 * sqrtA * alpha);
-                b0 = (float)(n0 / d0);
-                b1 = (float)(n1 / d0);
-                b2 = (float)(n2 / d0);
-                a1 = (float)(d1 / d0);
-                a2 = (float)(d2 / d0);
-                return;
+                n0 = A * ((A + 1) + (A - 1) * cos + 2 * sqrtA * alpha);
+                n1 = -2 * A * ((A - 1) + (A + 1) * cos);
+                n2 = A * ((A + 1) + (A - 1) * cos - 2 * sqrtA * alpha);
+                d0 = (A + 1) - (A - 1) * cos + 2 * sqrtA * alpha;
+                d1 = 2 * ((A - 1) - (A + 1) * cos);
+                d2 = (A + 1) - (A - 1) * cos - 2 * sqrtA * alpha;
+                break;
             }
             case EqBandType.Peaking:
             {
-                double n0 = 1 + alpha * A;
-                double n1 = -2 * cos;
-                double n2 = 1 - alpha * A;
+                n0 = 1 + alpha * A;
+                n1 = -2 * cos;
+                n2 = 1 - alpha * A;
                 d0 = 1 + alpha / A;
                 d1 = -2 * cos;
                 d2 = 1 - alpha / A;
-                b0 = (float)(n0 / d0);
-                b1 = (float)(n1 / d0);
-                b2 = (float)(n2 / d0);
-                a1 = (float)(d1 / d0);
-                a2 = (float)(d2 / d0);
-                return;
+                break;
             }
             case EqBandType.LowPass:
             {
-                double n0 = (1 - cos) * 0.5;
-                double n1 = 1 - cos;
-                double n2 = (1 - cos) * 0.5;
+                n0 = (1 - cos) * 0.5;
+                n1 = 1 - cos;
+                n2 = (1 - cos) * 0.5;
                 d0 = 1 + alpha;
                 d1 = -2 * cos;
                 d2 = 1 - alpha;
-                b0 = (float)(n0 / d0);
-                b1 = (float)(n1 / d0);
-                b2 = (float)(n2 / d0);
-                a1 = (float)(d1 / d0);
-                a2 = (float)(d2 / d0);
-                return;
+                break;
             }
             case EqBandType.HighPass:
             default:
             {
-                double n0 = (1 + cos) * 0.5;
-                double n1 = -(1 + cos);
-                double n2 = (1 + cos) * 0.5;
+                n0 = (1 + cos) * 0.5;
+                n1 = -(1 + cos);
+                n2 = (1 + cos) * 0.5;
                 d0 = 1 + alpha;
                 d1 = -2 * cos;
                 d2 = 1 - alpha;
-                b0 = (float)(n0 / d0);
-                b1 = (float)(n1 / d0);
-                b2 = (float)(n2 / d0);
-                a1 = (float)(d1 / d0);
-                a2 = (float)(d2 / d0);
-                return;
+                break;
             }
         }
+
+        b0 = (float)(n0 / d0);
+        b1 = (float)(n1 / d0);
+        b2 = (float)(n2 / d0);
+        a1 = (float)(d1 / d0);
+        a2 = (float)(d2 / d0);
     }
 
     private static float ClampGain(float v) => float.IsNaN(v) ? 0f : Math.Clamp(v, -24f, 24f);
@@ -376,7 +390,6 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
             states = [];
             cB0 = cB1 = cB2 = cA1 = cA2 = [];
             bandCount = 0;
-            cachedVersion = -1;
             cachedSampleRate = -1;
             cachedChannels = -1;
         }

@@ -1,7 +1,7 @@
 namespace Line.Framework.Audio.Plugins;
 
 /// <summary>
-/// 变调插件（保持时长、改变音高）：WSOLA（波形相似重叠相加）流式移调器。
+/// 变调插件（保持时长、改变音高）：两阶段流式移调器 —— WSOLA 时间伸缩 + 线性重采样。
 /// <para>
 /// 与 <see cref="SpeedPlugin"/> 的区别：SpeedPlugin 变速同时变调（重采样）；
 /// 本插件不改时长、只改音高（±半音）。两者叠加可「抵消变速变调」：
@@ -9,9 +9,10 @@ namespace Line.Framework.Audio.Plugins;
 /// <c>PitchPlugin(-12)</c> 即可把音高拉回原调（公式 <c>semitones = -12·log2(rate)</c>）。
 /// </para>
 /// <para>
-/// 实现：分析帧长 30ms、50% 重叠的 Hann 窗；每帧按 <c>2^(semitones/12)</c> 的比例
-/// 重采样读取输入，并用互相关在 ±5ms 内搜索最佳对齐位置，使相邻帧重叠部分平滑衔接。
-/// 稳态处理不分配托管内存（环形缓冲预分配）。有约一个分析帧（30ms 量级）的算法延迟。
+/// 实现：分析帧长 30ms、50% 重叠 Hann 窗的 WSOLA 按步长 <c>hop / ratio</c> 读取输入
+/// （时间伸缩 ratio 倍），再用步长 <c>ratio</c> 线性插值重采样回原时长（音高 × ratio），
+/// 两阶段合成后时长不变。WSOLA 的搜索中心是上一帧延续位置，搜索范围覆盖伸缩偏移。
+/// 稳态处理不分配托管内存（环形缓冲与 dry/wet 缓冲预分配）。有约一个分析帧量级的算法延迟。
 /// </para>
 /// </summary>
 public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
@@ -26,24 +27,31 @@ public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
     private int cachedSampleRate = -1;
     private float cachedSemitones = float.NaN;
     private int frameLen; // L
-    private int hopLen; // H = L/2
+    private int hopLen; // H
     private int searchLen; // S
     private float[] window = [];
     private double ratio = 1.0;
+    private double inputHop = 1.0; // 每个 WSOLA 帧推进的输入帧数 = H / ratio
+    private int primeFrames; // 启动预卷：攒够这些输入帧后才开始出声（稳态延迟余量）
 
-    // 环形输入（交错样本，帧取模寻址）
+    // 环形输入（交错样本，绝对帧取模寻址）
     private float[] inRing = [];
     private int inRingFrames;
-    private long inputTotal; // 已喂入的总帧数
+    private long inputTotal;
 
-    // 输出累加环形缓冲
-    private float[] outRing = [];
-    private int outRingFrames;
-    private long outProducedUntil; // 已累加到该绝对帧（不含）
-    private long outConsumePos; // 下一次 Process 从这里取输出
-    private long prevGrainStart; // 上一帧的输入起始帧
-    private long nextOutPos; // 下一帧的输出放置位置（固定 hop 推进）
+    // WSOLA 伸缩后的中间环形缓冲
+    private float[] stRing = [];
+    private int stRingFrames;
+    private long stProducedUntil; // 已累加到该伸缩帧（不含）
+    private long stOutNext; // 下一帧的伸缩时间轴放置位置（按 H 推进）
+    private double stConsumePos; // 重采样读取位置（伸缩时间轴）
     private bool hasGrain;
+    private long prevGrainStart;
+    private long stClearPos; // 伸缩缓冲里已消费可清零到的位置 // 上一 WSOLA 帧在输入时间轴上的起点
+
+    // 复用缓冲（避免音频回调内分配）
+    private float[] wetScratch = [];
+    private float[] dryScratch = [];
 
     public PitchPlugin(float semitones = 0f)
     {
@@ -84,24 +92,28 @@ public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
         float semi = semitones;
         EnsureConfig(channels, sampleRate, semi);
 
-        // 干声副本（mix < 1 时用）
-        float w = mix;
-        float[] dry = null;
-        if (w < 1f)
-        {
-            dry = new float[frames * channels];
-            samples.Slice(0, frames * channels).CopyTo(dry);
-        }
-
-        // 音高为 0：直通（保持状态推进以免切换时爆音 —— 直接清空累积状态即可）
+        // 音高为 0：直通
         if (Math.Abs(semi) < 0.001f)
         {
             ResetState();
             return;
         }
 
+        int total = frames * channels;
+        if (wetScratch.Length < total)
+        {
+            wetScratch = new float[total];
+            if (mix < 1f)
+                dryScratch = new float[total];
+        }
+        if (mix < 1f && dryScratch.Length < total)
+            dryScratch = new float[total];
+
+        float w = mix;
+        if (w < 1f)
+            samples.Slice(0, total).CopyTo(dryScratch);
+
         // 1) 输入写入环形缓冲
-        int needCapacity = (int)Math.Ceiling(frameLen * Math.Max(ratio, 1.0)) + searchLen + 64;
         for (int f = 0; f < frames; f++)
         {
             long pos = inputTotal + f;
@@ -112,38 +124,62 @@ public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
         }
         inputTotal += frames;
 
-        // 2) 尽量生成分析帧
-        TryGenerateGrains(channels);
-
-        // 3) 从输出环形缓冲取 frames 帧
-        float[] wet = new float[frames * channels];
+        // 2) 生成输出帧：对每一帧先从伸缩缓冲按 ratio 读取，不够时先补 WSOLA 帧
+        int produced = 0;
         for (int f = 0; f < frames; f++)
         {
-            long pos = outConsumePos + f;
-            if (pos < outProducedUntil)
+            // 启动预卷：攒够输入才开始出声（这段输出静音，不推进读取位置）
+            if (inputTotal < primeFrames)
+                continue;
+            long i0 = (long)Math.Floor(stConsumePos);
+            // 下一帧 WSOLA 粒度的输出起点是「上一帧起点 + H」，必须提前到消费点之前
+            // 生成（否则它的前半段会落在已消费已清零的区域里）。
+            if (stProducedUntil <= i0 + 1 + hopLen)
             {
-                int slot = (int)(pos % outRingFrames) * channels;
-                int dst = f * channels;
-                for (int c = 0; c < channels; c++)
+                EnsureStretchUntil(i0 + 1 + hopLen, channels);
+                if (stProducedUntil <= i0 + 1)
                 {
-                    wet[dst + c] = outRing[slot + c];
-                    outRing[slot + c] = 0f; // 消费后清零，供后续帧复用
+                    // 启动预卷阶段：这一帧还没有可读数据，输出静音但不推进读取位置
+                    // （避免丢失数据；延迟恒定在约一个分析帧）。
+                    continue;
                 }
             }
-            // 还没产生的部分保持 0（启动预卷期间的静音）
-        }
-        outConsumePos += frames;
+            float frac = (float)(stConsumePos - i0);
+            int dst = produced * channels;
+            int s0 = (int)(i0 % stRingFrames) * channels;
+            int s1 = (int)((i0 + 1) % stRingFrames) * channels;
+            for (int c = 0; c < channels; c++)
+            {
+                float a = stRing[s0 + c];
+                float b = stRing[s1 + c];
+                wetScratch[dst + c] = a + (b - a) * frac;
+            }
+            stConsumePos += ratio;
+            produced++;
 
-        // 4) 写回（干湿混合）
-        if (dry == null)
+            // 消费过的伸缩帧清零，供后续粒度复用（保留当前插值读取所需的两帧）
+            long clearTo = (long)Math.Floor(stConsumePos);
+            while (stClearPos < clearTo)
+            {
+                int cs = (int)(stClearPos % stRingFrames) * channels;
+                for (int c = 0; c < channels; c++)
+                    stRing[cs + c] = 0f;
+                stClearPos++;
+            }
+        }
+
+        // 3) 写回
+        if (w >= 1f)
         {
-            wet.AsSpan().CopyTo(samples);
+            wetScratch.AsSpan(0, produced * channels).CopyTo(samples);
+            samples.Slice(produced * channels, total - produced * channels).Clear();
         }
         else
         {
-            int total = frames * channels;
-            for (int i = 0; i < total; i++)
-                samples[i] = dry[i] * (1f - w) + wet[i] * w;
+            for (int i = 0; i < produced * channels; i++)
+                samples[i] = dryScratch[i] * (1f - w) + wetScratch[i] * w;
+            for (int i = produced * channels; i < total; i++)
+                samples[i] = dryScratch[i] * (1f - w);
         }
     }
 
@@ -156,41 +192,46 @@ public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
         )
             return;
 
-        bool sameRate = cachedChannels == channels && cachedSampleRate == sampleRate;
         cachedChannels = channels;
         cachedSampleRate = sampleRate;
         cachedSemitones = semi;
         ratio = Math.Pow(2.0, semi / 12.0);
 
-        // 帧长约 30ms，取偶数；hop = L/2
         int l = Math.Max(64, (int)Math.Round(sampleRate * 0.03));
         l += l & 1;
         frameLen = l;
         hopLen = l / 2;
+        // 搜索范围保持固定小窗口（±5ms）：只用于相位微调。不能大到覆盖
+        // |H - H/ratio|，否则周期信号会直接对齐到「上一帧的自然延续」，
+        // 使实际输入跳距退化成 H（丢失时间伸缩，再被重采样加速成削波/断续）。
+        inputHop = hopLen / ratio;
         searchLen = Math.Max(16, (int)Math.Round(sampleRate * 0.005));
 
         window = new float[frameLen];
         for (int i = 0; i < frameLen; i++)
             window[i] = 0.5f * (1f - MathF.Cos(2f * MathF.PI * i / frameLen));
 
-        // 输入环形缓冲：容量取 2 的幂，至少容纳 2 倍最大分析读取窗口
-        int maxSpan = (int)Math.Ceiling(frameLen * Math.Max(ratio, 1.0)) + searchLen * 2 + 256;
-        inRingFrames = NextPow2(maxSpan * 2);
+        // 预卷输入帧数：覆盖 WSOLA 分析窗口 + 搜索范围 + 预取余量（考虑降调时
+        // 每个 WSOLA 帧推进 1/ratio 倍输入）。攒够后才开始消费，避免块粒度上的周期性欠载。
+        primeFrames =
+            frameLen
+            + searchLen * 2
+            + (int)Math.Ceiling(hopLen / Math.Min(ratio, 1.0)) * 2
+            + 2048;
+
+        // 输入环形缓冲：至少容纳 2 倍（分析帧 + 搜索范围）
+        int maxInputSpan = frameLen + searchLen * 2 + (int)Math.Ceiling(inputHop) + 4096;
+        inRingFrames = NextPow2(maxInputSpan * 2);
         inRing = new float[inRingFrames * channels];
 
-        int outSpan = frameLen + 4096;
-        outRingFrames = NextPow2(outSpan * 2);
-        outRing = new float[outRingFrames * channels];
+        // 伸缩缓冲：重采样读取速度最大为 ratio（max 4），需要容纳 2 倍读取窗口
+        int maxStretchSpan = frameLen + (int)Math.Ceiling(hopLen * Math.Max(ratio, 1.0)) * 2 + 256;
+        stRingFrames = NextPow2(maxStretchSpan * 2);
+        stRing = new float[stRingFrames * channels];
 
-        // 采样率/声道数变了才重置时间轴；只是 Semitones 变化时保持连续
-        if (!sameRate)
-            ResetState();
-        else
-        {
-            // 重新对齐：从当前输入位置继续
-            prevGrainStart = inputTotal - Math.Min(inputTotal, frameLen);
-            hasGrain = false;
-        }
+        // 缓冲重建后绝对时间轴必须一起重置（否则旧 inputTotal 会让新缓冲里的
+        // 所有帧位置都落在窗口之外，表现是改半音后永久静音）。
+        ResetState();
     }
 
     private static int NextPow2(int v)
@@ -204,13 +245,14 @@ public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
     private void ResetState()
     {
         Array.Clear(inRing);
-        Array.Clear(outRing);
+        Array.Clear(stRing);
         inputTotal = 0;
-        outProducedUntil = 0;
-        outConsumePos = 0;
-        nextOutPos = 0;
-        prevGrainStart = 0;
+        stProducedUntil = 0;
+        stOutNext = 0;
+        stConsumePos = 0;
         hasGrain = false;
+        prevGrainStart = 0;
+        stClearPos = 0;
     }
 
     private float ReadInput(long frame, int channel, int channels)
@@ -221,40 +263,42 @@ public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
         return inRing[slot];
     }
 
-    private double ReadInputInterpolated(double frame, int channel, int channels)
+    /// <summary>读取位置是否仍在输入环形缓冲的有效窗口内（没被写指针覆盖）。</summary>
+    private bool IsInputAvailable(long frame)
     {
-        long i0 = (long)Math.Floor(frame);
-        float a = ReadInput(i0, channel, channels);
-        float b = ReadInput(i0 + 1, channel, channels);
-        double frac = frame - i0;
-        return a + (b - a) * frac;
+        return frame >= 0 && frame + 2 < inputTotal && inputTotal - frame < inRingFrames - 4;
     }
 
-    /// <summary>在 ring 里读取过会被覆盖的旧数据吗？只要写入总帧数 - 读取位置 &lt; 容量就安全。</summary>
-    private bool IsAvailable(double frame)
-    {
-        return frame + 2 < inputTotal && inputTotal - frame < inRingFrames - 4;
-    }
-
-    private void TryGenerateGrains(int channels)
+    /// <summary>
+    /// 按需生成 WSOLA 帧直到伸缩缓冲覆盖 <paramref name="neededFrame"/>。
+    /// 只在消费点附近生成（不做无界预取），这样输入环形缓冲只需容纳
+    /// 一个分析窗口 + 搜索范围 + 一个输入 hop 的积压。
+    /// </summary>
+    private void EnsureStretchUntil(long neededFrame, int channels)
     {
         int safety = 0;
-        while (safety++ < 4096)
+        while (stProducedUntil <= neededFrame && safety++ < 8)
         {
-            long target = hasGrain ? prevGrainStart + hopLen : 0;
-            // 需要的输入：候选帧窗口 + 参考对齐段
-            double readEnd = target + frameLen * ratio + 2;
-            double refEnd = hasGrain ? prevGrainStart + hopLen * ratio + 256 + 2 : 0;
-            if (!IsAvailable(Math.Max(readEnd, refEnd)))
-                break;
+            // 名义目标位置由伸缩输出时间轴直接换算（stOutNext / ratio），
+            // 不用上一帧对齐后的起点累加 —— 否则每帧 ±search 的对齐偏移会累计成
+            // 时间轴漂移（有效伸缩比偏掉、最终周期性欠载/音高错误）。
+            long target = (long)Math.Round(stOutNext / ratio);
+
+            // 候选搜索范围里至少 target 本身要完整可读
+            if (!IsInputAvailable(target + frameLen + searchLen + 2))
+                return;
 
             long start = target;
             if (hasGrain)
             {
-                // WSOLA 对齐：参考点是上一帧在 H 输出处的输入内容
-                double refPos = prevGrainStart + hopLen * ratio;
+                // 上一帧的「自然延续」：上一帧输出偏移 H 处对应的输入位置（1:1 读取）
+                long refPos = prevGrainStart + hopLen;
                 start = FindBestAlignment(target, refPos, channels);
+                if (!IsInputAvailable(start + frameLen + 2))
+                    return;
             }
+            else if (!IsInputAvailable(start + frameLen + 2))
+                return;
 
             GenerateGrain(start, channels);
             prevGrainStart = start;
@@ -262,24 +306,24 @@ public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
         }
     }
 
-    private long FindBestAlignment(long target, double refPos, int channels)
+    private long FindBestAlignment(long target, long refPos, int channels)
     {
-        int compareLen = Math.Min(hopLen, Math.Max(32, (int)(hopLen * Math.Min(ratio, 1.0))));
+        int compareLen = Math.Min(hopLen, 256);
         double bestScore = double.NegativeInfinity;
         long best = target;
-        // 搜索范围 ±searchLen，步长 2 帧（足够且省算力）
         for (int d = -searchLen; d <= searchLen; d += 2)
         {
             long cand = target + d;
-            if (cand < 0)
+            if (cand < 0 || !IsInputAvailable(cand + compareLen + 2))
                 continue;
-            if (!IsAvailable(cand + compareLen + 1) || !IsAvailable(refPos + compareLen + 1))
+            if (!IsInputAvailable(refPos + compareLen + 2))
                 continue;
 
-            double dot = 0, energy = 0;
+            double dot = 0,
+                energy = 0;
             for (int i = 0; i < compareLen; i += 2)
             {
-                double r = ReadInputInterpolated(refPos + i, 0, channels);
+                double r = ReadInput(refPos + i, 0, channels);
                 double c = ReadInput(cand + i, 0, channels);
                 dot += r * c;
                 energy += c * c;
@@ -296,23 +340,18 @@ public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
 
     private void GenerateGrain(long start, int channels)
     {
-        // 输出放置位置固定按 hop 推进（时间轴不随对齐搜索抖动）
-        long outStart = nextOutPos;
-        nextOutPos += hopLen;
-        if (outStart + frameLen > outProducedUntil)
-            outProducedUntil = outStart + frameLen;
+        long outStart = stOutNext;
+        stOutNext += hopLen;
+        if (outStart + frameLen > stProducedUntil)
+            stProducedUntil = outStart + frameLen;
 
         for (int i = 0; i < frameLen; i++)
         {
-            double srcPos = start + i * ratio;
             float wi = window[i];
-            long outPos = outStart + i;
-            int slot = (int)(outPos % outRingFrames) * channels;
+            int srcSlot = (int)((start + i) % inRingFrames) * channels;
+            int dstSlot = (int)((outStart + i) % stRingFrames) * channels;
             for (int c = 0; c < channels; c++)
-            {
-                float v = (float)ReadInputInterpolated(srcPos, c, channels);
-                outRing[slot + c] += v * wi;
-            }
+                stRing[dstSlot + c] += inRing[srcSlot + c] * wi;
         }
     }
 
@@ -321,9 +360,11 @@ public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
         lock (_lock)
         {
             inRing = [];
-            outRing = [];
+            stRing = [];
             window = [];
-            inRingFrames = outRingFrames = 0;
+            wetScratch = [];
+            dryScratch = [];
+            inRingFrames = stRingFrames = 0;
             cachedChannels = -1;
             cachedSampleRate = -1;
         }
