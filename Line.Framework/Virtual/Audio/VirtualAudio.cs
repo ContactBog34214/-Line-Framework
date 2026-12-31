@@ -101,6 +101,8 @@ public sealed class VirtualAudio : IAudio
                         throw new NotSupportedException("流式 Channel 只能定位到已缓冲的位置。");
                     positionFrames = frames;
                 }
+                // 立即上报新位置：显式 seek 后、下次混音前，别的实例不能把目标位置的帧卸掉
+                channel.ReportPosition(this, positionFrames);
             }
         }
     }
@@ -463,6 +465,17 @@ public sealed class VirtualAudio : IAudio
         if (rendered == 0)
         {
             Array.Clear(peaks);
+            if (!channel.IsComplete)
+            {
+                // 欠载（流暂时没数据）：本块输出静音，分析窗口必须跟着推进/清零，
+                // 否则 GetInstantDb / GetFrequencyDb 会一直报最后一次非静音信号。
+                PushSilenceWindows(frames, srcCh);
+            }
+            else
+            {
+                // 已到末尾/没有可播数据：窗口记为静音
+                ClearWindows();
+            }
             if (ended)
                 RaiseEnded();
             return;
@@ -555,6 +568,24 @@ public sealed class VirtualAudio : IAudio
 
         if (ended)
             RaiseEnded();
+    }
+
+    private void PushSilenceWindows(int frames, int channels)
+    {
+        if (frames <= 0 || rawWindow == null)
+            return;
+        int start = windowWrite;
+        for (int f = 0; f < frames; f++)
+        {
+            int idx = (start + f) % SpectrumWindowFrames;
+            for (int c = 0; c < channels; c++)
+            {
+                rawWindow[c][idx] = 0f;
+                processedWindow[c][idx] = 0f;
+            }
+        }
+        windowWrite = (start + frames) % SpectrumWindowFrames;
+        windowFill = Math.Min(SpectrumWindowFrames, windowFill + frames);
     }
 
     private static void PushWindowAt(float[][] window, float[] data, int frames, int channels, int startWrite)

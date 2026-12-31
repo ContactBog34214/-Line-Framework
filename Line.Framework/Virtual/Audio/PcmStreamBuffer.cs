@@ -156,12 +156,15 @@ public sealed class PcmStreamBuffer
             if (frame <= baseFrame)
                 return;
 
-            int drop = (int)Math.Min(frame - baseFrame, dataFrames);
-            if (drop <= 0)
-            {
-                baseFrame = frame; // 窗口本来就已经空了
+            // 卸载目标不能越过已缓冲的数据末尾（例如欠载期间位置被高倍速推得很远时）：
+            // 否则 BufferedFrames = baseFrame + dataFrames 会虚报未读帧，时间轴错位。
+            long bufferedEnd = baseFrame + dataFrames;
+            if (frame > bufferedEnd)
+                frame = bufferedEnd;
+            if (frame <= baseFrame)
                 return;
-            }
+
+            int drop = (int)(frame - baseFrame);
 
             int activeSamples = (dataFrames - drop) * channelCount;
             if (activeSamples > 0)
