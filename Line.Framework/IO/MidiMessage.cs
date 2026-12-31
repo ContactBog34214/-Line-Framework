@@ -89,6 +89,9 @@ public sealed class MidiStreamParser
         {
             // 新的状态字节：丢弃上一条不完整的消息
             pending.Clear();
+            // 系统公共/专有消息会取消 running status（实时字节在更上面已提前返回）
+            if (b >= 0xF0)
+                runningStatus = 0;
 
             if (b == 0xF0)
             {

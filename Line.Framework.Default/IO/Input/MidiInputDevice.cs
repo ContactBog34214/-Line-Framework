@@ -19,8 +19,7 @@ public sealed class MidiInputDevice : IDisposable
     private readonly IWindow window;
     private readonly int deviceId;
     private readonly string name;
-    private readonly string eventWindowFallback;
-    private readonly Thread thread;
+    private Thread thread;
     private readonly MidiStreamParser parser = new();
 
     private volatile bool running;
@@ -28,6 +27,12 @@ public sealed class MidiInputDevice : IDisposable
 
     /// <summary>是否拥有并释放传入的流。</summary>
     public bool OwnsStream { get; init; } = true;
+
+    /// <summary>
+    /// 取消阻塞中的 <c>Read</c> 的回调（例如关闭管道写端、设置设备超时）。
+    /// 不提供时 <see cref="Stop"/> 在等待超时后会直接关闭流来解除阻塞。
+    /// </summary>
+    public Action CancelRead { get; init; }
 
     public int DeviceId => deviceId;
 
@@ -40,14 +45,9 @@ public sealed class MidiInputDevice : IDisposable
         this.window = window;
         this.deviceId = deviceId;
         this.name = name ?? "MIDI";
-        thread = new Thread(Loop)
-        {
-            IsBackground = true,
-            Name = $"MidiInput[{name ?? "MIDI"}]",
-        };
     }
 
-    /// <summary>开始后台读取线程。</summary>
+    /// <summary>开始后台读取线程（每次 Start 创建新线程，可在 Stop 后重新 Start）。</summary>
     public void Start()
     {
         if (disposed)
@@ -55,53 +55,88 @@ public sealed class MidiInputDevice : IDisposable
         if (running)
             return;
         running = true;
+        thread = new Thread(Loop)
+        {
+            IsBackground = true,
+            Name = $"MidiInput[{name ?? "MIDI"}]",
+        };
         thread.Start();
     }
 
-    /// <summary>停止读取（可再次 Start）。</summary>
+    /// <summary>
+    /// 停止读取。可再次 <see cref="Start"/>；若读取正阻塞在 <c>Read</c> 上，
+    /// 先调用 <see cref="CancelRead"/>，等待超时后直接关闭流以解除阻塞
+    /// （此时流不可再用，之后 Start 会立即遇到 EOF 退出）。
+    /// </summary>
     public void Stop()
     {
         running = false;
-        if (thread.IsAlive && Thread.CurrentThread != thread)
-            thread.Join(500);
+        var t = thread;
+        thread = null;
+        if (t == null || Thread.CurrentThread == t)
+            return;
+        if (t.Join(300))
+            return;
+        try
+        {
+            CancelRead?.Invoke();
+        }
+        catch
+        {
+            // 忽略回调异常
+        }
+        if (t.Join(500))
+            return;
+        // 阻塞在 Read 里：关闭流解除阻塞（对管道/设备节点是唯一通用办法）
+        try
+        {
+            stream.Dispose();
+        }
+        catch { }
+        t.Join(500);
     }
 
     private void Loop()
     {
         byte[] buffer = new byte[256];
-        while (running && !disposed)
+        try
         {
-            int read;
-            try
+            while (running && !disposed)
             {
-                read = stream.Read(buffer, 0, buffer.Length);
-            }
-            catch
-            {
-                break;
-            }
-
-            if (read <= 0)
-            {
-                // 流暂时没有数据：短睡避免忙等；流结束（CanSeek 且到末尾）则退出
-                if (stream.CanSeek && stream.Position >= stream.Length)
+                int read;
+                try
+                {
+                    read = stream.Read(buffer, 0, buffer.Length);
+                }
+                catch
+                {
                     break;
-                Thread.Sleep(5);
-                continue;
-            }
+                }
 
-            var messages = parser.Feed(buffer.AsSpan(0, read));
-            foreach (var m in messages)
-            {
-                var evt = MidiStreamParser.ToEvent(
-                    window,
-                    TimeSpan.FromMilliseconds(Environment.TickCount64),
-                    deviceId,
-                    name,
-                    m
-                );
-                manager?.TryDispatch(evt);
+                // 读取返回 0：按 Stream 契约即 EOF（管道/网络流关闭后也会返回 0）。
+                // 在派发前再检查一次 running，避免 Stop 之后仍投递旧数据。
+                if (!running || disposed || read <= 0)
+                    break;
+
+                var messages = parser.Feed(buffer.AsSpan(0, read));
+                if (!running || disposed)
+                    break;
+                foreach (var m in messages)
+                {
+                    var evt = MidiStreamParser.ToEvent(
+                        window,
+                        TimeSpan.FromMilliseconds(Environment.TickCount64),
+                        deviceId,
+                        name,
+                        m
+                    );
+                    manager?.TryDispatch(evt);
+                }
             }
+        }
+        finally
+        {
+            running = false;
         }
     }
 
@@ -110,9 +145,7 @@ public sealed class MidiInputDevice : IDisposable
         if (disposed)
             return;
         disposed = true;
-        running = false;
-        if (thread.IsAlive && Thread.CurrentThread != thread)
-            thread.Join(500);
+        Stop();
         if (OwnsStream)
         {
             try { stream.Dispose(); } catch { }

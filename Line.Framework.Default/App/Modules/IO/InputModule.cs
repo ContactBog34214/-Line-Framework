@@ -1,4 +1,5 @@
 using System.Numerics;
+using Line.Framework.Default.Graphics.SDL3;
 using Line.Framework.Default.IO;
 using Line.Framework.Default.IO.Input;
 using Line.Framework.IO;
@@ -265,6 +266,8 @@ namespace Line.Framework.Default.App.Modules.IO
             StopEventThread();
             if (ownsPeripheralSubsystem)
             {
+                // 关掉本模块为连接事件打开的句柄，再归还子系统引用
+                SDL3DeviceTracker.CloseAll();
                 SDL3.SDL.QuitSubSystem(SDL3.SDL.InitFlags.Gamepad | SDL3.SDL.InitFlags.Joystick);
                 ownsPeripheralSubsystem = false;
             }

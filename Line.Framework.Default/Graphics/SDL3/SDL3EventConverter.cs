@@ -201,19 +201,9 @@ internal static class SDL3EventConverter
                 evt.GAxis.Value / 32767f
             ),
 
-            SDL.EventType.GamepadAdded => GamepadEvent.Connected(
-                window,
-                time,
-                (int)evt.GDevice.Which,
-                SafeGamepadName(evt.GDevice.Which)
-            ),
+            SDL.EventType.GamepadAdded => HandleGamepadAdded(window, time, evt),
 
-            SDL.EventType.GamepadRemoved => GamepadEvent.Disconnected(
-                window,
-                time,
-                (int)evt.GDevice.Which,
-                SafeGamepadName(evt.GDevice.Which)
-            ),
+            SDL.EventType.GamepadRemoved => HandleGamepadRemoved(window, time, evt),
 
             // ---- Joystick（原始设备） ----
             SDL.EventType.JoystickButtonDown => JoystickEvent.ButtonChanged(
@@ -248,19 +238,9 @@ internal static class SDL3EventConverter
                 ToHatDirection(evt.JHat.Value)
             ),
 
-            SDL.EventType.JoystickAdded => JoystickEvent.Connected(
-                window,
-                time,
-                (int)evt.JDevice.Which,
-                SafeJoystickName(evt.JDevice.Which)
-            ),
+            SDL.EventType.JoystickAdded => HandleJoystickAdded(window, time, evt),
 
-            SDL.EventType.JoystickRemoved => JoystickEvent.Disconnected(
-                window,
-                time,
-                (int)evt.JDevice.Which,
-                SafeJoystickName(evt.JDevice.Which)
-            ),
+            SDL.EventType.JoystickRemoved => HandleJoystickRemoved(window, time, evt),
 
             SDL.EventType.WindowCloseRequested => new WindowCloseEvent(window, time),
 
@@ -378,6 +358,37 @@ internal static class SDL3EventConverter
     {
         var size = window?.Size ?? Vector2.Zero;
         return new Vector2(x * size.X, y * size.Y);
+    }
+
+    // 连接/断开时同时维护 SDL 设备句柄：没有打开过的设备不会产生按钮/轴事件。
+    private static GamepadEvent HandleGamepadAdded(IWindow window, TimeSpan time, SDL.Event evt)
+    {
+        uint which = evt.GDevice.Which;
+        SDL3DeviceTracker.OpenGamepad(which);
+        return GamepadEvent.Connected(window, time, (int)which, SafeGamepadName(which));
+    }
+
+    private static GamepadEvent HandleGamepadRemoved(IWindow window, TimeSpan time, SDL.Event evt)
+    {
+        uint which = evt.GDevice.Which;
+        string name = SafeGamepadName(which);
+        SDL3DeviceTracker.CloseGamepad(which);
+        return GamepadEvent.Disconnected(window, time, (int)which, name);
+    }
+
+    private static JoystickEvent HandleJoystickAdded(IWindow window, TimeSpan time, SDL.Event evt)
+    {
+        uint which = evt.JDevice.Which;
+        SDL3DeviceTracker.OpenJoystick(which);
+        return JoystickEvent.Connected(window, time, (int)which, SafeJoystickName(which));
+    }
+
+    private static JoystickEvent HandleJoystickRemoved(IWindow window, TimeSpan time, SDL.Event evt)
+    {
+        uint which = evt.JDevice.Which;
+        string name = SafeJoystickName(which);
+        SDL3DeviceTracker.CloseJoystick(which);
+        return JoystickEvent.Disconnected(window, time, (int)which, name);
     }
 
     private static string SafeGamepadName(uint which)

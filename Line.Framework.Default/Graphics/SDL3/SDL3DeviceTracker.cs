@@ -1,0 +1,109 @@
+using SDL3;
+
+namespace Line.Framework.Default.Graphics.SDL3;
+
+/// <summary>
+/// SDL 外设句柄跟踪：SDL 只有打开过的 gamepad/joystick 才会产生按钮/轴事件，
+/// 所以收到 Added 事件时必须调用 <c>SDL_OpenGamepad</c>/<c>SDL_OpenJoystick</c>，
+/// Removed 时关闭对应句柄。
+/// </summary>
+internal static class SDL3DeviceTracker
+{
+    private static readonly Lock Gate = new();
+    private static readonly Dictionary<uint, nint> Gamepads = [];
+    private static readonly Dictionary<uint, nint> Joysticks = [];
+
+    public static void OpenGamepad(uint which)
+    {
+        lock (Gate)
+        {
+            if (Gamepads.ContainsKey(which))
+                return;
+            nint handle = 0;
+            try
+            {
+                handle = SDL.OpenGamepad(which);
+            }
+            catch
+            {
+                handle = 0;
+            }
+            if (handle != 0)
+                Gamepads[which] = handle;
+        }
+    }
+
+    public static void CloseGamepad(uint which)
+    {
+        nint handle;
+        lock (Gate)
+        {
+            if (!Gamepads.Remove(which, out handle))
+                return;
+        }
+        try
+        {
+            if (handle != 0)
+                SDL.CloseGamepad(handle);
+        }
+        catch { }
+    }
+
+    public static void OpenJoystick(uint which)
+    {
+        lock (Gate)
+        {
+            if (Joysticks.ContainsKey(which))
+                return;
+            nint handle = 0;
+            try
+            {
+                handle = SDL.OpenJoystick(which);
+            }
+            catch
+            {
+                handle = 0;
+            }
+            if (handle != 0)
+                Joysticks[which] = handle;
+        }
+    }
+
+    public static void CloseJoystick(uint which)
+    {
+        nint handle;
+        lock (Gate)
+        {
+            if (!Joysticks.Remove(which, out handle))
+                return;
+        }
+        try
+        {
+            if (handle != 0)
+                SDL.CloseJoystick(handle);
+        }
+        catch { }
+    }
+
+    /// <summary>关闭所有由本跟踪器打开的句柄（模块卸载时调用）。</summary>
+    public static void CloseAll()
+    {
+        List<nint> gamepads;
+        List<nint> joysticks;
+        lock (Gate)
+        {
+            gamepads = [.. Gamepads.Values];
+            joysticks = [.. Joysticks.Values];
+            Gamepads.Clear();
+            Joysticks.Clear();
+        }
+        foreach (var h in gamepads)
+        {
+            try { if (h != 0) SDL.CloseGamepad(h); } catch { }
+        }
+        foreach (var h in joysticks)
+        {
+            try { if (h != 0) SDL.CloseJoystick(h); } catch { }
+        }
+    }
+}
