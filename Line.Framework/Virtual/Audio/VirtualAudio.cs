@@ -28,6 +28,13 @@ public sealed class VirtualAudio : IAudio
     private readonly float[] peaks;
     private float[] scratch = [];
 
+    // 最近窗口（用于瞬时 dB 与频点 dB）：原始（插件/音量之前）与处理后两份。
+    private const int SpectrumWindowFrames = 2048;
+    private readonly float[][] rawWindow;
+    private readonly float[][] processedWindow;
+    private int windowWrite;
+    private int windowFill;
+
     private double positionFrames;
     private PlayState state = PlayState.Stopped;
     private bool disposed;
@@ -81,12 +88,21 @@ public sealed class VirtualAudio : IAudio
                 }
                 else
                 {
-                    if (frames < 0)
-                        frames = 0;
+                    // 流式 Channel 只能定位到当前缓冲窗口 [BaseFrame, BufferedFrames] 内；
+                    // 已被自动卸载的历史帧不可回放。
+                    if (frames < channel.BaseFrame)
+                    {
+                        if (frames < 0 && channel.BaseFrame == 0)
+                            frames = 0;
+                        else
+                            throw new NotSupportedException("流式 Channel 的这段历史已被卸载，无法定位。");
+                    }
                     if (frames > channel.BufferedFrames)
                         throw new NotSupportedException("流式 Channel 只能定位到已缓冲的位置。");
                     positionFrames = frames;
                 }
+                // 立即上报新位置：显式 seek 后、下次混音前，别的实例不能把目标位置的帧卸掉
+                channel.ReportPosition(this, positionFrames);
             }
         }
     }
@@ -144,6 +160,76 @@ public sealed class VirtualAudio : IAudio
         }
     }
 
+    public float GetInstantDb(bool includeEffects = false)
+    {
+        lock (system.Sync)
+        {
+            int fill = windowFill;
+            if (fill <= 0)
+                return system.MinDb;
+            var windows = includeEffects ? processedWindow : rawWindow;
+            double sum = 0;
+            int channels = windows.Length;
+            for (int c = 0; c < channels; c++)
+            {
+                float[] w = windows[c];
+                for (int i = 0; i < fill; i++)
+                {
+                    int idx = (windowWrite - fill + i + SpectrumWindowFrames * 2) % SpectrumWindowFrames;
+                    float v = w[idx];
+                    sum += v * v;
+                }
+            }
+            double rms = Math.Sqrt(sum / Math.Max(1, fill * channels));
+            return AudioMath.LinearToDb((float)rms, system.MinDb);
+        }
+    }
+
+    public float GetFrequencyDb(float frequencyHz, bool includeEffects = false)
+    {
+        lock (system.Sync)
+        {
+            int fill = windowFill;
+            // 窗口在 MixInto 里按输出帧率采集（scratch 已重采样到 outSampleRate），
+            // 频率分析必须用输出采样率，而不是源 Channel 的采样率。
+            int sr = output.SampleRate;
+            if (fill <= 0 || frequencyHz <= 0f || sr <= 0 || frequencyHz >= sr * 0.5f)
+                return system.MinDb;
+
+            var windows = includeEffects ? processedWindow : rawWindow;
+            double w0 = 2.0 * Math.PI * frequencyHz / sr;
+            double coeff = 2.0 * Math.Cos(w0);
+
+            // Hann 窗及其相干增益
+            int n = Math.Min(fill, SpectrumWindowFrames);
+            double windowSum = 0;
+            double maxAmp = 0;
+            int start = windowWrite - n;
+            for (int c = 0; c < windows.Length; c++)
+            {
+                float[] w = windows[c];
+                double s1 = 0, s2 = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    int idx = (start + i + SpectrumWindowFrames * 2) % SpectrumWindowFrames;
+                    double hann = 0.5 * (1.0 - Math.Cos(2.0 * Math.PI * i / Math.Max(1, n - 1)));
+                    double x = w[idx] * hann;
+                    double s0 = x + coeff * s1 - s2;
+                    s2 = s1;
+                    s1 = s0;
+                }
+                double power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
+                double mag = Math.Sqrt(Math.Max(0.0, power));
+                if (windowSum == 0)
+                    windowSum = 0.5 * n; // Hann 窗的系数和（近似）
+                double amp = mag / (windowSum * 0.5); // 单边幅度归一化
+                if (amp > maxAmp)
+                    maxAmp = amp;
+            }
+            return AudioMath.LinearToDb((float)maxAmp, system.MinDb);
+        }
+    }
+
     public event Action<IAudio> Ended;
 
     public IReadOnlyList<IAudioPlugin> Plugins
@@ -155,7 +241,8 @@ public sealed class VirtualAudio : IAudio
         }
     }
 
-    internal bool IsDisposed => disposed;
+    /// <summary>是否已释放（Channel 的活跃位置表据此清掉自己）。</summary>
+    public bool IsDisposed => disposed;
 
     internal VirtualAudio(SoftwareAudioSystem system, IPcmChannelSource channel,
         VirtualAudioOutput output, VirtualAudioGroup group)
@@ -165,6 +252,15 @@ public sealed class VirtualAudio : IAudio
         this.output = output;
         this.group = group;
         peaks = new float[channel.ChannelCount];
+        rawWindow = new float[channel.ChannelCount][];
+        processedWindow = new float[channel.ChannelCount][];
+        for (int c = 0; c < channel.ChannelCount; c++)
+        {
+            rawWindow[c] = new float[SpectrumWindowFrames];
+            processedWindow[c] = new float[SpectrumWindowFrames];
+        }
+        // 流式 Channel 已卸载的历史不可回放：新实例从当前窗口起点开始。
+        positionFrames = channel.BaseFrame;
     }
 
     public void Play(bool restart = false)
@@ -174,12 +270,14 @@ public sealed class VirtualAudio : IAudio
             if (disposed)
                 throw new ObjectDisposedException(nameof(IAudio));
 
-            int total = channel.BufferedFrames;
+            long total = channel.BufferedFrames;
             if (restart)
-                positionFrames = 0;
+                positionFrames = channel.BaseFrame;
             else if (!Loop.Value && channel.IsComplete && total > 0 && positionFrames >= total)
-                positionFrames = 0;
+                positionFrames = channel.BaseFrame;
 
+            // 从头/自然播完后复位也立即上报，避免被其它实例的卸载越过重启点
+            channel.ReportPosition(this, positionFrames);
             state = PlayState.Playing;
         }
     }
@@ -202,8 +300,10 @@ public sealed class VirtualAudio : IAudio
             if (disposed)
                 return;
             state = PlayState.Stopped;
-            positionFrames = 0;
+            positionFrames = channel.BaseFrame;
+            channel.ReportPosition(this, positionFrames);
             Array.Clear(peaks);
+            ClearWindows();
         }
     }
 
@@ -256,6 +356,7 @@ public sealed class VirtualAudio : IAudio
             state = PlayState.Stopped;
             outputWriter = null;
             Array.Clear(peaks);
+            ClearWindows();
             group?.RemoveAudio(this);
             group = null;
             foreach (var p in plugins)
@@ -276,6 +377,9 @@ public sealed class VirtualAudio : IAudio
         if (disposed || state != PlayState.Playing)
         {
             Array.Clear(peaks);
+            // 暂停/停止后实例输出静音：分析窗口也要清掉，否则瞬时/频点 dB 会一直报最后的信号。
+            if (windowFill > 0)
+                ClearWindows();
             return;
         }
 
@@ -318,7 +422,7 @@ public sealed class VirtualAudio : IAudio
         int i = 0;
         while (i < frames)
         {
-            int idx = (int)Math.Floor(positionFrames);
+            long idx = (long)Math.Floor(positionFrames);
             // 需要第 idx 帧及（插值用的）下一帧；流式数据不够时按需从流里读。
             bool hasFrame = channel.EnsureFrame(idx);
             if (!hasFrame)
@@ -326,7 +430,7 @@ public sealed class VirtualAudio : IAudio
                 if (!channel.IsComplete)
                     break; // 流暂时没有数据（欠载）：剩余帧保持静音
 
-                int total = channel.BufferedFrames;
+                long total = channel.BufferedFrames;
                 if (loop && channel.IsSeekable && total > 0)
                 {
                     positionFrames %= total;
@@ -339,7 +443,7 @@ public sealed class VirtualAudio : IAudio
             }
 
             double frac = positionFrames - idx;
-            int idx2 = idx + 1;
+            long idx2 = idx + 1;
             if (!channel.EnsureFrame(idx2))
             {
                 if (loop && channel.IsSeekable && channel.IsComplete && channel.BufferedFrames > 0)
@@ -361,13 +465,31 @@ public sealed class VirtualAudio : IAudio
             rendered = i;
         }
 
+        // 上报当前位置：流式 Channel 据此自动卸载所有存活 Audio 都已消费的历史帧。
+        channel.ReportPosition(this, positionFrames);
+
         if (rendered == 0)
         {
             Array.Clear(peaks);
+            if (!channel.IsComplete)
+            {
+                // 欠载（流暂时没数据）：本块输出静音，分析窗口必须跟着推进/清零，
+                // 否则 GetInstantDb / GetFrequencyDb 会一直报最后一次非静音信号。
+                PushSilenceWindows(frames, srcCh);
+            }
+            else
+            {
+                // 已到末尾/没有可播数据：窗口记为静音
+                ClearWindows();
+            }
             if (ended)
                 RaiseEnded();
             return;
         }
+
+        // 保存原始窗口（插件/音量之前）；与处理后窗口共用同一写起点
+        int windowWriteStart = windowWrite;
+        PushWindowAt(rawWindow, scratch, rendered, srcCh, windowWriteStart);
 
         // 音频级插件（源声道、源采样率）
         int sampleCount = rendered * srcCh;
@@ -394,6 +516,14 @@ public sealed class VirtualAudio : IAudio
                     peaks[c] = abs;
             }
         }
+
+        // 保存处理后窗口（插件 + 自身音量之后），与原始窗口同一时间轴
+        PushWindowAt(processedWindow, scratch, rendered, srcCh, windowWriteStart);
+        windowWrite = (windowWriteStart + rendered) % SpectrumWindowFrames;
+        windowFill = Math.Min(SpectrumWindowFrames, windowFill + rendered);
+        // 本块只渲染出前缀（流欠载）：剩余帧实际输出静音，也要计入分析窗口
+        if (rendered < frames && !channel.IsComplete)
+            PushSilenceWindows(frames - rendered, srcCh);
 
         // 输出录制：把最终输出（经插件与自身音量后、源声道/源采样率）写入传入的流
         Stream writer = outputWriter;
@@ -447,6 +577,47 @@ public sealed class VirtualAudio : IAudio
 
         if (ended)
             RaiseEnded();
+    }
+
+    private void PushSilenceWindows(int frames, int channels)
+    {
+        if (frames <= 0 || rawWindow == null)
+            return;
+        int start = windowWrite;
+        for (int f = 0; f < frames; f++)
+        {
+            int idx = (start + f) % SpectrumWindowFrames;
+            for (int c = 0; c < channels; c++)
+            {
+                rawWindow[c][idx] = 0f;
+                processedWindow[c][idx] = 0f;
+            }
+        }
+        windowWrite = (start + frames) % SpectrumWindowFrames;
+        windowFill = Math.Min(SpectrumWindowFrames, windowFill + frames);
+    }
+
+    private static void PushWindowAt(float[][] window, float[] data, int frames, int channels, int startWrite)
+    {
+        if (window == null || window.Length != channels)
+            return;
+        for (int f = 0; f < frames; f++)
+        {
+            int idx = (startWrite + f) % SpectrumWindowFrames;
+            int src = f * channels;
+            for (int c = 0; c < channels; c++)
+                window[c][idx] = data[src + c];
+        }
+    }
+
+    private void ClearWindows()
+    {
+        foreach (var w in rawWindow)
+            Array.Clear(w);
+        foreach (var w in processedWindow)
+            Array.Clear(w);
+        windowWrite = 0;
+        windowFill = 0;
     }
 
     private void RaiseEnded()

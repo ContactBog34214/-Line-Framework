@@ -20,7 +20,9 @@ public sealed class PcmStreamBuffer
     private int frameBytes;
 
     private float[] data = [];
-    private int dataFrames;
+    private int head; // data 数组中活动窗口的起始帧偏移（惰性压缩，避免每次 trim 都拷贝整段）
+    private int dataFrames; // 当前窗口内的帧数（有界，int 足够）
+    private long baseFrame; // 窗口基址（绝对帧号，64 位防长时间流溢出）
     private bool eof;
 
     private int pendingBytes;
@@ -58,12 +60,23 @@ public sealed class PcmStreamBuffer
         }
     }
 
-    public int BufferedFrames
+    /// <summary>已从流里读取的总帧数（绝对上界；卸载不会改变它）。</summary>
+    public long BufferedFrames
     {
         get
         {
             lock (_lock)
-                return dataFrames;
+                return baseFrame + dataFrames;
+        }
+    }
+
+    /// <summary>当前窗口的起始帧（绝对帧号）；可定位/全量载入时恒为 0。</summary>
+    public long BaseFrame
+    {
+        get
+        {
+            lock (_lock)
+                return baseFrame;
         }
     }
 
@@ -83,7 +96,7 @@ public sealed class PcmStreamBuffer
     {
         lock (_lock)
         {
-            if (dataFrames > 0 || eof)
+            if (dataFrames > 0 || baseFrame > 0 || eof)
                 throw new InvalidOperationException("已经开始读取数据，不能再更换格式。");
             ApplyFormat(newFormat);
         }
@@ -99,27 +112,29 @@ public sealed class PcmStreamBuffer
     }
 
     /// <summary>确保第 frameIndex 帧已缓冲（必要时继续从流里读）。返回该帧当前是否可用。</summary>
-    public bool EnsureFrame(int frameIndex)
+    public bool EnsureFrame(long frameIndex)
     {
         lock (_lock)
         {
-            if (frameIndex < dataFrames)
+            if (frameIndex < baseFrame)
+                return false; // 历史帧已被卸载
+            if (frameIndex < baseFrame + dataFrames)
                 return true;
             if (eof || stream == null)
                 return false;
             Fill(frameIndex + 1);
-            return frameIndex < dataFrames;
+            return frameIndex < baseFrame + dataFrames;
         }
     }
 
     /// <summary>读取样本（已转成 float）；越界返回 0。</summary>
-    public float GetSample(int frame, int channel)
+    public float GetSample(long frame, int channel)
     {
         lock (_lock)
         {
-            if (frame < 0 || frame >= dataFrames)
+            if (frame < baseFrame || frame >= baseFrame + dataFrames)
                 return 0f;
-            return data[frame * channelCount + channel];
+            return data[(head + (int)(frame - baseFrame)) * channelCount + channel];
         }
     }
 
@@ -130,7 +145,43 @@ public sealed class PcmStreamBuffer
         {
             const int chunkFrames = 4096;
             while (!eof && stream != null)
-                Fill(dataFrames + chunkFrames);
+                Fill(baseFrame + dataFrames + chunkFrames);
+        }
+    }
+
+    /// <summary>卸载第 <paramref name="frame"/> 帧之前的历史帧（流式缓冲自动卸载用）。</summary>
+    public void TrimBefore(long frame)
+    {
+        lock (_lock)
+        {
+            if (frame <= baseFrame)
+                return;
+
+            // 卸载目标不能越过已缓冲的数据末尾（例如欠载期间位置被高倍速推得很远时）：
+            // 否则 BufferedFrames = baseFrame + dataFrames 会虚报未读帧，时间轴错位。
+            long bufferedEnd = baseFrame + dataFrames;
+            if (frame > bufferedEnd)
+                frame = bufferedEnd;
+            if (frame <= baseFrame)
+                return;
+
+            int drop = (int)(frame - baseFrame);
+            baseFrame += drop;
+            dataFrames -= drop;
+            head += drop;
+
+            // 惰性压缩：头偏移积累到一定程度才搬移一次活动窗口（均摊 O(1)），
+            // 而不是每次混音步都拷近 1 秒的历史 PCM。
+            int capacityFrames = data.Length / channelCount;
+            if (head > 0 && (head >= capacityFrames / 2 || head >= 8192))
+            {
+                int activeSamples = dataFrames * channelCount;
+                if (activeSamples > 0)
+                    Array.Copy(data, head * channelCount, data, 0, activeSamples);
+                head = 0;
+                if (capacityFrames > 16384 && activeSamples < capacityFrames * channelCount / 4)
+                    Array.Resize(ref data, Math.Max(activeSamples, 8192 * channelCount));
+            }
         }
     }
 
@@ -140,23 +191,25 @@ public sealed class PcmStreamBuffer
         lock (_lock)
         {
             data = [];
+            head = 0;
             dataFrames = 0;
+            baseFrame = 0;
             eof = true;
             pendingBytes = 0;
         }
     }
 
     /// <summary>从流里读取直到达到目标帧数或 EOF（可轮询流暂时没数据时返回，不算结束）。</summary>
-    private void Fill(int targetFrames)
+    private void Fill(long targetFrames)
     {
         const int chunkFrames = 4096;
-        while (dataFrames < targetFrames && !eof && stream != null)
+        while (baseFrame + dataFrames < targetFrames && !eof && stream != null)
         {
             // 可轮询流（输入采集）：一次尽量多拿一块，减少加锁/轮询次数；
             // 普通流按需要的帧数读，避免无谓阻塞。
             int wantFrames = stream is IPollablePcmStream
                 ? chunkFrames
-                : Math.Min(targetFrames - dataFrames, chunkFrames);
+                : (int)Math.Min(targetFrames - (baseFrame + dataFrames), chunkFrames);
             int wantBytes = wantFrames * frameBytes;
             if (staging.Length < wantBytes)
                 staging = new byte[Math.Max(wantBytes, 4096)];
@@ -211,14 +264,27 @@ public sealed class PcmStreamBuffer
     }
 
     /// <summary>把原始字节（恰好 frames 帧）转换成 float 追加进 data。</summary>
+    /// <summary>把原始字节（恰好 frames 帧）转换成 float 追加进 data。</summary>
     private void AppendFrames(ReadOnlySpan<byte> raw, int frames)
     {
         int samples = frames * channelCount;
-        int needFloats = (dataFrames + frames) * channelCount;
+        int needFloats = (head + dataFrames + frames) * channelCount;
         if (data.Length < needFloats)
-            Array.Resize(ref data, Math.Max(needFloats, data.Length * 2 + channelCount * 2048));
+        {
+            // 先压缩头部空闲区，再决定是否扩容
+            if (head > 0)
+            {
+                int activeSamples = dataFrames * channelCount;
+                if (activeSamples > 0)
+                    Array.Copy(data, head * channelCount, data, 0, activeSamples);
+                head = 0;
+                needFloats = (dataFrames + frames) * channelCount;
+            }
+            if (data.Length < needFloats)
+                Array.Resize(ref data, Math.Max(needFloats, data.Length * 2 + channelCount * 2048));
+        }
 
-        int baseFloat = dataFrames * channelCount;
+        int baseFloat = (head + dataFrames) * channelCount;
         if (format == AudioFormat.Float32)
         {
             raw.CopyTo(MemoryMarshal.AsBytes(data.AsSpan()).Slice(baseFloat * sizeof(float), raw.Length));

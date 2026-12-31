@@ -28,6 +28,9 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
     private int liveAudios;
     private bool released;
 
+    // 流式 Channel 的已消费帧卸载：记录每个存活 Audio 的当前位置（持系统锁访问）。
+    private readonly Dictionary<VirtualAudio, double> livePositions = new();
+
     public Stream Stream => stream;
 
     public AudioFormat Format { get; }
@@ -114,7 +117,7 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
 
     // ---- IPcmChannelSource 显式实现（供混音引擎使用） ----
 
-    int IPcmChannelSource.BufferedFrames => buffer.BufferedFrames;
+    long IPcmChannelSource.BufferedFrames => buffer.BufferedFrames;
 
     bool IPcmChannelSource.IsComplete => buffer.IsComplete;
 
@@ -122,16 +125,54 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
 
     bool IPcmChannelSource.HasFiniteLength => EffectiveLengthFrames() >= 0;
 
-    int IPcmChannelSource.SeekUpperBound =>
-        EffectiveLengthFrames() is var frames && frames >= 0
-            ? (int)Math.Min(frames, int.MaxValue)
-            : buffer.BufferedFrames;
+    long IPcmChannelSource.SeekUpperBound =>
+        EffectiveLengthFrames() is var frames && frames >= 0 ? frames : buffer.BufferedFrames;
 
-    bool IPcmChannelSource.EnsureFrame(int frameIndex) => buffer.EnsureFrame(frameIndex);
+    bool IPcmChannelSource.EnsureFrame(long frameIndex) => buffer.EnsureFrame(frameIndex);
 
-    float IPcmChannelSource.GetSample(int frame, int channel) => buffer.GetSample(frame, channel);
+    float IPcmChannelSource.GetSample(long frame, int channel) => buffer.GetSample(frame, channel);
 
     void IPcmChannelSource.OnAudioDisposed() => OnAudioDisposed();
+
+    long IPcmChannelSource.BaseFrame => buffer.BaseFrame;
+
+    void IPcmChannelSource.ReportPosition(VirtualAudio audio, double positionFrames)
+    {
+        if (seekable || released)
+            return; // 可定位 Channel 需要保留全部数据
+        livePositions[audio] = positionFrames;
+        TrimConsumed();
+    }
+
+    /// <summary>卸载所有存活 Audio 都已消费的历史帧（保留 1 秒余量；没有存活 Audio 时卸到流头）。</summary>
+    private void TrimConsumed()
+    {
+        if (seekable || released)
+            return;
+
+        double min = double.MaxValue;
+        List<VirtualAudio> dead = null;
+        foreach (var kv in livePositions)
+        {
+            if (kv.Key.IsDisposed)
+            {
+                (dead ??= []).Add(kv.Key);
+                continue;
+            }
+            if (kv.Value < min)
+                min = kv.Value;
+        }
+        if (dead != null)
+            foreach (var d in dead)
+                livePositions.Remove(d);
+
+        long margin = Math.Max(0, SampleRate); // 1 秒余量（给插值/微小回退留空间）
+        long target = min == double.MaxValue
+            ? buffer.BufferedFrames
+            : (long)Math.Floor(min) - margin;
+        if (target > buffer.BaseFrame)
+            buffer.TrimBefore(target);
+    }
 
     public IAudio CreateAudio(IAudioOutput output, IAudioGroup group = null)
     {
@@ -142,6 +183,10 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
 
             VirtualAudio audio = system.CreateAudioCore(this, output, group);
             liveAudios++;
+            // 立即登记初始位置：即使新实例还没开始播放，也不能让其它实例的消费把它接管的
+            // 历史帧卸载掉（否则它开始播放时读到的全是已卸载的帧，流式 Channel 永久静音）。
+            if (!seekable && !released)
+                livePositions[audio] = buffer.BaseFrame;
             return audio;
         }
     }
@@ -166,6 +211,7 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
         {
             if (liveAudios > 0)
                 liveAudios--;
+            TrimConsumed();
             if (liveAudios <= 0 && IsDisposeRequested)
                 ReleaseData();
         }
