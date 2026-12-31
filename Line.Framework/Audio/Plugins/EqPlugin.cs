@@ -255,27 +255,29 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
 
     private void Rebuild(int channels, int sampleRate)
     {
-        List<EqBand> all = [];
-        if (useDefaultBands)
+        // 不分配临时 List/EqBand：直接按索引取段配置（默认三段 + 显式追加段）。
+        int count = (useDefaultBands ? 3 : 0) + bands.Count;
+        bandCount = count;
+
+        // 频段数量/声道数未变时保留滤波器状态（不重置 IIR 状态）：
+        // 拖动参数滑块时只更新系数，避免块边界咔哒/拉链声。
+        int stateLen = channels * count * 4;
+        if (states.Length != stateLen)
+            states = new float[stateLen];
+
+        if (cB0.Length != count)
         {
-            all.Add(new EqBand(EqBandType.LowShelf, lowFreqHz, lowGainDb));
-            all.Add(new EqBand(EqBandType.Peaking, midFreqHz, midGainDb, midQ));
-            all.Add(new EqBand(EqBandType.HighShelf, highFreqHz, highGainDb));
+            cB0 = new float[count];
+            cB1 = new float[count];
+            cB2 = new float[count];
+            cA1 = new float[count];
+            cA2 = new float[count];
         }
-        all.AddRange(bands);
 
-        bandCount = all.Count;
-        states = new float[channels * bandCount * 4];
-        cB0 = new float[bandCount];
-        cB1 = new float[bandCount];
-        cB2 = new float[bandCount];
-        cA1 = new float[bandCount];
-        cA2 = new float[bandCount];
-
-        for (int i = 0; i < bandCount; i++)
+        for (int i = 0; i < count; i++)
         {
-            var band = all[i];
-            ComputeCoefficients(band, sampleRate, out float b0, out float b1, out float b2, out float a1, out float a2);
+            GetBand(i, out var type, out float freq, out float gainDb, out float q);
+            ComputeCoefficients(type, freq, gainDb, q, sampleRate, out float b0, out float b1, out float b2, out float a1, out float a2);
             cB0[i] = b0;
             cB1[i] = b1;
             cB2[i] = b2;
@@ -284,13 +286,47 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
         }
     }
 
+    /// <summary>按索引取频段配置：先默认三段，再显式追加段（避免每块重建时分配 EqBand）。</summary>
+    private void GetBand(int index, out EqBandType type, out float frequencyHz, out float gainDb, out float q)
+    {
+        if (useDefaultBands)
+        {
+            switch (index)
+            {
+                case 0:
+                    type = EqBandType.LowShelf;
+                    frequencyHz = lowFreqHz;
+                    gainDb = lowGainDb;
+                    q = 0.707f;
+                    return;
+                case 1:
+                    type = EqBandType.Peaking;
+                    frequencyHz = midFreqHz;
+                    gainDb = midGainDb;
+                    q = midQ;
+                    return;
+                case 2:
+                    type = EqBandType.HighShelf;
+                    frequencyHz = highFreqHz;
+                    gainDb = highGainDb;
+                    q = 0.707f;
+                    return;
+                default:
+                    index -= 3;
+                    break;
+            }
+        }
+        var band = bands[index];
+        type = band.Type;
+        frequencyHz = band.FrequencyHz;
+        gainDb = band.GainDb;
+        q = band.Q;
+    }
+
     private static void ComputeCoefficients(
-        EqBand band, int sampleRate, out float b0, out float b1, out float b2, out float a1, out float a2
+        EqBandType bandType, float rawFreq, float rawGain, float rawQ, int sampleRate, out float b0, out float b1, out float b2, out float a1, out float a2
     )
     {
-        float rawFreq = band.FrequencyHz;
-        float rawGain = band.GainDb;
-        float rawQ = band.Q;
         // 极低采样率（1~2Hz）下 sampleRate*0.49 < 1 会让 Math.Clamp 抛异常：上下界兜底。
         float maxFreq = Math.Max(1f, sampleRate * 0.49f);
         float freq = float.IsNaN(rawFreq) || float.IsInfinity(rawFreq)
@@ -308,7 +344,7 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
         double A = Math.Pow(10.0, gainDb / 40.0);
 
         double d0, d1, d2, n0, n1, n2;
-        switch (band.Type)
+        switch (bandType)
         {
             case EqBandType.LowShelf:
             {

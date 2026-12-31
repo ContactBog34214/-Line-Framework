@@ -102,6 +102,8 @@ public sealed class VirtualAudio : IAudio
                         throw new NotSupportedException("流式 Channel 只能定位到已缓冲的位置。");
                     positionFrames = frames;
                 }
+                // 定位后清掉尾音排空计数：否则残留的尾音帧数会让下一次播完的尾音被截短
+                tailRemaining = 0;
                 // 立即上报新位置：显式 seek 后、下次混音前，别的实例不能把目标位置的帧卸掉
                 channel.ReportPosition(this, positionFrames);
             }
@@ -272,10 +274,20 @@ public sealed class VirtualAudio : IAudio
                 throw new ObjectDisposedException(nameof(IAudio));
 
             long total = channel.BufferedFrames;
+            bool resetPosition = false;
             if (restart)
+            {
                 positionFrames = channel.BaseFrame;
+                resetPosition = true;
+            }
             else if (!Loop.Value && channel.IsComplete && total > 0 && positionFrames >= total)
+            {
                 positionFrames = channel.BaseFrame;
+                resetPosition = true;
+            }
+            // 从头/播完重播时清掉尾音排空计数
+            if (resetPosition)
+                tailRemaining = 0;
 
             // 从头/自然播完后复位也立即上报，避免被其它实例的卸载越过重启点
             channel.ReportPosition(this, positionFrames);
@@ -302,6 +314,7 @@ public sealed class VirtualAudio : IAudio
                 return;
             state = PlayState.Stopped;
             positionFrames = channel.BaseFrame;
+            tailRemaining = 0;
             channel.ReportPosition(this, positionFrames);
             Array.Clear(peaks);
             ClearWindows();
@@ -472,7 +485,9 @@ public sealed class VirtualAudio : IAudio
         if (ended && tailRemaining <= 0)
         {
             int tailFrames = 0;
-            int tailRate = channel.SampleRate;
+            // tailRemaining 按输出帧（outSampleRate）递减，尾音长度也必须按输出采样率算，
+            // 否则素材采样率与设备采样率不同时尾音长度会被拉长/缩短。
+            int tailRate = (int)Math.Max(1.0, Math.Round(outSampleRate));
             foreach (var p in pluginSnapshot)
             {
                 if (!p.IsDisposed && p.Enabled && p is IAudioTailPlugin tp)

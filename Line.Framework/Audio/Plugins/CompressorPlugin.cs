@@ -19,7 +19,8 @@ public sealed class CompressorPlugin : AudioPlugin, IPcmAudioPlugin
     private volatile float makeupDb = 0f;
     private volatile bool limitOutput;
 
-    private float gainReductionDb;
+    // 音频线程写入、UI 线程读取：用 volatile 保证可见性
+    private volatile float gainReductionDb;
     private float[] envelopes = [];
     private float[] gainState = [];
     private int cachedChannels;
