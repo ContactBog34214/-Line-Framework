@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using Line.Framework.Video;
 
@@ -23,16 +25,16 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
 
     private Process process;
     private Stream stdout;
-    private long frameIndex;
     private long seekStartFrame;
-    private double timeBaseSeconds;
+    private long decodedIndex;
+    private BlockingCollection<double> stderrTimestamps;
+    private static readonly Regex PtsTimeRegex = new(@"pts_time:\s*([-+0-9.eE]+)", RegexOptions.Compiled);
 
     private FfmpegVideoDecoder(string path, string tempFile)
     {
         this.path = path;
         this.tempFile = tempFile;
         info = Probe(path);
-        timeBaseSeconds = 0;
         StartProcess(TimeSpan.Zero, startAtFrame: 0);
     }
 
@@ -111,11 +113,26 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
             CreateNoWindow = true,
         };
         using var p = Process.Start(psi) ?? throw MissingTool(tool);
-        string output = p.StandardOutput.ReadToEnd();
-        string error = p.StandardError.ReadToEnd();
+        // 必须并发排空 stdout/stderr：只读其一会在另一根管道写满时互相等待死锁。
+        var outTask = p.StandardOutput.ReadToEndAsync();
+        var errTask = p.StandardError.ReadToEndAsync();
         p.WaitForExit();
+        string output = ReadAwaited(outTask);
+        string error = ReadAwaited(errTask);
         exitCode = p.ExitCode;
         return string.IsNullOrEmpty(output) ? error : output;
+    }
+
+    private static string ReadAwaited(Task<string> task)
+    {
+        try
+        {
+            return task.GetAwaiter().GetResult();
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 
     private static string Quote(string arg) => "\"" + arg.Replace("\"", "\\\"") + "\"";
@@ -208,10 +225,15 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
 
         string exe = FindTool("ffmpeg") ?? throw MissingTool("ffmpeg");
         var sb = new System.Text.StringBuilder();
-        sb.Append("-hide_banner -loglevel error -nostdin ");
+        // showinfo 把每一输出帧的真实 PTS 打到 stderr（-copyts 保留源时间轴），
+        // 这样 seek 后返回的 Time/Index 与像素对应的帧一致（VFR 也准确）。
+        // -noautorotate：输出尺寸与 ffprobe 的编码宽高一致（不做自动旋转交换）。
+        sb.Append("-hide_banner -nostats -loglevel info -nostdin -noautorotate ");
         if (seekTo > TimeSpan.Zero)
-            sb.Append($"-ss {seekTo.TotalSeconds.ToString("0.######", CultureInfo.InvariantCulture)} ");
-        sb.Append($"-i {Quote(path)} -map 0:v:0 -f rawvideo -pix_fmt rgba -fps_mode passthrough - ");
+            sb.Append(
+                $"-copyts -ss {seekTo.TotalSeconds.ToString("0.######", CultureInfo.InvariantCulture)} "
+            );
+        sb.Append($"-i {Quote(path)} -map 0:v:0 -vf showinfo -f rawvideo -pix_fmt rgba -fps_mode passthrough - ");
         string args = sb.ToString();
 
         var psi = new ProcessStartInfo
@@ -232,11 +254,43 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
             throw MissingTool("ffmpeg", ex);
         }
         stdout = process.StandardOutput.BaseStream;
-        // 后台排空 stderr，避免管道写满卡住子进程
-        _ = process.StandardError.ReadToEndAsync();
-        timeBaseSeconds = seekTo.TotalSeconds;
-        frameIndex = startAtFrame;
         seekStartFrame = startAtFrame;
+        decodedIndex = 0;
+        stderrTimestamps = new BlockingCollection<double>(new ConcurrentQueue<double>());
+        var timestamps = stderrTimestamps;
+        // 后台排空 stderr（showinfo 帧时间戳 + 错误信息），避免管道写满卡住子进程
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                string line;
+                while ((line = process?.StandardError.ReadLine()) != null)
+                {
+                    int idx = line.IndexOf("pts_time:", StringComparison.Ordinal);
+                    if (idx < 0)
+                        continue;
+                    var m = PtsTimeRegex.Match(line);
+                    if (
+                        m.Success
+                        && double.TryParse(
+                            m.Groups[1].Value,
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out double pts
+                        )
+                    )
+                        timestamps.Add(pts);
+                }
+            }
+            catch
+            {
+                // 进程退出/管道关闭
+            }
+            finally
+            {
+                try { timestamps.CompleteAdding(); } catch { }
+            }
+        });
     }
 
     private void KillProcess()
@@ -255,6 +309,8 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
         }
         try { stdout?.Dispose(); } catch { }
         try { process.Dispose(); } catch { }
+        try { stderrTimestamps?.CompleteAdding(); } catch { }
+        stderrTimestamps = null;
         process = null;
         stdout = null;
     }
@@ -283,33 +339,56 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
             }
             if (read <= 0)
             {
-                // 不够一帧就结束了（或子进程异常退出）
-                if (total == 0)
+                // EOF（含不完整尾帧）是终态：直接释放子进程与管道，
+                // 后续再 ReadFrame 立即返回 null。
+                int code = 0;
+                try
                 {
-                    int code = 0;
-                    try
-                    {
-                        if (process != null && process.HasExited)
-                            code = process.ExitCode;
-                    }
-                    catch { }
-                    KillProcess();
-                    if (code != 0)
-                        Log.Warning($"[FfmpegVideoDecoder] ffmpeg 解码结束（exit={code}），已到末尾或源无法继续解码。");
+                    if (process != null && process.HasExited)
+                        code = process.ExitCode;
                 }
+                catch { }
+                KillProcess();
+                if (code != 0)
+                    Log.Warning($"[FfmpegVideoDecoder] ffmpeg 解码结束（exit={code}），已到末尾或源无法继续解码。");
                 return null;
             }
             total += read;
         }
 
+        // 取这一帧的真实 PTS（showinfo 在 stderr 里按输出顺序给出）
+        double ptsTime = -1;
+        var queue = stderrTimestamps;
+        if (queue != null)
+        {
+            try
+            {
+                double pts;
+                if (queue.TryTake(out pts, 2000))
+                    ptsTime = pts;
+            }
+            catch (InvalidOperationException)
+            {
+                // 队列已 CompleteAdding
+            }
+        }
         double fps = info.FrameRate > 0 ? info.FrameRate : 0;
-        TimeSpan time =
-            fps > 0
-                ? TimeSpan.FromSeconds(timeBaseSeconds + (frameIndex - seekStartFrame) / fps)
-                : TimeSpan.FromSeconds(timeBaseSeconds);
-        var frame = new VideoFrame(buffer, info.Width, info.Height, time, frameIndex);
-        frameIndex++;
-        return frame;
+        long index;
+        TimeSpan time;
+        if (ptsTime >= 0)
+        {
+            time = TimeSpan.FromSeconds(ptsTime);
+            index = fps > 0 ? (long)Math.Round(ptsTime * fps) : seekStartFrame + decodedIndex;
+        }
+        else
+        {
+            time = fps > 0
+                ? TimeSpan.FromSeconds((seekStartFrame + decodedIndex) / fps)
+                : TimeSpan.Zero;
+            index = seekStartFrame + decodedIndex;
+        }
+        decodedIndex++;
+        return new VideoFrame(buffer, info.Width, info.Height, time, index);
     }
 
     public bool Seek(TimeSpan position)
