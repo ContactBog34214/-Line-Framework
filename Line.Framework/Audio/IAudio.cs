@@ -53,6 +53,25 @@ public interface IAudio : IDisposable, IVariableVolume
     /// <summary>把每声道电平（dB）填进 <paramref name="destination"/>。</summary>
     void GetLevels(Span<float> destination);
 
+    /// <summary>
+    /// 读取实例<b>当前时刻</b>的瞬时电平（dB，多声道按均方根能量；静音返回系统 MinDb）。
+    /// <para>
+    /// <paramref name="includeEffects"/> 为 <c>false</c>（默认）时<b>不含</b>自身插件与自身音量
+    /// （即素材原始电平）；为 <c>true</c> 时含插件与自身音量（与 <see cref="LevelsDb"/> 的
+    /// 处理阶段一致，但取瞬时窗口而非峰值）。
+    /// </para>
+    /// </summary>
+    float GetInstantDb(bool includeEffects = false);
+
+    /// <summary>
+    /// 读取实例在指定频率上的电平（dB；单频点 Goertzel，满幅正弦 ≈ 0 dB）。
+    /// <para>
+    /// 基于最近约 2048 帧窗口；多声道取各声道中的最大值；频率超出 (0, 采样率/2) 返回系统 MinDb。
+    /// <paramref name="includeEffects"/> 语义同 <see cref="GetInstantDb"/>。
+    /// </para>
+    /// </summary>
+    float GetFrequencyDb(float frequencyHz, bool includeEffects = false);
+
     /// <summary>播放；<paramref name="restart"/> 为真时从头开始。</summary>
     void Play(bool restart = false);
 

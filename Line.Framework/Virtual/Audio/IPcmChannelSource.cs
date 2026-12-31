@@ -38,4 +38,17 @@ public interface IPcmChannelSource : IAudioChannel
 
     /// <summary>某个 Audio 实例释放时通知（用于最后释放时回收数据）。</summary>
     void OnAudioDisposed();
+
+    /// <summary>
+    /// 当前缓冲窗口的起始帧（绝对帧号）。可定位/全量载入的 Channel 恒为 0；
+    /// 流式 Channel 卸载已消费历史后大于 0，新创建的 Audio 从这里开始播放。
+    /// </summary>
+    int BaseFrame => 0;
+
+    /// <summary>
+    /// 混音步之后由 <see cref="VirtualAudio"/> 上报自己的当前播放位置（帧，绝对时间轴）。
+    /// 流式 Channel 据此卸载所有存活 Audio 都已消费的历史帧；可定位 Channel 忽略。
+    /// 调用方必须持有系统锁。
+    /// </summary>
+    void ReportPosition(VirtualAudio audio, double positionFrames) { }
 }

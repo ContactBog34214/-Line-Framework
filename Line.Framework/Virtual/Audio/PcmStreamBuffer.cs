@@ -21,6 +21,7 @@ public sealed class PcmStreamBuffer
 
     private float[] data = [];
     private int dataFrames;
+    private int baseFrame;
     private bool eof;
 
     private int pendingBytes;
@@ -58,12 +59,23 @@ public sealed class PcmStreamBuffer
         }
     }
 
+    /// <summary>已从流里读取的总帧数（绝对上界；卸载不会改变它）。</summary>
     public int BufferedFrames
     {
         get
         {
             lock (_lock)
-                return dataFrames;
+                return baseFrame + dataFrames;
+        }
+    }
+
+    /// <summary>当前窗口的起始帧（绝对帧号）；可定位/全量载入时恒为 0。</summary>
+    public int BaseFrame
+    {
+        get
+        {
+            lock (_lock)
+                return baseFrame;
         }
     }
 
@@ -83,7 +95,7 @@ public sealed class PcmStreamBuffer
     {
         lock (_lock)
         {
-            if (dataFrames > 0 || eof)
+            if (dataFrames > 0 || baseFrame > 0 || eof)
                 throw new InvalidOperationException("已经开始读取数据，不能再更换格式。");
             ApplyFormat(newFormat);
         }
@@ -103,12 +115,14 @@ public sealed class PcmStreamBuffer
     {
         lock (_lock)
         {
-            if (frameIndex < dataFrames)
+            if (frameIndex < baseFrame)
+                return false; // 历史帧已被卸载
+            if (frameIndex < baseFrame + dataFrames)
                 return true;
             if (eof || stream == null)
                 return false;
             Fill(frameIndex + 1);
-            return frameIndex < dataFrames;
+            return frameIndex < baseFrame + dataFrames;
         }
     }
 
@@ -117,9 +131,9 @@ public sealed class PcmStreamBuffer
     {
         lock (_lock)
         {
-            if (frame < 0 || frame >= dataFrames)
+            if (frame < baseFrame || frame >= baseFrame + dataFrames)
                 return 0f;
-            return data[frame * channelCount + channel];
+            return data[(frame - baseFrame) * channelCount + channel];
         }
     }
 
@@ -130,7 +144,43 @@ public sealed class PcmStreamBuffer
         {
             const int chunkFrames = 4096;
             while (!eof && stream != null)
-                Fill(dataFrames + chunkFrames);
+                Fill(baseFrame + dataFrames + chunkFrames);
+        }
+    }
+
+    /// <summary>卸载第 <paramref name="frame"/> 帧之前的历史帧（流式缓冲自动卸载用）。</summary>
+    public void TrimBefore(int frame)
+    {
+        lock (_lock)
+        {
+            if (frame <= baseFrame)
+                return;
+
+            int drop = Math.Min(frame - baseFrame, dataFrames);
+            if (drop <= 0)
+            {
+                baseFrame = frame; // 窗口本来就已经空了
+                return;
+            }
+
+            int activeSamples = (dataFrames - drop) * channelCount;
+            if (activeSamples > 0)
+            {
+                Array.Copy(data, drop * channelCount, data, 0, activeSamples);
+                Array.Clear(data, activeSamples, Math.Min(drop * channelCount, data.Length - activeSamples));
+            }
+            else
+            {
+                Array.Clear(data, 0, Math.Min(data.Length, dataFrames * channelCount));
+            }
+
+            baseFrame += drop;
+            dataFrames -= drop;
+
+            // 容量明显大于活动窗口时收缩，避免数组一直顶着历史峰值容量。
+            int capacity = data.Length;
+            if (capacity > 16384 * channelCount && activeSamples < capacity / 4)
+                Array.Resize(ref data, Math.Max(activeSamples, 8192 * channelCount));
         }
     }
 
@@ -141,6 +191,7 @@ public sealed class PcmStreamBuffer
         {
             data = [];
             dataFrames = 0;
+            baseFrame = 0;
             eof = true;
             pendingBytes = 0;
         }
@@ -150,13 +201,13 @@ public sealed class PcmStreamBuffer
     private void Fill(int targetFrames)
     {
         const int chunkFrames = 4096;
-        while (dataFrames < targetFrames && !eof && stream != null)
+        while (baseFrame + dataFrames < targetFrames && !eof && stream != null)
         {
             // 可轮询流（输入采集）：一次尽量多拿一块，减少加锁/轮询次数；
             // 普通流按需要的帧数读，避免无谓阻塞。
             int wantFrames = stream is IPollablePcmStream
                 ? chunkFrames
-                : Math.Min(targetFrames - dataFrames, chunkFrames);
+                : Math.Min(targetFrames - (baseFrame + dataFrames), chunkFrames);
             int wantBytes = wantFrames * frameBytes;
             if (staging.Length < wantBytes)
                 staging = new byte[Math.Max(wantBytes, 4096)];
