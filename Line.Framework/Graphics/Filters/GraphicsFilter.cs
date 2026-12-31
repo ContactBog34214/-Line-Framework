@@ -1,0 +1,193 @@
+using Line.Framework.Types;
+
+namespace Line.Framework.Graphics.Filters;
+
+/// <summary>原地修改材质的滤镜委托（泛型材质的通用形态）。</summary>
+public delegate void GraphicsFilterDelegate<TMaterial>(ref TMaterial material);
+
+/// <summary>
+/// 泛型滤镜：包装一个「输入材质并原地更改」的委托。
+/// <para>值类型包装，管线持有它不产生额外间接层；可从委托隐式转换。</para>
+/// </summary>
+public readonly struct GraphicsFilter<TMaterial>
+{
+    private readonly GraphicsFilterDelegate<TMaterial> apply;
+
+    public GraphicsFilter(GraphicsFilterDelegate<TMaterial> apply)
+    {
+        this.apply = apply ?? throw new ArgumentNullException(nameof(apply));
+    }
+
+    public bool IsEmpty => apply == null;
+
+    /// <summary>把滤镜应用到材质上（原地修改）。</summary>
+    public void Apply(ref TMaterial material)
+    {
+        if (apply == null)
+            return;
+        apply(ref material);
+    }
+
+    public static implicit operator GraphicsFilter<TMaterial>(GraphicsFilterDelegate<TMaterial> apply) =>
+        new(apply);
+}
+
+/// <summary>像素材质滤镜的公共接口（预设滤镜与自定义滤镜都实现它）。</summary>
+public interface IPixelFilter
+{
+    /// <summary>滤镜名（调试/显示）。</summary>
+    string Name { get; }
+
+    /// <summary>是否启用（禁用时 <see cref="FilterContainer"/> 跳过它）。</summary>
+    bool Enabled { get; set; }
+
+    /// <summary>原地处理材质。</summary>
+    void Apply(ref PixelMaterial material);
+}
+
+/// <summary>
+/// 像素材质滤镜的抽象基类：统一 <see cref="Enabled"/> 开关与名称。
+/// </summary>
+public abstract class PixelFilter : IPixelFilter
+{
+    /// <inheritdoc />
+    public virtual string Name => GetType().Name;
+
+    /// <inheritdoc />
+    public bool Enabled { get; set; } = true;
+
+    /// <inheritdoc />
+    public abstract void Apply(ref PixelMaterial material);
+}
+
+/// <summary>
+/// 滤镜管线容器：一条有序管线，按添加顺序把滤镜应用到输入材质上（原地修改）。
+/// <para>
+/// 非泛型 <see cref="FilterContainer"/> 操作 <see cref="PixelMaterial"/>；泛型
+/// <see cref="FilterContainer{TMaterial}"/> 可用于任意材质类型（含自定义材质）。
+/// 支持增删、按索引访问、启用/禁用单个滤镜，以及把另一条管线整体追加进来。
+/// </para>
+/// </summary>
+public class FilterContainer<TMaterial>
+{
+    private readonly List<GraphicsFilter<TMaterial>> filters = [];
+
+    /// <summary>滤镜数量。</summary>
+    public int Count
+    {
+        get
+        {
+            lock (filters)
+                return filters.Count;
+        }
+    }
+
+    /// <summary>追加一个滤镜。</summary>
+    public void Add(GraphicsFilter<TMaterial> filter)
+    {
+        lock (filters)
+            filters.Add(filter);
+    }
+
+    /// <summary>在指定位置插入滤镜。</summary>
+    public void Insert(int index, GraphicsFilter<TMaterial> filter)
+    {
+        lock (filters)
+            filters.Insert(index, filter);
+    }
+
+    /// <summary>移除与给定滤镜相等的第一个条目。</summary>
+    public bool Remove(GraphicsFilter<TMaterial> filter)
+    {
+        lock (filters)
+            return filters.Remove(filter);
+    }
+
+    /// <summary>移除指定位置的滤镜。</summary>
+    public void RemoveAt(int index)
+    {
+        lock (filters)
+            filters.RemoveAt(index);
+    }
+
+    /// <summary>清空管线。</summary>
+    public void Clear()
+    {
+        lock (filters)
+            filters.Clear();
+    }
+
+    /// <summary>按索引取/替换滤镜。</summary>
+    public GraphicsFilter<TMaterial> this[int index]
+    {
+        get
+        {
+            lock (filters)
+                return filters[index];
+        }
+        set
+        {
+            lock (filters)
+                filters[index] = value;
+        }
+    }
+
+    /// <summary>把另一条管线里的滤镜按顺序追加到末尾。</summary>
+    public void AddRange(FilterContainer<TMaterial> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        GraphicsFilter<TMaterial>[] snapshot;
+        lock (other.filters)
+            snapshot = other.filters.ToArray();
+        lock (filters)
+            filters.AddRange(snapshot);
+    }
+
+    /// <summary>把管线按顺序应用到材质上（原地修改）。</summary>
+    public void Apply(ref TMaterial material)
+    {
+        GraphicsFilter<TMaterial>[] snapshot;
+        lock (filters)
+            snapshot = filters.ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+            snapshot[i].Apply(ref material);
+    }
+
+    private GraphicsFilter<TMaterial>[] Snapshot()
+    {
+        lock (filters)
+            return filters.ToArray();
+    }
+}
+
+/// <summary>
+/// 像素材质滤镜管线（预设滤镜 / <see cref="IPixelFilter"/> 可直接加入）。
+/// </summary>
+public sealed class FilterContainer : FilterContainer<PixelMaterial>
+{
+    /// <summary>添加一个实现 <see cref="IPixelFilter"/> 的滤镜（预设或自定义）。</summary>
+    public void Add(IPixelFilter filter)
+    {
+        ArgumentNullException.ThrowIfNull(filter);
+        Add(
+            new GraphicsFilter<PixelMaterial>(
+                (ref PixelMaterial m) =>
+                {
+                    if (filter.Enabled)
+                        filter.Apply(ref m);
+                }
+            )
+        );
+    }
+
+    /// <summary>对 <see cref="PixelMaterial"/> 应用管线（类引用，原地修改）。</summary>
+    public void Apply(PixelMaterial material) => Apply(ref material);
+
+    /// <summary>对材质副本应用管线并返回结果（不修改输入材质）。</summary>
+    public PixelMaterial ApplyCopy(PixelMaterial source)
+    {
+        var clone = source.Clone();
+        Apply(ref clone);
+        return clone;
+    }
+}
