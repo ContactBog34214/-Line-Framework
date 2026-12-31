@@ -201,15 +201,26 @@ public sealed class ThresholdFilter : PixelFilter
 /// <summary>可分离盒式模糊（半径像素，边界钳制）。</summary>
 public sealed class BoxBlurFilter : PixelFilter
 {
-    public int Radius { get; set; } = 1;
+    /// <summary>半径上限（防止极端值导致每像素数十亿次采样/整数回绕）。</summary>
+    public const int MaxRadius = 1024;
 
-    public BoxBlurFilter(int radius = 1) => Radius = Math.Max(1, radius);
+    private int _radius = 1;
+
+    /// <summary>模糊半径（像素，1~<see cref="MaxRadius"/>）。</summary>
+    public int Radius
+    {
+        get => _radius;
+        set => _radius = Math.Clamp(value, 1, MaxRadius);
+    }
+
+    public BoxBlurFilter(int radius = 1) => Radius = radius;
 
     public override void Apply(ref PixelMaterial material)
     {
         int w = material.Width,
             h = material.Height;
-        int r = Math.Max(1, Radius);
+        // 半径超过图像尺寸后边缘钳制使结果不再变化，直接限制到图像尺寸以内
+        int r = Math.Clamp(Radius, 1, Math.Max(1, Math.Max(w, h)));
         float[] src = material.Pixels;
         float[] tmp = new float[src.Length];
         float[] dst = new float[src.Length];
