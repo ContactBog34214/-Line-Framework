@@ -149,18 +149,72 @@ public sealed class UIRichText : UIWidget
                 return f;
         }
 
-        int cp = cluster.Length > 0 ? char.ConvertToUtf32(cluster, 0) : 0;
+        int cp = FirstCodePoint(cluster);
+        bool emojiPresentation = IsEmojiPresentation(cluster);
         Font fallback = null;
         foreach (var id in _fontId)
         {
             var candidate = TryGetFont(id);
             if (candidate == null)
                 continue;
-            if (candidate.HasGlyph(cp))
+            // 彩色呈现的序列（©️、1️⃣、ZWJ/国旗/肤色）优先交给带彩色表的字体，
+            // 即使前面的文字字体也有 base 字形。
+            if (emojiPresentation && candidate.HasColorGlyphs)
                 return candidate;
-            fallback ??= candidate;
+            if (candidate.HasGlyph(cp))
+            {
+                if (!emojiPresentation)
+                    return candidate;
+                fallback ??= candidate;
+            }
+            else
+            {
+                fallback ??= candidate;
+            }
         }
         return fallback;
+    }
+
+    /// <summary>簇首码点（容错：孤立代理项按码元值返回，不抛异常）。</summary>
+    private static int FirstCodePoint(string cluster)
+    {
+        if (string.IsNullOrEmpty(cluster))
+            return 0;
+        if (char.IsHighSurrogate(cluster[0]) && cluster.Length > 1 && char.IsLowSurrogate(cluster[1]))
+            return char.ConvertToUtf32(cluster, 0);
+        return cluster[0];
+    }
+
+    /// <summary>簇尾码点（容错：孤立代理项按码元值返回，不抛异常）。</summary>
+    private static int LastCodePoint(string cluster)
+    {
+        if (string.IsNullOrEmpty(cluster))
+            return 0;
+        int last = cluster.Length - 1;
+        if (char.IsLowSurrogate(cluster[last]) && last >= 1 && char.IsHighSurrogate(cluster[last - 1]))
+            return char.ConvertToUtf32(cluster, last - 1);
+        return cluster[last];
+    }
+
+    /// <summary>是否为彩色呈现的 emoji 序列（VS16 / ZWJ / keycap / 肤色 / 国旗 / emoji 基字形）。</summary>
+    private static bool IsEmojiPresentation(string cluster)
+    {
+        bool emojiBase = false;
+        foreach (var rune in cluster.EnumerateRunes())
+        {
+            int v = rune.Value;
+            if (
+                v == 0xFE0F
+                || v == 0x200D
+                || v == 0x20E3
+                || (v >= 0x1F3FB && v <= 0x1F3FF)
+                || (v >= 0x1F1E6 && v <= 0x1F1FF)
+            )
+                return true;
+            if ((v >= 0x1F000 && v <= 0x1FAFF) || (v >= 0x2600 && v <= 0x27BF))
+                emojiBase = true;
+        }
+        return emojiBase;
     }
 
     #endregion
@@ -187,6 +241,7 @@ public sealed class UIRichText : UIWidget
         public RgbaFloat Color;
         public bool Bold;
         public bool Italic;
+        public int Level;
         public List<ShapedGlyph> Glyphs;
         public float Width;
     }
@@ -207,134 +262,111 @@ public sealed class UIRichText : UIWidget
         && a.Italic == b.Italic;
 
     /// <summary>
-    /// 把一行 token 按「样式」分组，每组内按 bidi 级别切 subrun 整形并 L2 重排，
-    /// 返回视觉顺序的 run 列表。测量与绘制共用它，保证换行/对齐与实际字形一致。
+    /// 把一行 token 先对整行文本做一次 bidi 级别计算，再按「样式 + 级别」切 subrun 整形，
+    /// 最后按整行做 L2 重排，返回视觉顺序的 run 列表。
+    /// 测量与绘制共用它，保证换行/对齐/样式混排与双向（RTL/LTR）顺序与实际字形一致。
     /// </summary>
     private List<VisualRun> BuildVisualRuns(List<Token> tokens)
     {
-        List<VisualRun> result = [];
-        int index = 0;
-        while (index < tokens.Count)
+        List<VisualRun> runs = [];
+        if (tokens.Count == 0)
+            return runs;
+
+        // 整行拼文本与每个 token 的起始偏移（UTF-16 code unit 偏移）
+        StringBuilder sb = new();
+        List<int> offsets = new(tokens.Count);
+        for (int k = 0; k < tokens.Count; k++)
         {
-            var first = tokens[index];
-            int groupStart = index;
-            index++;
-            while (index < tokens.Count && SameStyle(tokens[index], first))
-                index++;
+            offsets.Add(sb.Length);
+            sb.Append(tokens[k].Text);
+        }
+        string lineText = sb.ToString();
+        if (lineText.Length == 0)
+            return runs;
 
-            // 组内文本与每个 token 的起始偏移
-            StringBuilder sb = new();
-            List<int> offsets = new(index - groupStart);
-            for (int k = groupStart; k < index; k++)
+        // 段落（整行）级别的 bidi 计算：不同样式的 RTL/LTR 片段也要相对重排。
+        int[] levels = Bidi.ComputeLevels(lineText, ParagraphDirection.Auto);
+        int LevelAt(int tokenIndex) =>
+            levels[Math.Clamp(offsets[tokenIndex], 0, levels.Length - 1)];
+
+        int t = 0;
+        while (t < tokens.Count)
+        {
+            var first = tokens[t];
+            int lvl = LevelAt(t);
+            int runEnd = t + 1;
+            while (
+                runEnd < tokens.Count
+                && SameStyle(tokens[runEnd], first)
+                && LevelAt(runEnd) == lvl
+            )
+                runEnd++;
+
+            int startChar = offsets[t];
+            int endChar = runEnd < tokens.Count ? offsets[runEnd] : lineText.Length;
+            int len = endChar - startChar;
+            if (len > 0)
             {
-                offsets.Add(sb.Length);
-                sb.Append(tokens[k].Text);
-            }
-            string text = sb.ToString();
-            if (text.Length == 0)
-                continue;
-
-            int[] levels = Bidi.ComputeLevels(text, ParagraphDirection.Auto);
-
-            // 按 bidi 级别切 subrun
-            List<VisualRun> subruns = [];
-            int t = groupStart;
-            while (t < index)
-            {
-                int lvl = levels[Math.Clamp(offsets[t - groupStart], 0, levels.Length - 1)];
-                int startChar = offsets[t - groupStart];
-                int endToken = t + 1;
-                while (
-                    endToken < index
-                    && levels[Math.Clamp(offsets[endToken - groupStart], 0, levels.Length - 1)] == lvl
-                )
-                    endToken++;
-                int endChar = endToken < index ? offsets[endToken - groupStart] : text.Length;
-                int len = endChar - startChar;
-                if (len > 0)
-                {
-                    var glyphs = new List<ShapedGlyph>(len);
-                    first.Font.Shape(text, startChar, len, first.Size, (lvl & 1) == 1, glyphs);
-                    float width = 0f;
-                    foreach (var g in glyphs)
-                        width += g.Advance * LetterSpacing;
-                    subruns.Add(
-                        new VisualRun
-                        {
-                            Font = first.Font,
-                            Size = first.Size,
-                            Color = first.Color,
-                            Bold = first.Bold,
-                            Italic = first.Italic,
-                            Glyphs = glyphs,
-                            Width = width,
-                        }
-                    );
-                }
-                t = endToken;
-            }
-
-            // L2 重排（按 subrun 的级别）
-            int subCount = subruns.Count;
-            if (subCount > 1)
-            {
-                int subLevel = 0;
-                int[] subLevels = new int[subCount];
-                int r = 0;
-                t = groupStart;
-                while (t < index)
-                {
-                    int lvl = levels[Math.Clamp(offsets[t - groupStart], 0, levels.Length - 1)];
-                    int startChar = offsets[t - groupStart];
-                    int endToken = t + 1;
-                    while (
-                        endToken < index
-                        && levels[Math.Clamp(offsets[endToken - groupStart], 0, levels.Length - 1)] == lvl
-                    )
-                        endToken++;
-                    if (endToken < index ? offsets[endToken - groupStart] > startChar : text.Length > startChar)
-                        subLevels[r++] = lvl;
-                    t = endToken;
-                }
-
-                int maxLevel = 0,
-                    minOdd = int.MaxValue;
-                for (int i = 0; i < subCount; i++)
-                {
-                    maxLevel = Math.Max(maxLevel, subLevels[i]);
-                    if ((subLevels[i] & 1) == 1)
-                        minOdd = Math.Min(minOdd, subLevels[i]);
-                }
-                int[] order = new int[subCount];
-                for (int i = 0; i < subCount; i++)
-                    order[i] = i;
-                for (int lvl = maxLevel; lvl >= 1 && lvl >= minOdd; lvl--)
-                {
-                    int i = 0;
-                    while (i < subCount)
+                var glyphs = new List<ShapedGlyph>(len);
+                first.Font.Shape(lineText, startChar, len, first.Size, (lvl & 1) == 1, glyphs);
+                float width = 0f;
+                foreach (var g in glyphs)
+                    width += g.Advance * LetterSpacing;
+                runs.Add(
+                    new VisualRun
                     {
-                        if (subLevels[order[i]] < lvl)
-                        {
-                            i++;
-                            continue;
-                        }
-                        int j = i;
-                        while (j + 1 < subCount && subLevels[order[j + 1]] >= lvl)
-                            j++;
-                        for (int a = i, b = j; a < b; a++, b--)
-                            (order[a], order[b]) = (order[b], order[a]);
-                        i = j + 1;
+                        Font = first.Font,
+                        Size = first.Size,
+                        Color = first.Color,
+                        Bold = first.Bold,
+                        Italic = first.Italic,
+                        Level = lvl,
+                        Glyphs = glyphs,
+                        Width = width,
                     }
-                }
-                for (int i = 0; i < subCount; i++)
-                    result.Add(subruns[order[i]]);
+                );
             }
-            else
+            t = runEnd;
+        }
+
+        // L2 重排（按整行 subrun 的级别）
+        int subCount = runs.Count;
+        if (subCount <= 1)
+            return runs;
+
+        int maxLevel = 0;
+        int minOdd = int.MaxValue;
+        for (int i = 0; i < subCount; i++)
+        {
+            maxLevel = Math.Max(maxLevel, runs[i].Level);
+            if ((runs[i].Level & 1) == 1)
+                minOdd = Math.Min(minOdd, runs[i].Level);
+        }
+        int[] order = new int[subCount];
+        for (int i = 0; i < subCount; i++)
+            order[i] = i;
+        for (int lvl = maxLevel; lvl >= 1 && lvl >= minOdd; lvl--)
+        {
+            int i = 0;
+            while (i < subCount)
             {
-                result.AddRange(subruns);
+                if (runs[order[i]].Level < lvl)
+                {
+                    i++;
+                    continue;
+                }
+                int j = i;
+                while (j + 1 < subCount && runs[order[j + 1]].Level >= lvl)
+                    j++;
+                for (int a = i, b = j; a < b; a++, b--)
+                    (order[a], order[b]) = (order[b], order[a]);
+                i = j + 1;
             }
         }
-        return result;
+        List<VisualRun> ordered = new(subCount);
+        for (int i = 0; i < subCount; i++)
+            ordered.Add(runs[order[i]]);
+        return ordered;
     }
 
     private float MeasureTokens(List<Token> tokens)
@@ -441,10 +473,11 @@ public sealed class UIRichText : UIWidget
             int i = 0;
             while (i < text.Length)
             {
-                if (text[i] == '\n')
+                if (text[i] == '\n' || text[i] == '\r')
                 {
+                    // \r\n 作为一个换行簇，单独的 \r 也按硬换行处理
                     tokens.Add(new Token { Newline = true });
-                    i++;
+                    i += (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n') ? 2 : 1;
                     continue;
                 }
                 int next = TextGrapheme.Next(text, i);
@@ -457,11 +490,8 @@ public sealed class UIRichText : UIWidget
                     i = next;
                     continue;
                 }
-                int firstCp = char.ConvertToUtf32(cluster, 0);
-                int lastCp = char.ConvertToUtf32(
-                    cluster,
-                    cluster.Length - (char.IsLowSurrogate(cluster[^1]) ? 2 : 1)
-                );
+                int firstCp = FirstCodePoint(cluster);
+                int lastCp = LastCodePoint(cluster);
                 tokens.Add(
                     new Token
                     {

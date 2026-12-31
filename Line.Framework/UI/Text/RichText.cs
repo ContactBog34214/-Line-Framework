@@ -191,6 +191,12 @@ public static class RichTextParser
             // 容忍未闭合/乱序：弹出最近的同名标签；找不到就忽略。
             if (stack.Count == 0)
                 return true;
+            // 常见情况：闭合的正好是栈顶，直接弹出，不做整栈拷贝。
+            if (stack.Peek().Tag == close)
+            {
+                style = stack.Pop().Before;
+                return true;
+            }
             var items = stack.ToArray(); // 顶部在 [0]
             int match = -1;
             for (int k = 0; k < items.Length; k++)
@@ -240,6 +246,9 @@ public static class RichTextParser
             case "size" when value != null:
             {
                 if (!float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var scale))
+                    return false;
+                // 拒绝 NaN/Infinity：Math.Clamp 不会拦截 NaN，会把非法字号传给排版/纹理缩放
+                if (!float.IsFinite(scale))
                     return false;
                 flush();
                 stack.Push(("size", style));
