@@ -29,6 +29,7 @@ public sealed class ReverbPlugin : AudioPlugin, IPcmAudioPlugin
     private int[] allPassPos = [];
     private int[] allPassLength = [];
     private int cachedSampleRate = -1;
+    private float lastFeedback = -1f;
 
     public ReverbPlugin(float roomSize = 0.7f, float damping = 0.4f, float mix = 0.3f)
     {
@@ -69,9 +70,25 @@ public sealed class ReverbPlugin : AudioPlugin, IPcmAudioPlugin
         if (channels <= 0 || sampleRate <= 0)
             return;
 
-        EnsureBuffers(channels, sampleRate);
-
         float feedback = roomSize;
+        if (feedback <= 0f)
+        {
+            // RoomSize=0 表示没有尾音：旁路湿声路径（干声按 (1-Mix) 保留），
+            // 不能只把反馈设 0 —— 那样梳状/全通延迟线仍会产出一份延迟回声。
+            if (lastFeedback > 0f)
+                Reset();
+            lastFeedback = 0f;
+            float dryScale = 1f - mix;
+            if (dryScale != 1f)
+            {
+                for (int i = 0; i < samples.Length; i++)
+                    samples[i] *= dryScale;
+            }
+            return;
+        }
+        lastFeedback = feedback;
+
+        EnsureBuffers(channels, sampleRate);
         // Damping 越大，反馈里的高频保留越少；一阶低通：y = f[n]*(1-d) + y[n-1]*d
         float damp = damping * 0.6f;
         float wet = mix;
