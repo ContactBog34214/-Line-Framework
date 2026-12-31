@@ -299,6 +299,7 @@ public sealed class VirtualAudio : IAudio
                 return;
             state = PlayState.Stopped;
             positionFrames = channel.BaseFrame;
+            channel.ReportPosition(this, positionFrames);
             Array.Clear(peaks);
             ClearWindows();
         }
@@ -374,6 +375,9 @@ public sealed class VirtualAudio : IAudio
         if (disposed || state != PlayState.Playing)
         {
             Array.Clear(peaks);
+            // 暂停/停止后实例输出静音：分析窗口也要清掉，否则瞬时/频点 dB 会一直报最后的信号。
+            if (windowFill > 0)
+                ClearWindows();
             return;
         }
 
