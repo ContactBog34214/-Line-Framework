@@ -147,13 +147,21 @@ public sealed class TintFilter : PixelFilter
 /// <summary>Gamma 校正：c → c^(1/gamma)。</summary>
 public sealed class GammaFilter : PixelFilter
 {
-    public float Gamma { get; set; } = 1f;
+    private float _gamma = 1f;
 
-    public GammaFilter(float gamma = 2.2f) => Gamma = gamma <= 0f ? 1f : gamma;
+    /// <summary>Gamma 值，必须为正数（非正或非有限值构造/赋值时回退到 1）。</summary>
+    public float Gamma
+    {
+        get => _gamma;
+        set => _gamma = float.IsFinite(value) && value > 0f ? value : 1f;
+    }
+
+    public GammaFilter(float gamma = 2.2f) => Gamma = gamma;
 
     public override void Apply(ref PixelMaterial material)
     {
-        float inv = 1f / Gamma;
+        float g = Gamma;
+        float inv = 1f / (g > 0f && float.IsFinite(g) ? g : 1f);
         var p = material.Pixels;
         for (int i = 0; i < p.Length; i += 4)
         {

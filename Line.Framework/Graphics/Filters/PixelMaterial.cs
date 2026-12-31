@@ -20,28 +20,51 @@ public sealed class PixelMaterial
 
     public PixelMaterial(int width, int height)
     {
-        if (width <= 0)
-            throw new ArgumentOutOfRangeException(nameof(width));
-        if (height <= 0)
-            throw new ArgumentOutOfRangeException(nameof(height));
         Width = width;
         Height = height;
-        Pixels = new float[width * height * 4];
+        Pixels = new float[RequiredLength(width, height)];
     }
 
     public PixelMaterial(int width, int height, float[] pixels)
+    {
+        int required = RequiredLength(width, height);
+        if (pixels == null)
+            throw new ArgumentNullException(nameof(pixels));
+        if (pixels.Length != required)
+            throw new ArgumentException($"像素数组长度必须等于 Width * Height * 4（需要 {required}，实际 {pixels.Length}）。", nameof(pixels));
+        Width = width;
+        Height = height;
+        Pixels = pixels;
+    }
+
+    /// <summary>校验尺寸并返回所需的像素数据长度（checked，防止 int 溢出）。</summary>
+    private static int RequiredLength(int width, int height)
     {
         if (width <= 0)
             throw new ArgumentOutOfRangeException(nameof(width));
         if (height <= 0)
             throw new ArgumentOutOfRangeException(nameof(height));
-        if (pixels == null)
-            throw new ArgumentNullException(nameof(pixels));
-        if (pixels.Length < width * height * 4)
-            throw new ArgumentException("像素数组长度不足（需要 Width * Height * 4）。", nameof(pixels));
-        Width = width;
-        Height = height;
-        Pixels = pixels;
+        long count;
+        try
+        {
+            count = checked((long)width * height * 4);
+        }
+        catch (OverflowException)
+        {
+            throw new ArgumentOutOfRangeException(nameof(width), "尺寸过大，Width * Height * 4 超出可表示范围。");
+        }
+        if (count > Array.MaxLength)
+            throw new ArgumentOutOfRangeException(nameof(width), "尺寸过大，像素数据长度超出数组上限。");
+        return (int)count;
+    }
+
+    /// <summary>校验像素坐标范围。</summary>
+    private void ValidateCoordinates(int x, int y)
+    {
+        if ((uint)x >= (uint)Width)
+            throw new ArgumentOutOfRangeException(nameof(x));
+        if ((uint)y >= (uint)Height)
+            throw new ArgumentOutOfRangeException(nameof(y));
     }
 
     /// <summary>像素总数（Width * Height）。</summary>
@@ -64,12 +87,14 @@ public sealed class PixelMaterial
 
     public RgbaFloat GetPixel(int x, int y)
     {
+        ValidateCoordinates(x, y);
         int i = (y * Width + x) * 4;
         return new RgbaFloat(Pixels[i], Pixels[i + 1], Pixels[i + 2], Pixels[i + 3]);
     }
 
     public void SetPixel(int x, int y, RgbaFloat color)
     {
+        ValidateCoordinates(x, y);
         int i = (y * Width + x) * 4;
         Pixels[i] = color.R;
         Pixels[i + 1] = color.G;
