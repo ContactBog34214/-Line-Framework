@@ -20,8 +20,8 @@ public sealed class PcmStreamBuffer
     private int frameBytes;
 
     private float[] data = [];
-    private int dataFrames;
-    private int baseFrame;
+    private int dataFrames; // 当前窗口内的帧数（有界，int 足够）
+    private long baseFrame; // 窗口基址（绝对帧号，64 位防长时间流溢出）
     private bool eof;
 
     private int pendingBytes;
@@ -60,7 +60,7 @@ public sealed class PcmStreamBuffer
     }
 
     /// <summary>已从流里读取的总帧数（绝对上界；卸载不会改变它）。</summary>
-    public int BufferedFrames
+    public long BufferedFrames
     {
         get
         {
@@ -70,7 +70,7 @@ public sealed class PcmStreamBuffer
     }
 
     /// <summary>当前窗口的起始帧（绝对帧号）；可定位/全量载入时恒为 0。</summary>
-    public int BaseFrame
+    public long BaseFrame
     {
         get
         {
@@ -111,7 +111,7 @@ public sealed class PcmStreamBuffer
     }
 
     /// <summary>确保第 frameIndex 帧已缓冲（必要时继续从流里读）。返回该帧当前是否可用。</summary>
-    public bool EnsureFrame(int frameIndex)
+    public bool EnsureFrame(long frameIndex)
     {
         lock (_lock)
         {
@@ -127,13 +127,13 @@ public sealed class PcmStreamBuffer
     }
 
     /// <summary>读取样本（已转成 float）；越界返回 0。</summary>
-    public float GetSample(int frame, int channel)
+    public float GetSample(long frame, int channel)
     {
         lock (_lock)
         {
             if (frame < baseFrame || frame >= baseFrame + dataFrames)
                 return 0f;
-            return data[(frame - baseFrame) * channelCount + channel];
+            return data[(int)(frame - baseFrame) * channelCount + channel];
         }
     }
 
@@ -149,14 +149,14 @@ public sealed class PcmStreamBuffer
     }
 
     /// <summary>卸载第 <paramref name="frame"/> 帧之前的历史帧（流式缓冲自动卸载用）。</summary>
-    public void TrimBefore(int frame)
+    public void TrimBefore(long frame)
     {
         lock (_lock)
         {
             if (frame <= baseFrame)
                 return;
 
-            int drop = Math.Min(frame - baseFrame, dataFrames);
+            int drop = (int)Math.Min(frame - baseFrame, dataFrames);
             if (drop <= 0)
             {
                 baseFrame = frame; // 窗口本来就已经空了
@@ -198,7 +198,7 @@ public sealed class PcmStreamBuffer
     }
 
     /// <summary>从流里读取直到达到目标帧数或 EOF（可轮询流暂时没数据时返回，不算结束）。</summary>
-    private void Fill(int targetFrames)
+    private void Fill(long targetFrames)
     {
         const int chunkFrames = 4096;
         while (baseFrame + dataFrames < targetFrames && !eof && stream != null)
@@ -207,7 +207,7 @@ public sealed class PcmStreamBuffer
             // 普通流按需要的帧数读，避免无谓阻塞。
             int wantFrames = stream is IPollablePcmStream
                 ? chunkFrames
-                : Math.Min(targetFrames - (baseFrame + dataFrames), chunkFrames);
+                : (int)Math.Min(targetFrames - (baseFrame + dataFrames), chunkFrames);
             int wantBytes = wantFrames * frameBytes;
             if (staging.Length < wantBytes)
                 staging = new byte[Math.Max(wantBytes, 4096)];

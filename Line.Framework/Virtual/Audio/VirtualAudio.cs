@@ -268,7 +268,7 @@ public sealed class VirtualAudio : IAudio
             if (disposed)
                 throw new ObjectDisposedException(nameof(IAudio));
 
-            int total = channel.BufferedFrames;
+            long total = channel.BufferedFrames;
             if (restart)
                 positionFrames = channel.BaseFrame;
             else if (!Loop.Value && channel.IsComplete && total > 0 && positionFrames >= total)
@@ -414,7 +414,7 @@ public sealed class VirtualAudio : IAudio
         int i = 0;
         while (i < frames)
         {
-            int idx = (int)Math.Floor(positionFrames);
+            long idx = (long)Math.Floor(positionFrames);
             // 需要第 idx 帧及（插值用的）下一帧；流式数据不够时按需从流里读。
             bool hasFrame = channel.EnsureFrame(idx);
             if (!hasFrame)
@@ -422,7 +422,7 @@ public sealed class VirtualAudio : IAudio
                 if (!channel.IsComplete)
                     break; // 流暂时没有数据（欠载）：剩余帧保持静音
 
-                int total = channel.BufferedFrames;
+                long total = channel.BufferedFrames;
                 if (loop && channel.IsSeekable && total > 0)
                 {
                     positionFrames %= total;
@@ -435,7 +435,7 @@ public sealed class VirtualAudio : IAudio
             }
 
             double frac = positionFrames - idx;
-            int idx2 = idx + 1;
+            long idx2 = idx + 1;
             if (!channel.EnsureFrame(idx2))
             {
                 if (loop && channel.IsSeekable && channel.IsComplete && channel.BufferedFrames > 0)

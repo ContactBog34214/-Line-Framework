@@ -117,7 +117,7 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
 
     // ---- IPcmChannelSource 显式实现（供混音引擎使用） ----
 
-    int IPcmChannelSource.BufferedFrames => buffer.BufferedFrames;
+    long IPcmChannelSource.BufferedFrames => buffer.BufferedFrames;
 
     bool IPcmChannelSource.IsComplete => buffer.IsComplete;
 
@@ -125,18 +125,16 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
 
     bool IPcmChannelSource.HasFiniteLength => EffectiveLengthFrames() >= 0;
 
-    int IPcmChannelSource.SeekUpperBound =>
-        EffectiveLengthFrames() is var frames && frames >= 0
-            ? (int)Math.Min(frames, int.MaxValue)
-            : buffer.BufferedFrames;
+    long IPcmChannelSource.SeekUpperBound =>
+        EffectiveLengthFrames() is var frames && frames >= 0 ? frames : buffer.BufferedFrames;
 
-    bool IPcmChannelSource.EnsureFrame(int frameIndex) => buffer.EnsureFrame(frameIndex);
+    bool IPcmChannelSource.EnsureFrame(long frameIndex) => buffer.EnsureFrame(frameIndex);
 
-    float IPcmChannelSource.GetSample(int frame, int channel) => buffer.GetSample(frame, channel);
+    float IPcmChannelSource.GetSample(long frame, int channel) => buffer.GetSample(frame, channel);
 
     void IPcmChannelSource.OnAudioDisposed() => OnAudioDisposed();
 
-    int IPcmChannelSource.BaseFrame => buffer.BaseFrame;
+    long IPcmChannelSource.BaseFrame => buffer.BaseFrame;
 
     void IPcmChannelSource.ReportPosition(VirtualAudio audio, double positionFrames)
     {
@@ -168,10 +166,10 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
             foreach (var d in dead)
                 livePositions.Remove(d);
 
-        int margin = Math.Max(0, SampleRate); // 1 秒余量（给插值/微小回退留空间）
-        int target = min == double.MaxValue
+        long margin = Math.Max(0, SampleRate); // 1 秒余量（给插值/微小回退留空间）
+        long target = min == double.MaxValue
             ? buffer.BufferedFrames
-            : (int)Math.Floor(min) - margin;
+            : (long)Math.Floor(min) - margin;
         if (target > buffer.BaseFrame)
             buffer.TrimBefore(target);
     }
