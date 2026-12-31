@@ -185,6 +185,10 @@ public class VirtualAudioChannel : IAudioChannel, IPcmChannelSource
 
             VirtualAudio audio = system.CreateAudioCore(this, output, group);
             liveAudios++;
+            // 立即登记初始位置：即使新实例还没开始播放，也不能让其它实例的消费把它接管的
+            // 历史帧卸载掉（否则它开始播放时读到的全是已卸载的帧，流式 Channel 永久静音）。
+            if (!seekable && !released)
+                livePositions[audio] = buffer.BaseFrame;
             return audio;
         }
     }

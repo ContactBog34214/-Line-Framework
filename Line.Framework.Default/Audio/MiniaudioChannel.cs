@@ -179,6 +179,9 @@ public class MiniaudioChannel : IAudioChannel, IPcmChannelSource
 
             VirtualAudio audio = system.CreateAudioCore(this, output, group);
             liveAudios++;
+            // 立即登记初始位置：未开始播放的新实例也必须参与卸载下限计算。
+            if (!seekable && !released)
+                livePositions[audio] = buffer.BaseFrame;
             return audio;
         }
     }

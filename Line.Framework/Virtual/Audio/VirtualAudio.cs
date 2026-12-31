@@ -188,7 +188,9 @@ public sealed class VirtualAudio : IAudio
         lock (system.Sync)
         {
             int fill = windowFill;
-            int sr = channel.SampleRate;
+            // 窗口在 MixInto 里按输出帧率采集（scratch 已重采样到 outSampleRate），
+            // 频率分析必须用输出采样率，而不是源 Channel 的采样率。
+            int sr = output.SampleRate;
             if (fill <= 0 || frequencyHz <= 0f || sr <= 0 || frequencyHz >= sr * 0.5f)
                 return system.MinDb;
 
