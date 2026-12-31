@@ -216,9 +216,13 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
         inputHop = hopLen / ratio;
         searchLen = Math.Max(16, (int)Math.Round(sampleRate * 0.005));
 
-        window = new float[frameLen];
-        for (int i = 0; i < frameLen; i++)
-            window[i] = 0.5f * (1f - MathF.Cos(2f * MathF.PI * i / frameLen));
+        // window 只依赖 frameLen（仅由采样率决定）：同流上只改半音时不必重建，避免音频线程分配
+        if (window.Length != frameLen)
+        {
+            window = new float[frameLen];
+            for (int i = 0; i < frameLen; i++)
+                window[i] = 0.5f * (1f - MathF.Cos(2f * MathF.PI * i / frameLen));
+        }
 
         primeFrames =
             frameLen
@@ -270,15 +274,19 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
     /// <summary>清空内部环形缓冲与 WSOLA 状态（不改参数）。</summary>
     public void ResetState()
     {
-        Array.Clear(inRing);
-        Array.Clear(stRing);
-        inputTotal = 0;
-        stProducedUntil = 0;
-        stOutNext = 0;
-        stConsumePos = 0;
-        hasGrain = false;
-        prevGrainStart = 0;
-        stClearPos = 0;
+        // 公开方法可能被控制线程直接调用，必须与音频线程的 Process 互斥（Lock 可重入）
+        lock (_lock)
+        {
+            Array.Clear(inRing);
+            Array.Clear(stRing);
+            inputTotal = 0;
+            stProducedUntil = 0;
+            stOutNext = 0;
+            stConsumePos = 0;
+            hasGrain = false;
+            prevGrainStart = 0;
+            stClearPos = 0;
+        }
     }
 
     private float ReadInput(long frame, int channel, int channels)

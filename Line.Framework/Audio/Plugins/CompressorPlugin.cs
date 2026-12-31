@@ -9,7 +9,7 @@ namespace Line.Framework.Audio.Plugins;
 /// （非正值，0 = 未触发），供 UI 表显示。
 /// </para>
 /// </summary>
-public sealed class CompressorPlugin : AudioPlugin, IPcmAudioPlugin
+public sealed class CompressorPlugin : AudioPlugin, IAudioResetPlugin
 {
     private volatile float thresholdDb = -18f;
     private volatile float ratio = 4f;
@@ -99,6 +99,18 @@ public sealed class CompressorPlugin : AudioPlugin, IPcmAudioPlugin
 
     /// <summary>最近一次处理的最大增益约简（dB，≤ 0；0 = 未压缩）。</summary>
     public float GainReductionDb => gainReductionDb;
+
+    /// <inheritdoc />
+    public void ResetState()
+    {
+        lock (_lock)
+        {
+            // 清空包络并把增益状态填回单位增益：避免定位/重播后按旧包络衰减或漏压
+            Array.Clear(envelopes);
+            if (gainState.Length > 0)
+                Array.Fill(gainState, 1f);
+        }
+    }
 
     public void Process(Span<float> samples, int channels, int sampleRate)
     {
