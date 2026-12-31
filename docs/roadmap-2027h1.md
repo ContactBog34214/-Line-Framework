@@ -29,7 +29,7 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - `BufferedFrames` 保持「已读总帧数」不变；新增 `BaseFrame`。
 - `GetSample(frame, ch)`：`frame < BaseFrame` 或 `>= TotalFrames` 返回 0（已被卸载的历史帧）。
 - `EnsureFrame(frame)`：`frame < BaseFrame` 直接返回 `false`（不再尝试补读历史）。
-- `TrimBefore(int frame)`：把 `[BaseFrame, frame)` 从数组头部移到 `BaseFrame`，
+- `TrimBefore(long frame)`：把 `[BaseFrame, frame)` 从数组头部移到 `BaseFrame`，
   剩余帧数不够时丢弃全部；数组在空闲时压缩（`data` 只保留活动窗口，容量超过活动量 2 倍且
   活动量 < 容量/4 时 `Array.Resize` 收缩）。`Reset()` 归零基址。
 
@@ -61,6 +61,10 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - 可定位（文件/字节/PcmFloatStream）行为完全不变（BaseFrame 恒 0、可 seek/loop）。
 - 单 Audio 暂停时该 Audio 位置之前的帧不卸载（不会吃掉它需要的帧）。
 - 多 Audio 复用同一流式 Channel 时以最小位置为准。
+- 保留量有界的暂停/停止策略：暂停/停止的实例仍保留自己的位置（保证恢复时不错位），
+  但若它长期停在旧位置而同一流上其它实例持续推进，窗口会被该位置钉住而增长。
+  需要严格有界时由调用方结束/释放暂停实例（释放后从存活表移除，不再参与最小位置）；
+  被卸载的历史帧不可回放，恢复/重新播放从当前 `BaseFrame` 开始。
 
 ---
 
@@ -69,8 +73,10 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 在 `Line.Framework/Audio/Plugins/`（纯托管、跨后端、实现 `IPcmAudioPlugin`）：
 
 - `ReverbPlugin`（Schroeder 经典结构）：每声道 4 个并行梳状滤波器（带阻尼低通）+
-  2 个串联全通滤波器；参数 `RoomSize`（0~1，反馈系数）、`Damping`（0~1）、`Wet`（0~1）、
-  `Dry`（0~1）；延迟线长度按采样率缩放（基准 44.1k）。`Reset()` 清状态。
+  2 个串联全通滤波器；参数 `RoomSize`（0~0.98，作为反馈系数使用；上限封顶在 1 以下，
+  保证阻尼低通在低频接近单位增益时尾音仍会衰减、不会自激叠加到削波；0 = 无尾音旁路湿声）、
+  `Damping`（0~1）、`Mix`（0~1 干湿比）；延迟线长度按采样率缩放（基准 44.1k）。`Reset()` 清状态；
+  实现 `IAudioTailPlugin`，源播完后继续排空尾音。
 - `CompressorPlugin`：阈值 `ThresholdDb`（默认 -18）、压缩比 `Ratio`（1~20）、
   启动 `AttackMs`、释放 `ReleaseMs`、补偿增益 `MakeupDb`、软拐点 `KneeDb`；
   每声道独立包络跟随（峰值检波），增益约简量 `GainReductionDb` 只读供 UI 显示；
@@ -116,6 +122,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - 流输入（`Stream`）：先落临时文件（`Path.GetTempFileName()`，Dispose 删除），
   文件名由 `VideoDecoder.Open(string path)` 也可直接打开。
 - `Seek`：重新启动子进程带 `-ss <seconds>`（粗定位，帧时间按 `-ss` 之后重建）。
+- **帧时间限制**：rawvideo 管道只传 RGBA 字节、不解多路时间戳，`VideoFrame.Time` 按帧率/
+  帧序号重建，因此只对恒定帧率（CFR）输入准确；VFR 或带时间戳间隙的视频按名义帧率近似，
+  不保证逐帧 PTS（后续若要支持 VFR 需在 ffmpeg 侧用 `-vf showinfo`/mkv 等带时间戳的封装）。
 - 子进程标准输出被异步/同步逐帧读取；结束时读不满一帧即视为 EOF；Dispose 杀进程。
 - 同时提供 `VideoModule`（`Line.Framework.Default/App/Modules/Video/VideoModule.cs`？）
   —— 按现有模块结构提供 `IVideoDecoderFactory` 的注册与 `Video` 资源类型（`TVideo/RVideo`
@@ -159,6 +168,10 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `void Shape(string text, int start, int length, float pixelSize, bool rightToLeft, List<ShapedGlyph> glyphs)`；
   接口给默认实现（DIM）转发旧签名，Default 的 `Font` 实现为 `hbBuffer.Direction = rightToLeft ? RTL : LTR`，
   并显式设 `Script`（按文本脚本猜测，HarfBuzz `GuessSegmentProperties` 之后覆盖方向即可）。
+  **脚本边界（已知限制）**：排版器目前只按「样式 + bidi 级别」切 run，`Shape` 内部用
+  `GuessSegmentProperties` 按 run 内首个非通用脚本猜脚本；同一 LTR run 内混排多种脚本
+  （如拉丁 + 天城文）时，后者可能缺少脚本专属 shaping。后续可在切 run 时额外按
+  Unicode script 边界切分（本期未做）。
 - `TextLayoutOptions` 增加 `ParagraphDirection`（枚举 `Auto`/`LeftToRight`/`RightToLeft`）。
 - `ITextLayout.IndexPosition` / `Wrap` 在 bidi/断行变化下仍正确（测试覆盖 RTL/阿拉伯文/中文标点）。
 
@@ -190,7 +203,8 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   - 排版：按 span 切行（段内按 font/scale 选择字体，Bold/Italic 通过字体链/合成
     —— 若字体 id 含 Bold/Italic 变体？不强制，先作为样式标记透传并允许字体实现用
     `ITextFont` 的变体；若字体不支持则退化为同字形、颜色/字号仍生效）。
-  - 同一样式连续文本合并整形（含 bidi 级别 run 切分/L2 重排）；测量与绘制共用同一套
+  - 整行文本先做一次 bidi 级别计算，再按「样式 + bidi 级别」切 run 整形，最后对整行做 L2 重排
+    （不同样式的 RTL/LTR 片段也能正确相对排序）；测量与绘制共用同一套
     `BuildVisualRuns` 结果，换行/对齐与实际字形宽度一致；粗体双绘偏移、斜体切变合成。
     逐字形调用 `Font.GetGlyphTexture` 写 quad，复用 `UIText` 的颜色/颜色字形处理。
   - 与 `UIText` 一致的 `ContentIncomplete`（字体未就绪重试）与重建缓存（靠 `Refresh`）。
@@ -211,6 +225,12 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 （`PenId`/`Phase`/`Pressure`/`Tilt`/`IsEraser`），补 `TabletEvent` 别名不必要，
 文档里注明「数位板/触控笔由 PenEvent 承载」。
 
+**已知限制（压力/倾斜）**：SDL3 把压力与倾角放在独立的 `PenAxis` 事件流里，
+当前 `SDL3EventConverter.ToPenEvent` 把 `Pressure` 固定为 1、`Tilt` 固定为 0（未做
+`PenAxis` 状态合并），所以硬件压力/倾角暂不可用；PenEvent 只有位置/阶段/橡皮擦信息。
+（若要拿到真实压力/倾角，需在转换器里按 `PenId` 缓存 `PenAxis` 值并在下一次
+PenMotion/PenDown 时合入。）
+
 新增（`Line.Framework/IO/Events/DeviceEvents.cs` 或 `PeripheralEvents.cs`，全部是 `IWindowEvent`）：
 
 - `GamepadEvent`：
@@ -227,8 +247,12 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - `MidiEvent`：`MidiMessageType`（NoteOff/NoteOn/PolyPressure/ControlChange/ProgramChange/
   ChannelPressure/PitchBend/Sysex/Raw）、`int Channel`（0~15）、`int Data1`、`int Data2`、
   `int Value`（PitchBend 合并 14 位）、`ReadOnlyMemory<byte> Data`（原始消息字节）；
-  提供一个静态 `MidiEvent.Parse(ReadOnlySpan<byte>)`（不完整/实时消息处理）？
+  提供一个静态 `MidiMessage.Parse(ReadOnlySpan<byte>)`（不完整/实时消息处理）？
   解析器放 Core 的 `Line.Framework/IO/MidiMessage.cs`，供任意后端复用。
+  **实现采用有状态流式解析器** `MidiStreamParser`（非纯静态函数）：实例内部保存
+  running status、SysEx 累积与未完成消息字节，`Feed(ReadOnlySpan<byte>)` 可跨多次
+  读取调用（设备按轮询分块读到一半消息时能继续解析）；需要在多次 `Parse` 之间持续
+  状态时一律使用同一个 `MidiStreamParser` 实例。
 - `DeviceDescriptor`（Core，通用外设信息）：`int Id`、`string Name`、`DeviceType`（Gamepad/
   Joystick/Midi/Pen/Touch）、`bool IsConnected`。
 
@@ -259,6 +283,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - **WindowModule / InputModule 接线**：SDLK 设备事件经 `RawEvent` 流自动到达；
   `InputModule` 在 `SDL3Device` 初始化时启用 Gamepad/Joystick 子系统；
   事件转换器把连接/断开映射成相应事件并更新设备表。
+  **设备生命周期**：`SDL3DeviceTracker` 在收到 Added 事件时调用 `SDL_OpenGamepad`/
+  `SDL_OpenJoystick` 打开句柄并登记，Removed/模块释放时关闭句柄并清空对应状态
+  （不打开句柄就不会有后续 Button/Axis 事件与设备状态）。
 - **测试**：用合成的 `SDL.Event`（或直接调用转换器辅助方法）验证映射；
   对 `GamepadState` 的按键/轴更新做单元测试。
 
@@ -307,11 +334,13 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 - `float GetInstantDb(bool includeEffects = false)` —— 实例**当前时刻**的瞬时电平（dB）。
   - 默认（`false`）：**不含**自身插件与自身音量（原始输入电平，即「素材的电平」）；
-  - `true`：含自身插件 + 自身音量（与 `LevelsDb` 一致的处理后电平）。
-  - 多声道取平均能量/最大？约定：多声道取各声道 RMS 的均方根（即总功率的 dB），
-    静音返回 `MinDb`/`-∞` 用系统 `MinDb` 表示（与 `LevelsDb` 一致：低于 MinDb 返回 MinDb）。
+  - `true`：含自身插件 + 自身音量（处理后的电平）。
+  - 度量约定：**RMS（均方根，dBFS）**——各声道窗口内样本平方和的均方根，与 `LevelsDb`
+    的峰值检波**不是同一度量**（`includeEffects=true` 不会与 `LevelsDb` 数值相等，
+    同一正弦下 RMS 比峰值低约 3 dB），文档/测试都按 RMS 预期。
+  - 静音或窗口无数：返回系统 `MinDb`（低于 MinDb 钳到 MinDb）。
   - 实现：`VirtualAudio` 在 `MixInto` 里保存最近一块的原始样本与处理后样本（按声道），
-    读取时取最近若干帧的 RMS（例如最近一次混合块）；无数据返回系统 `MinDb`。
+    读取时取最近 `SpectrumWindowFrames` 帧的 RMS；停止时清空分析窗口（静音）。
 - `float GetFrequencyDb(float frequencyHz, bool includeEffects = false)` —— 实例在给定频率
   （Hz）上的 dB（单频点 DFT/Goertzel）：
   - 以最近 N 帧（默认 2048，按声道平均/或 `channel` 参数？约定多声道取最大，简单且安全）
@@ -326,9 +355,10 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 ### 验收
 
-- 正弦 1kHz 满幅（0.5 幅度 → 约 -6dB）测 `GetInstantDb()` 与 `GetFrequencyDb(1000)` 接近
-  -6 dB；邻近频率（如 2kHz）显著更低（< -40dB 相对）；`includeEffects` 在挂 GainPlugin(0.5)
-  后差 6dB；静音返回 MinDb。
+- 正弦 1kHz（峰值幅度 0.5）测 `GetInstantDb()` 约 **-9 dBFS**（RMS 度量：0.5/√2 ≈ -9 dBFS），
+  `GetFrequencyDb(1000)` 约 **-6 dB**（单频点幅度归一化到满幅正弦 = 0dB，0.5 幅度 ≈ -6 dB）；
+  邻近频率（如 2kHz）显著更低（< -40dB 相对）；`includeEffects` 在挂 GainPlugin(0.5)
+  后两者都差 6dB；静音返回 MinDb。
 - 多声道与 `MinDb` 钳制正确。
 
 ---
@@ -358,7 +388,8 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - 容器：`FilterContainer<TMaterial>`（泛型）+ 默认 `FilterContainer`（操作 `PixelMaterial`）：
   - 有序管线 `Add` / `Insert` / `Remove` / `Clear`、`Count`、`this[int]`；
   - `Apply(ref TMaterial material)`：按顺序执行所有启用滤镜（**原地修改**，不分配）；
-  - `Apply(TMaterial material)` 便捷；
+  - 泛型容器**不提供**值传递的 `Apply(TMaterial)` 重载（值类型会拿到拷贝、无法回写）；
+    `PixelMaterial` 容器（引用类型）另提供 `Apply(PixelMaterial)` 与返回新材质的 `ApplyCopy(PixelMaterial)`；
   - 支持把一条管线接另一条（`AddRange`）。
 - 备注：GPU 着色器容器（`ShaderContainer`）与 UI 材质在 Default；Core 的 FilterContainer 是
   与后端无关的滤镜管线，Default 可以把它用在 `UIImage`/纹理读回（后续接入点）。
