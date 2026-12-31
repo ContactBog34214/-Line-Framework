@@ -78,6 +78,15 @@ namespace Line.Framework.Default.App.Modules.IO
 
             if (!Input.TryGetHandler<TouchHandler>(out _))
                 Input.RegisterHandler(new TouchHandler());
+
+            if (!Input.TryGetHandler<GamepadHandler>(out _))
+                Input.RegisterHandler(new GamepadHandler());
+
+            if (!Input.TryGetHandler<JoystickHandler>(out _))
+                Input.RegisterHandler(new JoystickHandler());
+
+            if (!Input.TryGetHandler<MidiHandler>(out _))
+                Input.RegisterHandler(new MidiHandler());
         }
 
         /// <summary>事件泵线程（诊断/绑核用；正常情况下不需要碰它）。</summary>
@@ -177,6 +186,15 @@ namespace Line.Framework.Default.App.Modules.IO
 
             windowModule = w;
 
+            // 外设子系统：手柄/摇杆事件需要 SDL 的 Gamepad/Joystick 子系统已初始化
+            // （引用计数，本模块退出时只回收自己拿的那一次）。MIDI 不依赖 SDL。
+            var wantFlags = SDL3.SDL.InitFlags.Gamepad | SDL3.SDL.InitFlags.Joystick;
+            ownsPeripheralSubsystem = (SDL3.SDL.WasInit(wantFlags) & wantFlags) != wantFlags;
+            if (ownsPeripheralSubsystem && !SDL3.SDL.InitSubSystem(wantFlags))
+                Log.Warning($"[InputModule] SDL_InitSubSystem(Gamepad|Joystick) failed: {SDL3.SDL.GetError()}");
+            SDL3.SDL.SetGamepadEventsEnabled(true);
+            SDL3.SDL.SetJoystickEventsEnabled(true);
+
             // 以本模块为宿主 —— InputManager 只会读 Scale / Size /
             // EnableMouseRelative / TextInput / OnEvent，都是本类提供的。
             Input = new InputManager(this);
@@ -239,10 +257,17 @@ namespace Line.Framework.Default.App.Modules.IO
             eventThread = null;
         }
 
+        private bool ownsPeripheralSubsystem;
+
         protected override void OnDispose()
         {
             // 幂等：正常路径上 OnShutdown 已经停过了。
             StopEventThread();
+            if (ownsPeripheralSubsystem)
+            {
+                SDL3.SDL.QuitSubSystem(SDL3.SDL.InitFlags.Gamepad | SDL3.SDL.InitFlags.Joystick);
+                ownsPeripheralSubsystem = false;
+            }
 
             if (windowModule != null)
                 windowModule.PumpIntervalChanged = null;

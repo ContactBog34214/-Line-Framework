@@ -176,6 +176,92 @@ internal static class SDL3EventConverter
                     : PenPhase.Hover
             ),
 
+            // ---- 手柄 ----
+            SDL.EventType.GamepadButtonDown => GamepadEvent.ButtonChanged(
+                window,
+                time,
+                (int)evt.GButton.Which,
+                ToGamepadButton(evt.GButton.Button),
+                true
+            ),
+
+            SDL.EventType.GamepadButtonUp => GamepadEvent.ButtonChanged(
+                window,
+                time,
+                (int)evt.GButton.Which,
+                ToGamepadButton(evt.GButton.Button),
+                false
+            ),
+
+            SDL.EventType.GamepadAxisMotion => GamepadEvent.AxisChanged(
+                window,
+                time,
+                (int)evt.GAxis.Which,
+                ToGamepadAxis(evt.GAxis.Axis),
+                evt.GAxis.Value / 32767f
+            ),
+
+            SDL.EventType.GamepadAdded => GamepadEvent.Connected(
+                window,
+                time,
+                (int)evt.GDevice.Which,
+                SafeGamepadName(evt.GDevice.Which)
+            ),
+
+            SDL.EventType.GamepadRemoved => GamepadEvent.Disconnected(
+                window,
+                time,
+                (int)evt.GDevice.Which,
+                SafeGamepadName(evt.GDevice.Which)
+            ),
+
+            // ---- Joystick（原始设备） ----
+            SDL.EventType.JoystickButtonDown => JoystickEvent.ButtonChanged(
+                window,
+                time,
+                (int)evt.JButton.Which,
+                evt.JButton.Button,
+                true
+            ),
+
+            SDL.EventType.JoystickButtonUp => JoystickEvent.ButtonChanged(
+                window,
+                time,
+                (int)evt.JButton.Which,
+                evt.JButton.Button,
+                false
+            ),
+
+            SDL.EventType.JoystickAxisMotion => JoystickEvent.AxisChanged(
+                window,
+                time,
+                (int)evt.JAxis.Which,
+                evt.JAxis.Axis,
+                evt.JAxis.Value / 32767f
+            ),
+
+            SDL.EventType.JoystickHatMotion => JoystickEvent.HatChanged(
+                window,
+                time,
+                (int)evt.JHat.Which,
+                evt.JHat.Hat,
+                ToHatDirection(evt.JHat.Value)
+            ),
+
+            SDL.EventType.JoystickAdded => JoystickEvent.Connected(
+                window,
+                time,
+                (int)evt.JDevice.Which,
+                SafeJoystickName(evt.JDevice.Which)
+            ),
+
+            SDL.EventType.JoystickRemoved => JoystickEvent.Disconnected(
+                window,
+                time,
+                (int)evt.JDevice.Which,
+                SafeJoystickName(evt.JDevice.Which)
+            ),
+
             SDL.EventType.WindowCloseRequested => new WindowCloseEvent(window, time),
 
             // 转换不了的类型：携带原始事件，交给消费方自己判断。
@@ -292,6 +378,77 @@ internal static class SDL3EventConverter
     {
         var size = window?.Size ?? Vector2.Zero;
         return new Vector2(x * size.X, y * size.Y);
+    }
+
+    private static string SafeGamepadName(uint which)
+    {
+        try { return SDL.GetGamepadNameForID(which); }
+        catch { return null; }
+    }
+
+    private static string SafeJoystickName(uint which)
+    {
+        try { return SDL.GetJoystickNameForID(which); }
+        catch { return null; }
+    }
+
+    private static GamepadButton ToGamepadButton(byte button) =>
+        (SDL.GamepadButton)button switch
+        {
+            SDL.GamepadButton.South => GamepadButton.South,
+            SDL.GamepadButton.East => GamepadButton.East,
+            SDL.GamepadButton.West => GamepadButton.West,
+            SDL.GamepadButton.North => GamepadButton.North,
+            SDL.GamepadButton.Back => GamepadButton.Back,
+            SDL.GamepadButton.Guide => GamepadButton.Guide,
+            SDL.GamepadButton.Start => GamepadButton.Start,
+            SDL.GamepadButton.LeftStick => GamepadButton.LeftStick,
+            SDL.GamepadButton.RightStick => GamepadButton.RightStick,
+            SDL.GamepadButton.LeftShoulder => GamepadButton.LeftShoulder,
+            SDL.GamepadButton.RightShoulder => GamepadButton.RightShoulder,
+            SDL.GamepadButton.DPadUp => GamepadButton.DpadUp,
+            SDL.GamepadButton.DPadDown => GamepadButton.DpadDown,
+            SDL.GamepadButton.DPadLeft => GamepadButton.DpadLeft,
+            SDL.GamepadButton.DPadRight => GamepadButton.DpadRight,
+            SDL.GamepadButton.Misc1 => GamepadButton.Misc1,
+            SDL.GamepadButton.Misc2 => GamepadButton.Misc2,
+            SDL.GamepadButton.Misc3 => GamepadButton.Misc3,
+            SDL.GamepadButton.Misc4 => GamepadButton.Misc4,
+            SDL.GamepadButton.Misc5 => GamepadButton.Misc5,
+            SDL.GamepadButton.Misc6 => GamepadButton.Misc6,
+            SDL.GamepadButton.LeftPaddle1 => GamepadButton.Paddle1,
+            SDL.GamepadButton.RightPaddle1 => GamepadButton.Paddle2,
+            SDL.GamepadButton.LeftPaddle2 => GamepadButton.Paddle3,
+            SDL.GamepadButton.RightPaddle2 => GamepadButton.Paddle4,
+            SDL.GamepadButton.Touchpad => GamepadButton.Touchpad,
+            _ => GamepadButton.Misc1,
+        };
+
+    private static GamepadAxis ToGamepadAxis(byte axis) =>
+        (SDL.GamepadAxis)axis switch
+        {
+            SDL.GamepadAxis.LeftX => GamepadAxis.LeftX,
+            SDL.GamepadAxis.LeftY => GamepadAxis.LeftY,
+            SDL.GamepadAxis.RightX => GamepadAxis.RightX,
+            SDL.GamepadAxis.RightY => GamepadAxis.RightY,
+            SDL.GamepadAxis.LeftTrigger => GamepadAxis.LeftTrigger,
+            SDL.GamepadAxis.RightTrigger => GamepadAxis.RightTrigger,
+            _ => GamepadAxis.LeftX,
+        };
+
+    private static HatDirection ToHatDirection(byte value)
+    {
+        var hat = (SDL.JoystickHat)value;
+        var result = HatDirection.Centered;
+        if (hat is SDL.JoystickHat.Up or SDL.JoystickHat.RightUp or SDL.JoystickHat.LeftUp)
+            result |= HatDirection.Up;
+        if (hat is SDL.JoystickHat.Down or SDL.JoystickHat.RightDown or SDL.JoystickHat.LeftDown)
+            result |= HatDirection.Down;
+        if (hat is SDL.JoystickHat.Right or SDL.JoystickHat.RightUp or SDL.JoystickHat.RightDown)
+            result |= HatDirection.Right;
+        if (hat is SDL.JoystickHat.Left or SDL.JoystickHat.LeftUp or SDL.JoystickHat.LeftDown)
+            result |= HatDirection.Left;
+        return result;
     }
 
     /// <summary>
