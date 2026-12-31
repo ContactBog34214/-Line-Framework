@@ -121,6 +121,10 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `NotSupportedException`（明确提示安装 FFmpeg）。
 - 流输入（`Stream`）：先落临时文件（`Path.GetTempFileName()`，Dispose 删除），
   文件名由 `VideoDecoder.Open(string path)` 也可直接打开。
+- **工厂探测契约**：`VideoDecoders.Open(Stream)` 依次问各工厂的 `CanDecode(Stream)`，
+  因此 `CanDecode` **不得消费流**（只能读可回退的头部并在返回前恢复 `Position`，
+  或只检查 `CanSeek`/长度）；不可定位的流调用方需先自行落入临时文件/可定位缓冲再交给
+  `VideoDecoders`，否则多工厂探测可能把流读过头、导致后续 `Open(Stream)` 拿到截断数据。
 - `Seek`：重新启动子进程带 `-ss <seconds>`（粗定位，帧时间按 `-ss` 之后重建）。
 - **帧时间限制**：rawvideo 管道只传 RGBA 字节、不解多路时间戳，`VideoFrame.Time` 按帧率/
   帧序号重建，因此只对恒定帧率（CFR）输入准确；VFR 或带时间戳间隙的视频按名义帧率近似，
@@ -307,14 +311,15 @@ PenMotion/PenDown 时合入。）
   与 `SpeedPlugin` 叠加时：`Speed` 改变速率（带变调），`PitchPlugin` 负责把音高拉回或额外偏移
   —— 用户可把 `PitchPlugin.Semitones` 设为 `-12 * log2(rate)` 抵消变速变调（插件本身不读取
   Speed，纯粹做音高偏移，文档给出抵消公式；`Tempo` 能力位保持未实现）。
-- 实现：经典 WSOLA（波形相似重叠相加）流式移调器：
-  - 环形输入/输出缓冲；分析帧长按采样率定（约 30ms）、重叠 50%；
-  - 读取速率 = 2^(semitones/12)，输出以原速率产生、通过 WSOLA 在附近搜索最相似分析位置
-    （归一化互相关，搜索范围约 ±10ms）并平滑拼接，保证不改时长、不引入明显噪声；
+- 实现：两阶段流式移调器（WSOLA 时间伸缩 + 线性重采样）：
+  - 环形输入/伸缩缓冲；分析帧长按采样率定（约 30ms）、50% 重叠 Hann 窗；ratio = 2^(semitones/12)；
+  - 阶段 1（WSOLA 时间伸缩）：按步长 `hop / ratio` 读取输入（伸缩 ratio 倍），
+    在上一帧延续位置附近做归一化互相关搜索（覆盖伸缩偏移）选最相似分析位置并重叠相加，保持时长不变；
+  - 阶段 2（重采样）：对伸缩后的时间轴以步长 `ratio` 线性插值读取，恢复原时长、音高 × ratio；
+    两阶段合成后即「时长不变、音高变」；
   - 支持多声道（以第一声道做相似度搜索，所有声道用同一位置）；
-  - 参数 `Semitones`、`OverlapMs`? 仅暴露 `Semitones`、`Mix`（干湿混合 0..1，
-    默认 1=全变调；0=原声）与 `Enabled`；
-  - `Process` 无托管分配（预分配环形数组）；`Reset()` 清状态。
+  - 参数仅暴露 `Semitones`（±24 半音）、`Mix`（干湿混合 0..1，默认 1=全变调；0=原声）与 `Enabled`；
+  - `Process` 无托管分配（预分配环形数组）；`Reset()` 清状态；有约一个分析帧量级的算法延迟。
 - 采样率变化（`Process` 传入的 `sampleRate` 与上次不同）时重建缓冲参数。
 
 ### 验收
