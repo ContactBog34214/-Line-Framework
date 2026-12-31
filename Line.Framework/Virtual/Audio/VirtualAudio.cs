@@ -102,8 +102,9 @@ public sealed class VirtualAudio : IAudio
                         throw new NotSupportedException("流式 Channel 只能定位到已缓冲的位置。");
                     positionFrames = frames;
                 }
-                // 定位后清掉尾音排空计数：否则残留的尾音帧数会让下一次播完的尾音被截短
+                // 定位后清掉尾音排空计数与插件内部状态（避免上一次位置的幽灵尾音）
                 tailRemaining = 0;
+                ResetPlugins();
                 // 立即上报新位置：显式 seek 后、下次混音前，别的实例不能把目标位置的帧卸掉
                 channel.ReportPosition(this, positionFrames);
             }
@@ -285,9 +286,12 @@ public sealed class VirtualAudio : IAudio
                 positionFrames = channel.BaseFrame;
                 resetPosition = true;
             }
-            // 从头/播完重播时清掉尾音排空计数
+            // 从头/播完重播时清掉尾音排空计数并复位插件内部状态
             if (resetPosition)
+            {
                 tailRemaining = 0;
+                ResetPlugins();
+            }
 
             // 从头/自然播完后复位也立即上报，避免被其它实例的卸载越过重启点
             channel.ReportPosition(this, positionFrames);
@@ -315,6 +319,7 @@ public sealed class VirtualAudio : IAudio
             state = PlayState.Stopped;
             positionFrames = channel.BaseFrame;
             tailRemaining = 0;
+            ResetPlugins();
             channel.ReportPosition(this, positionFrames);
             Array.Clear(peaks);
             ClearWindows();
@@ -660,6 +665,22 @@ public sealed class VirtualAudio : IAudio
             Array.Clear(w);
         windowWrite = 0;
         windowFill = 0;
+    }
+
+    /// <summary>
+    /// 复位带内部状态的插件（混响延迟线/EQ 滤波状态/变调环形缓冲），
+    /// 用于定位/停止/从头重播时清掉上一次播放位置残留的音频（避免「幽灵尾音」）。
+    /// 调用方需持有 system.Sync（与音频线程「先 system.Sync 再插件锁」的顺序一致）。
+    /// </summary>
+    private void ResetPlugins()
+    {
+        foreach (var plugin in plugins)
+        {
+            if (plugin.IsDisposed)
+                continue;
+            if (plugin is IAudioResetPlugin resettable)
+                resettable.ResetState();
+        }
     }
 
     private void RaiseEnded()

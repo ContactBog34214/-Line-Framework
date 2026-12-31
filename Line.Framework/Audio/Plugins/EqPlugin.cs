@@ -52,7 +52,7 @@ public sealed class EqBand
 /// 后只保留显式添加的段。
 /// </para>
 /// </summary>
-public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
+public sealed class EqPlugin : AudioPlugin, IAudioResetPlugin
 {
     private readonly Lock _lock = new();
 
@@ -412,6 +412,9 @@ public sealed class EqPlugin : AudioPlugin, IPcmAudioPlugin
 
     private static float ClampFreq(float v, float min, float max, float fallback) =>
         float.IsNaN(v) ? fallback : Math.Clamp(v, min, max);
+
+    /// <inheritdoc />
+    public void ResetState() => Reset();
 
     /// <summary>清空各段滤波器状态（不改参数）。</summary>
     public void Reset()

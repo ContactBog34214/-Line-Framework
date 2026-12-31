@@ -9,7 +9,7 @@ namespace Line.Framework.Audio.Plugins;
 /// 延迟线长度按 44.1k 基准设计，按实际 <c>sampleRate</c> 等比缩放。
 /// </para>
 /// </summary>
-public sealed class ReverbPlugin : AudioPlugin, IAudioTailPlugin
+public sealed class ReverbPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlugin
 {
     private volatile float roomSize = 0.7f;
     private volatile float damping = 0.4f;
@@ -63,10 +63,12 @@ public sealed class ReverbPlugin : AudioPlugin, IAudioTailPlugin
     public int TailFrames(int sampleRate)
     {
         float fb = Math.Clamp(roomSize, 0f, 0.98f);
-        if (fb <= 0f || sampleRate <= 0)
+        // Mix=0（全干）没有湿声尾音，不需要排空
+        if (fb <= 0f || sampleRate <= 0 || mix <= 0f)
             return 0;
-        // 按反馈衰减估算尾音时长（秒）：反馈越接近 1 越长，封顶 8 秒
-        double seconds = Math.Min(8.0, 0.1 + 1.5 * fb / (0.05 + 1.0 - fb));
+        // 按最长梳状延迟（43.7ms）衰减到 -60dB（fb^n = 0.001）的次数估算尾音时长，封顶 8 秒
+        double passes = Math.Log(0.001) / Math.Log(fb);
+        double seconds = Math.Min(8.0, passes * 0.0437 + 0.1);
         return (int)Math.Round(sampleRate * seconds);
     }
 
@@ -130,7 +132,8 @@ public sealed class ReverbPlugin : AudioPlugin, IAudioTailPlugin
                         pos = 0;
                     combPos[c * CombDelayMs.Length + k] = pos;
                 }
-                sum *= 0.25f;
+                // 按反馈量归一化直流/谐振增益（否则 RoomSize 越大湿声越会被放大到削波）
+                sum *= 0.25f * (1f - feedback);
 
                 // 串联全通
                 for (int k = 0; k < AllPassDelayMs.Length; k++)
@@ -138,8 +141,10 @@ public sealed class ReverbPlugin : AudioPlugin, IAudioTailPlugin
                     float[] line = allPassLines[c * AllPassDelayMs.Length + k];
                     int pos = allPassPos[c * AllPassDelayMs.Length + k];
                     float delayed = line[pos];
-                    line[pos] = sum + delayed * 0.5f;
-                    sum = delayed - sum * 0.5f;
+                    // 标准 Schroeder 全通：v = x + g*d；y = d - g*v（先写入延迟线再减新值 v）
+                    float v = sum + delayed * 0.5f;
+                    line[pos] = v;
+                    sum = delayed - v * 0.5f;
                     pos++;
                     if (pos >= line.Length)
                         pos = 0;
@@ -189,6 +194,9 @@ public sealed class ReverbPlugin : AudioPlugin, IAudioTailPlugin
             }
         }
     }
+
+    /// <inheritdoc />
+    public void ResetState() => Reset();
 
     /// <summary>清空延迟线与滤波器状态（切歌/重新开始时可调用）。</summary>
     public void Reset()

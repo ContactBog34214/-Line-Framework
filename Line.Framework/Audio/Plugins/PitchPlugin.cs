@@ -15,7 +15,7 @@ namespace Line.Framework.Audio.Plugins;
 /// 稳态处理不分配托管内存（环形缓冲与 dry/wet 缓冲预分配）。有约一个分析帧量级的算法延迟。
 /// </para>
 /// </summary>
-public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
+public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlugin
 {
     private volatile float semitones;
     private volatile float mix = 1f;
@@ -262,7 +262,13 @@ public sealed class PitchPlugin : AudioPlugin, IPcmAudioPlugin
         return p;
     }
 
-    private void ResetState()
+    /// <inheritdoc />
+    public int TailFrames(int sampleRate) =>
+        // 预卷延迟里还压着未输出的末尾内容：排空这些帧让结尾不被截断
+        Math.Abs(semitones) < 0.001f || primeFrames <= 0 ? 0 : primeFrames * 2;
+
+    /// <summary>清空内部环形缓冲与 WSOLA 状态（不改参数）。</summary>
+    public void ResetState()
     {
         Array.Clear(inRing);
         Array.Clear(stRing);
