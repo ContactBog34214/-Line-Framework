@@ -79,12 +79,15 @@ public class FilterContainer<TMaterial>
 {
     private readonly List<GraphicsFilter<TMaterial>> filters = [];
 
+    /// <summary>容器内部同步对象（派生类扩展自己的附加状态时共用同一把锁，保证多步操作原子）。</summary>
+    protected readonly object Gate = new();
+
     /// <summary>滤镜数量。</summary>
     public int Count
     {
         get
         {
-            lock (filters)
+            lock (Gate)
                 return filters.Count;
         }
     }
@@ -92,35 +95,35 @@ public class FilterContainer<TMaterial>
     /// <summary>追加一个滤镜。</summary>
     public void Add(GraphicsFilter<TMaterial> filter)
     {
-        lock (filters)
+        lock (Gate)
             filters.Add(filter);
     }
 
     /// <summary>在指定位置插入滤镜。</summary>
     public void Insert(int index, GraphicsFilter<TMaterial> filter)
     {
-        lock (filters)
+        lock (Gate)
             filters.Insert(index, filter);
     }
 
     /// <summary>移除与给定滤镜相等的第一个条目。</summary>
     public bool Remove(GraphicsFilter<TMaterial> filter)
     {
-        lock (filters)
+        lock (Gate)
             return filters.Remove(filter);
     }
 
     /// <summary>移除指定位置的滤镜。</summary>
     public void RemoveAt(int index)
     {
-        lock (filters)
+        lock (Gate)
             filters.RemoveAt(index);
     }
 
     /// <summary>清空管线。</summary>
     public virtual void Clear()
     {
-        lock (filters)
+        lock (Gate)
             filters.Clear();
     }
 
@@ -129,24 +132,24 @@ public class FilterContainer<TMaterial>
     {
         get
         {
-            lock (filters)
+            lock (Gate)
                 return filters[index];
         }
         set
         {
-            lock (filters)
+            lock (Gate)
                 filters[index] = value;
         }
     }
 
     /// <summary>把另一条管线里的滤镜按顺序追加到末尾。</summary>
-    public void AddRange(FilterContainer<TMaterial> other)
+    public virtual void AddRange(FilterContainer<TMaterial> other)
     {
         ArgumentNullException.ThrowIfNull(other);
         GraphicsFilter<TMaterial>[] snapshot;
-        lock (other.filters)
+        lock (other.Gate)
             snapshot = other.filters.ToArray();
-        lock (filters)
+        lock (Gate)
             filters.AddRange(snapshot);
     }
 
@@ -154,7 +157,7 @@ public class FilterContainer<TMaterial>
     public void Apply(ref TMaterial material)
     {
         GraphicsFilter<TMaterial>[] snapshot;
-        lock (filters)
+        lock (Gate)
             snapshot = filters.ToArray();
         for (int i = 0; i < snapshot.Length; i++)
             snapshot[i].Apply(ref material);
@@ -170,20 +173,24 @@ public sealed class FilterContainer : FilterContainer<PixelMaterial>
     // 记录 IPixelFilter 包装出的委托，支持按滤镜对象移除（而不只是按索引）。
     private readonly Dictionary<IPixelFilter, GraphicsFilter<PixelMaterial>> wrappers = new();
 
-    /// <summary>添加一个实现 <see cref="IPixelFilter"/> 的滤镜（预设或自定义）。</summary>
+    /// <summary>添加一个实现 <see cref="IPixelFilter"/> 的滤镜（预设或自定义）；同一实例重复添加会被忽略。</summary>
     public void Add(IPixelFilter filter)
     {
         ArgumentNullException.ThrowIfNull(filter);
-        GraphicsFilter<PixelMaterial> wrapper = new(
-            (ref PixelMaterial m) =>
-            {
-                if (filter.Enabled)
-                    filter.Apply(ref m);
-            }
-        );
-        lock (wrappers)
+        lock (Gate)
+        {
+            if (wrappers.ContainsKey(filter))
+                return; // 已经在管线里：不重复添加，避免产生无法按滤镜移除的孤儿包装器
+            GraphicsFilter<PixelMaterial> wrapper = new(
+                (ref PixelMaterial m) =>
+                {
+                    if (filter.Enabled)
+                        filter.Apply(ref m);
+                }
+            );
             wrappers[filter] = wrapper;
-        Add(wrapper);
+            Add(wrapper);
+        }
     }
 
     /// <summary>移除先前用 <see cref="Add(IPixelFilter)"/> 添加的滤镜。</summary>
@@ -191,21 +198,45 @@ public sealed class FilterContainer : FilterContainer<PixelMaterial>
     {
         if (filter == null)
             return false;
-        GraphicsFilter<PixelMaterial> wrapper;
-        lock (wrappers)
+        lock (Gate)
         {
-            if (!wrappers.Remove(filter, out wrapper))
+            if (!wrappers.Remove(filter, out var wrapper))
                 return false;
+            return Remove(wrapper);
         }
-        return Remove(wrapper);
     }
 
     /// <inheritdoc />
     public override void Clear()
     {
-        lock (wrappers)
+        lock (Gate)
+        {
             wrappers.Clear();
-        base.Clear();
+            base.Clear();
+        }
+    }
+
+    /// <inheritdoc />
+    public override void AddRange(FilterContainer<PixelMaterial> other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+        // 先按基类逻辑复制委托列表（内部会锁 other.Gate 取快照），再同步包装器映射，
+        // 这样通过 AddRange 带过来的 IPixelFilter 也能在目标容器里按对象移除。
+        List<KeyValuePair<IPixelFilter, GraphicsFilter<PixelMaterial>>> copied = null;
+        if (other is FilterContainer pixelOther)
+        {
+            lock (pixelOther.Gate)
+                copied = new(pixelOther.wrappers);
+        }
+        base.AddRange(other);
+        if (copied != null)
+        {
+            lock (Gate)
+            {
+                foreach (var kv in copied)
+                    wrappers[kv.Key] = kv.Value;
+            }
+        }
     }
 
     /// <summary>
