@@ -13,11 +13,22 @@ internal static class SDL3DeviceTracker
     private static readonly Dictionary<uint, nint> Gamepads = [];
     private static readonly Dictionary<uint, nint> Joysticks = [];
 
+    // CloseAll 之后不再接受新的打开请求：事件线程若晚一步处理 Added 事件，
+    // 也不会在 CloseAll 清空字典后偷偷打开一个没人关闭的句柄（泄漏）。
+    private static bool accepting = true;
+
+    /// <summary>模块重新初始化时恢复接受打开请求（配合 <see cref="CloseAll"/> 使用）。</summary>
+    public static void Enable()
+    {
+        lock (Gate)
+            accepting = true;
+    }
+
     public static void OpenGamepad(uint which)
     {
         lock (Gate)
         {
-            if (Gamepads.ContainsKey(which))
+            if (!accepting || Gamepads.ContainsKey(which))
                 return;
             nint handle = 0;
             try
@@ -53,7 +64,7 @@ internal static class SDL3DeviceTracker
     {
         lock (Gate)
         {
-            if (Joysticks.ContainsKey(which))
+            if (!accepting || Joysticks.ContainsKey(which))
                 return;
             nint handle = 0;
             try
@@ -92,6 +103,7 @@ internal static class SDL3DeviceTracker
         List<nint> joysticks;
         lock (Gate)
         {
+            accepting = false;
             gamepads = [.. Gamepads.Values];
             joysticks = [.. Joysticks.Values];
             Gamepads.Clear();

@@ -195,6 +195,8 @@ namespace Line.Framework.Default.App.Modules.IO
                 Log.Warning($"[InputModule] SDL_InitSubSystem(Gamepad|Joystick) failed: {SDL3.SDL.GetError()}");
             SDL3.SDL.SetGamepadEventsEnabled(true);
             SDL3.SDL.SetJoystickEventsEnabled(true);
+            // 模块启动时允许跟踪器打开句柄（上次 CloseAll 会关闭接受开关）
+            SDL3DeviceTracker.Enable();
 
             // 以本模块为宿主 —— InputManager 只会读 Scale / Size /
             // EnableMouseRelative / TextInput / OnEvent，都是本类提供的。
