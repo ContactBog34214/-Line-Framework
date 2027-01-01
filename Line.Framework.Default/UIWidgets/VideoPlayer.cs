@@ -208,7 +208,10 @@ public class VideoPlayer : UIContainer
                 try
                 {
                     texture.Update(frame.Pixels);
-                    handle.ReleaseFrame(snap); // 像素已拷进 GPU 纹理，缓冲可以还给解码线程复用
+                    // ITexture.Update 的契约是「只在调用期间读 source」（实现会先拷进自己的
+                    // 暂存/传输缓冲，两个后端都是同步 CPU 拷贝），所以返回后就能把像素缓冲
+                    // 还给解码线程复用，不存在 GPU 还没读就被新帧覆写的风险。
+                    handle.ReleaseFrame(snap);
                     _lastFrameVersion = version; // 成功上载后才记版本：失败/未就绪时下一帧会重试
                     if (!_reportedFirstFrame)
                     {
@@ -369,10 +372,12 @@ public class VideoPlayer : UIContainer
     {
         ReleaseLease();
         DisposeTexture();
-        // 重新附加后要能重画首帧：清掉帧版本与句柄缓存
+        // 重新附加后要能重画首帧：清掉帧版本与句柄缓存，并让 AutoPlay 重新生效
         _handle = null;
         _lastFrameVersion = -1;
         _seenVersion = -1;
+        autoPlayed = false;
+        _reportedFirstFrame = false;
         base.OnDetached();
     }
 }
