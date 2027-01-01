@@ -22,7 +22,7 @@ namespace Line.Framework.Default.UIWidgets;
 /// 解码由 <see cref="VideoHandle"/> 的后台线程负责，控件只消费已发布的帧。
 /// </para>
 /// </summary>
-public class VideoPlayer : UIWidget
+public class VideoPlayer : UIContainer
 {
     /// <summary>显式指定的资源提供者（构造注入）；null 时从 Context 取。</summary>
     private readonly IResourceProvider _providerOverride;
@@ -192,13 +192,11 @@ public class VideoPlayer : UIWidget
 
         var frame = snap.Frame;
         long version = snap.Version;
-        bool uploaded = false;
         if (version != _lastFrameVersion && EnsureTexture(frame.Width, frame.Height))
         {
             try
             {
                 texture.Update(frame.Pixels);
-                uploaded = true;
                 _lastFrameVersion = version; // 成功上载后才记版本：失败/未就绪时下一帧会重试
             }
             catch (Exception ex)
@@ -324,6 +322,30 @@ public class VideoPlayer : UIWidget
         _leaseProvider = null;
     }
 
+    /// <summary>上一帧见到的视频帧版本（用于每帧比较：新帧到来时让内容缓存失效、重画并上传）。</summary>
+    private long _seenVersion = -1;
+
+    /// <summary>
+    /// 每帧 Compose 前调用（UIContainer.OnComposing）：检查是否有新帧。
+    /// <para>
+    /// <b>关键</b>：UIWidget 的内容是按 <see cref="UIWidget.ContentVersion"/> 缓存的，
+    /// 只在版本变化时才调用 <see cref="BuildContent"/>。视频帧由后台线程不断更新，
+    /// 所以必须在这里「发现新帧 → <c>InvalidateContent()</c>」，否则画面会停在第一帧。
+    /// </para>
+    /// </summary>
+    protected override void OnComposing(Vector2 size, float scale)
+    {
+        var handle = _handle;
+        if (handle == null)
+            return;
+        long version = handle.FrameVersion;
+        if (version != _seenVersion)
+        {
+            _seenVersion = version;
+            InvalidateContent();
+        }
+    }
+
     /// <inheritdoc/>
     protected override void OnDetached()
     {
@@ -332,6 +354,7 @@ public class VideoPlayer : UIWidget
         // 重新附加后要能重画首帧：清掉帧版本与句柄缓存
         _handle = null;
         _lastFrameVersion = -1;
+        _seenVersion = -1;
         base.OnDetached();
     }
 }

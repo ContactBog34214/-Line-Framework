@@ -186,12 +186,29 @@ public sealed class VideoHandle : IDisposable
         }
     }
 
-    /// <summary>发布一帧（解码线程唯一调用者；持 gate 之外的原子交换即可）。</summary>
+    // 发布快照的像素缓冲（3 份轮换）：解码器实现可能复用帧缓冲（IVideoDecoder 允许），
+    // 所以发布前把像素拷进自己的缓冲，读侧（控件）在任意时刻读到的一帧都是稳定的。
+    // 拷贝是 8MB/帧的 memcpy（约 1ms），但没有托管分配（不产生 GC 压力）。
+    private byte[][] snapRing;
+    private int snapRingIndex;
+
+    /// <summary>发布一帧（解码线程唯一调用者；原子交换快照引用）。</summary>
     private void Publish(VideoFrame frame)
     {
         if (frame == null)
             return;
-        var snap = new VideoFrameSnapshot(frame, ++nextVersion);
+        byte[] src = frame.Pixels;
+        if (snapRing == null || snapRing[0].Length != src.Length)
+        {
+            snapRing = [new byte[src.Length], new byte[src.Length], new byte[src.Length]];
+            snapRingIndex = 0;
+        }
+        byte[] dst = snapRing[snapRingIndex];
+        snapRingIndex = (snapRingIndex + 1) % snapRing.Length;
+        Buffer.BlockCopy(src, 0, dst, 0, src.Length);
+
+        var stable = new VideoFrame(dst, frame.Width, frame.Height, frame.Time, frame.Index);
+        var snap = new VideoFrameSnapshot(stable, ++nextVersion);
         Volatile.Write(ref snapshot, snap);
     }
 

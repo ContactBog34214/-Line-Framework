@@ -346,13 +346,31 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
 
     public VideoInfo Info => info;
 
+    // 帧缓冲环形复用（3 份）：1080p 每帧 8MB，若每帧 new 一次，30fps 就是 250MB/s 的
+    // 托管分配，会带来持续 Gen2 GC 压力（播放卡顿）。调用方（VideoHandle）在发布前
+    // 会把像素拷进自己的快照缓冲，所以这里 3 份轮换足够安全。
+    private byte[][] frameRing;
+    private int frameRingIndex;
+
+    private byte[] RentFrameBuffer(int frameBytes)
+    {
+        if (frameRing == null || frameRing[0].Length != frameBytes)
+        {
+            frameRing = [new byte[frameBytes], new byte[frameBytes], new byte[frameBytes]];
+            frameRingIndex = 0;
+        }
+        byte[] buf = frameRing[frameRingIndex];
+        frameRingIndex = (frameRingIndex + 1) % frameRing.Length;
+        return buf;
+    }
+
     public VideoFrame ReadFrame()
     {
         if (process == null)
             return null;
 
         int frameBytes = info.FrameBytes;
-        byte[] buffer = new byte[frameBytes];
+        byte[] buffer = RentFrameBuffer(frameBytes);
         int total = 0;
         while (total < frameBytes)
         {

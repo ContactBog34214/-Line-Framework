@@ -127,6 +127,16 @@ public sealed class TVideo : ResourceType
     public IResource Create(string format, byte[] data) =>
         new RVideo(() => openByFormat(format, data));
 
+    /// <summary>按文件路径创建资源（不复制数据，解码器直接从路径读；需要提供 openByPath）。</summary>
+    public IResource CreateFromPath(string path)
+    {
+        if (openByPath == null)
+            throw new InvalidOperationException(
+                "此 TVideo 未提供按路径打开的实现（构造时 openByPath 为 null）。"
+            );
+        return new RVideo(() => openByPath(path));
+    }
+
     /// <summary>默认格式提示。实际封装识别交给解码后端（Default 后端是 ffmpeg，它自识别）。</summary>
     public const string DefaultFormat = "mp4";
 }

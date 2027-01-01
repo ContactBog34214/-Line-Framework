@@ -81,6 +81,7 @@ public static class SimpleGameMain
     static ResourceModule resourceModule;
     static AudioModule audioModule;
     static VideoModule videoModule;
+    static string videoPathArg;
     static GameUpdateThread updateThread;
 
     static readonly Stopwatch sw = new();
@@ -346,6 +347,7 @@ void main()
         {
             videoModule = new VideoModule();
             app.AddModule(videoModule);
+            videoPathArg = args.FirstOrDefault(a => a.StartsWith("--video="))?["--video=".Length..];
         }
 
         app.Invoke(
@@ -1609,14 +1611,27 @@ void main()
         // ---- 视频演示：VideoPlayer 控件 + 播放控制（需要 --no-video 之外都挂载）----
         if (videoModule != null)
         {
-            // 资源：EmbeddedResource 流 → ResourceModule "Video" 类型 → byte[]（格式+数据）
-            using (var vs = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(
-                "SimpleGame.assets.test-video.mp4"))
+            // --video=<路径>：直接用文件路径打开（不复制数据，适合大文件）；
+            // 否则用内置测试视频走「格式 + 数据」路径（EmbeddedResource 流 → TVideo.Create）。
+            string videoArg = videoPathArg;
+            if (!string.IsNullOrEmpty(videoArg) && File.Exists(videoArg))
             {
-                if (vs != null)
-                    _ = resourceModule.Resource.Create("Video", "test-video", vs);
-                else
-                    Log.Warning("[SimpleGame] 内置测试视频缺失（SimpleGame.assets.test-video.mp4）");
+                Log.Info($"[SimpleGame] 视频测试用文件路径：{videoArg}（大小 {new FileInfo(videoArg).Length / 1024 / 1024}MB）");
+                resourceModule.Resource.AddResource(
+                    "test-video",
+                    videoModule.VideoType.CreateFromPath(videoArg)
+                );
+            }
+            else
+            {
+                using (var vs = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(
+                    "SimpleGame.assets.test-video.mp4"))
+                {
+                    if (vs != null)
+                        _ = resourceModule.Resource.Create("Video", "test-video", vs);
+                    else
+                        Log.Warning("[SimpleGame] 内置测试视频缺失（SimpleGame.assets.test-video.mp4）");
+                }
             }
 
             var videoPanel = new UIContainer
@@ -1625,7 +1640,10 @@ void main()
                 Position = new Coord2(new Vector2(-20, -20), new Vector2(1f, 1f)),
                 Origin = new Vector2(1f, 1f),
                 Size = new Coord2(new Vector2(420, 380), Vector2.Zero),
-                Visible = new DynamicValue<bool>(false),
+                // 注意：不要写 new DynamicValue<bool>(x)——T=bool 时会命中
+                // DynamicValue(bool readOnly) 那个重载，值被丢弃、变成只读的 default(false)。
+                // 用隐式转换才是「给值」。
+                Visible = !string.IsNullOrEmpty(videoArg),
             };
             videoPanel.AddChild(
                 new UIBox
@@ -1644,6 +1662,7 @@ void main()
             {
                 Name = "VideoPlayer",
                 VideoId = "test-video",
+                AutoPlay = !string.IsNullOrEmpty(videoArg),
                 BackgroundColor = new DynamicValue<RgbaFloat>(new RgbaFloat(0f, 0f, 0f, 1f)),
                 Position = new Coord2(new Vector2(10, 10), Vector2.Zero),
                 Size = new Coord2(new Vector2(400, 225), Vector2.Zero),
