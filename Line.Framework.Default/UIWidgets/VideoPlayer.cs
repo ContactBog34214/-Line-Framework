@@ -181,24 +181,25 @@ public class VideoPlayer : UIWidget
             handle.Play();
         }
 
-        var frame = handle.CurrentFrame;
-        long version = handle.FrameVersion;
-        bool frameChanged = version != _lastFrameVersion;
-        _lastFrameVersion = version;
-
-        if (frame == null)
+        // 一次原子读取「帧 + 版本号」快照（两者永远一致，不会出现新版本配旧帧）
+        var snap = handle.Snapshot;
+        if (snap?.Frame == null)
         {
-            // 尚未解出首帧：下一帧重试
+            // 尚未解出首帧（后台线程正在打开解码器）：下一帧重试，不阻塞渲染线程
             ContentIncomplete = true;
             return;
         }
 
-        // 每帧解出新帧时把像素上载进纹理；帧没变走缓存顶点，不上载也不重画
-        if (frameChanged && EnsureTexture(frame.Width, frame.Height))
+        var frame = snap.Frame;
+        long version = snap.Version;
+        bool uploaded = false;
+        if (version != _lastFrameVersion && EnsureTexture(frame.Width, frame.Height))
         {
             try
             {
                 texture.Update(frame.Pixels);
+                uploaded = true;
+                _lastFrameVersion = version; // 成功上载后才记版本：失败/未就绪时下一帧会重试
             }
             catch (Exception ex)
             {
@@ -207,6 +208,7 @@ public class VideoPlayer : UIWidget
                     _reportedTexError = true;
                     Log.Error($"[VideoPlayer] '{Name}' texture update failed: {ex.Message}");
                 }
+                ContentIncomplete = true;
             }
         }
 
@@ -327,6 +329,9 @@ public class VideoPlayer : UIWidget
     {
         ReleaseLease();
         DisposeTexture();
+        // 重新附加后要能重画首帧：清掉帧版本与句柄缓存
+        _handle = null;
+        _lastFrameVersion = -1;
         base.OnDetached();
     }
 }

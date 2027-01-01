@@ -36,16 +36,19 @@ public sealed class RVideo : IResource
     /// <summary>使用句柄（<see cref="VideoHandle"/>）。</summary>
     public object GetHandle() => handle;
 
-    /// <summary>打开解码器（同步；内部会拉起子进程/解析封装并解出首帧）。</summary>
+    /// <summary>
+    /// 装载：立即返回。<see cref="VideoHandle"/> 构造函数只启动后台解码线程，
+    /// 真正耗时的「拉起解码器 / 探测封装 / 解首帧」在后台线程完成（不阻塞调用线程）。
+    /// </summary>
     public Task Load()
     {
         if (handle != null)
             return Task.CompletedTask;
-        handle = new VideoHandle(openDecoder());
+        handle = new VideoHandle(openDecoder);
         return Task.CompletedTask;
     }
 
-    /// <summary>释放解码器（杀子进程/删临时文件），保留数据以便再次加载。</summary>
+    /// <summary>释放句柄（立即返回；解码器由后台线程退出前释放），保留数据以便再次加载。</summary>
     public Task Release()
     {
         handle?.Dispose();
@@ -93,17 +96,20 @@ public sealed class TVideo : ResourceType
         this.openByPath = openByPath;
     }
 
-    /// <summary>按「格式 + 数据」打开（不经资源管理器，直接拿句柄）。</summary>
-    public VideoHandle Open(string format, byte[] data) => new(openByFormat(format, data));
+    /// <summary>
+    /// 按「格式 + 数据」打开（不经资源管理器，直接拿句柄）。立即返回：
+    /// 解码器在后台线程打开，不阻塞调用方。
+    /// </summary>
+    public VideoHandle Open(string format, byte[] data) => new(() => openByFormat(format, data));
 
-    /// <summary>按文件路径打开（需要构造时提供 openByPath）。</summary>
+    /// <summary>按文件路径打开（需要构造时提供 openByPath）。立即返回，解码器后台打开。</summary>
     public VideoHandle Open(string path)
     {
         if (openByPath == null)
             throw new InvalidOperationException(
                 "此 TVideo 未提供按路径打开的实现（构造时 openByPath 为 null）。"
             );
-        return new VideoHandle(openByPath(path));
+        return new VideoHandle(() => openByPath(path));
     }
 
     /// <summary>默认创建：把流读成 byte[]（资源管理器走这条路径），格式默认 "mp4"。</summary>

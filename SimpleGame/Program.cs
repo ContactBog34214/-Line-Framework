@@ -2621,14 +2621,15 @@ internal sealed class VideoStateTicker : UIContainer
     protected override void OnComposing(Vector2 size, float scale)
     {
         var h = player.Handle;
-        if (h == null)
+        var info = h?.Info;
+        if (h == null || info == null)
         {
             text.Text = "（视频资源加载中…）";
             return;
         }
         text.Text =
             $"状态 {h.State}  位置 {h.Position.TotalSeconds:0.00}s / "
-            + $"{(h.Info.HasKnownDuration ? $"{h.Info.Duration.TotalSeconds:0.00}s" : "?")}  "
-            + $"帧率 {h.Info.FrameRate:0.#}  尺寸 {h.Info.Width}x{h.Info.Height}";
+            + $"{(info.HasKnownDuration ? $"{info.Duration.TotalSeconds:0.00}s" : "?")}  "
+            + $"帧率 {info.FrameRate:0.#}  尺寸 {info.Width}x{info.Height}";
     }
 }

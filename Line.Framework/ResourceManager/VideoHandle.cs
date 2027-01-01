@@ -18,40 +18,73 @@ public enum VideoPlayerState
     Ended,
 }
 
+/// <summary>一帧的不可变快照：帧与版本号始终一起发布/读取（不会出现「新版本号配旧帧」）。</summary>
+public sealed class VideoFrameSnapshot
+{
+    public readonly VideoFrame Frame;
+    public readonly long Version;
+
+    public VideoFrameSnapshot(VideoFrame frame, long version)
+    {
+        Frame = frame;
+        Version = version;
+    }
+}
+
 /// <summary>
 /// 视频资源的「使用句柄」：<see cref="RVideo"/> 通过 <see cref="IResource.GetHandle"/> 暴露给控件。
 /// <para>
-/// 它包住一个 <see cref="IVideoDecoder"/>，提供 Play/Pause/Seek/Stop 等控制与「当前帧」访问；
-/// 解码在后台线程按 <see cref="VideoInfo.FrameRate"/> 节拍推进，当前帧通过原子引用发布 ——
-/// 控件侧拿到的永远是完整的一帧，不加锁。
+/// <b>线程模型（性能关键）</b>：解码器（<see cref="IVideoDecoder"/>）从打开到释放<b>只由内部
+/// 那条后台解码线程触碰</b>；控件/逻辑线程调用 <see cref="Play"/>/<see cref="Pause"/>/
+/// <see cref="Stop"/>/<see cref="Seek"/> 时只做「置标志 + Pulse」的命令投递，<b>立即返回、不阻塞</b>。
+/// 载入（拉起 ffmpeg / 解首帧）、定位（重启子进程）、停止（Reset+读首帧）、释放（杀进程）这些
+/// 耗时操作全部在后台线程完成 —— 否则它们会把渲染线程/UI 线程卡住（卡顿）。
+/// </para>
+/// <para>
+/// 当前帧用不可变快照 <see cref="VideoFrameSnapshot"/> 原子发布（帧 + 版本号一起换），读侧只做
+/// 一次原子读，不加锁。
 /// </para>
 /// </summary>
 public sealed class VideoHandle : IDisposable
 {
-    private IVideoDecoder decoder;
+    private readonly Func<IVideoDecoder> openDecoder;
     private readonly object gate = new();
 
-    // 双缓冲当前帧：解码线程写 back，原子换到 front；控件读 front（不再改动）。
-    private VideoFrame front;
-    private VideoFrame back;
-    private long frontVersion; // 发布序号（每发布一帧 +1，用于控件判断「换帧了」）
+    private IVideoDecoder decoder; // 只在解码线程上访问（Dispose 在解码线程退出后执行）
+    private bool decoderOpened;
+
+    // 发布快照：帧 + 版本号不可变对象，原子引用交换
+    private VideoFrameSnapshot snapshot;
+    private long nextVersion;
 
     private VideoPlayerState state = VideoPlayerState.Stopped;
-    private long positionMs; // 已播放时长（按帧推进累计，Paused 不增）
-    private Thread thread;
-    private volatile bool running;
-    private long generation; // 控制代数：Seek/Stop/Play 后 +1，让旧循环立即作废
+    private long positionMs;
+    private TimeSpan? seekRequest; // 待执行的定位请求（由解码线程执行）
+    private bool resetRequested; // 待执行的回到开头（Stop）
+    private bool stopRequested; // 解码线程退出
     private bool disposed;
+    private Thread worker;
 
-    internal VideoHandle(IVideoDecoder decoder)
+    internal VideoHandle(Func<IVideoDecoder> openDecoder)
     {
-        this.decoder = decoder ?? throw new ArgumentNullException(nameof(decoder));
-        // 打开即先解出第一帧（Stopped 状态也有画面）
-        Publish(decoder.ReadFrame());
+        this.openDecoder = openDecoder ?? throw new ArgumentNullException(nameof(openDecoder));
+        worker = new Thread(WorkerLoop)
+        {
+            IsBackground = true,
+            Name = "VideoDecode",
+        };
+        worker.Start();
     }
 
-    /// <summary>视频信息。</summary>
-    public VideoInfo Info => decoder?.Info;
+    /// <summary>视频信息；解码器尚未打开（载入中）时返回 null。</summary>
+    public VideoInfo Info
+    {
+        get
+        {
+            lock (gate)
+                return decoderOpened ? decoder?.Info : null;
+        }
+    }
 
     /// <summary>播放状态。</summary>
     public VideoPlayerState State
@@ -66,11 +99,15 @@ public sealed class VideoHandle : IDisposable
     /// <summary>已播放时长（暂停/停止时保持不变）。</summary>
     public TimeSpan Position => TimeSpan.FromMilliseconds(Interlocked.Read(ref positionMs));
 
-    /// <summary>当前已发布的帧（可能为 null：尚未解出首帧或已释放）。</summary>
-    public VideoFrame CurrentFrame => Volatile.Read(ref front);
+    /// <summary>当前已发布的帧快照（帧与版本号一致）；尚未解出首帧或已释放时为 null。</summary>
+    /// <summary>原子读取当前帧快照（帧与版本号一致）；尚未解出首帧或已释放时为 null。</summary>
+    public VideoFrameSnapshot Snapshot => Volatile.Read(ref snapshot);
+
+    /// <summary>当前帧（可能为 null：尚未解出首帧或已释放）。</summary>
+    public VideoFrame CurrentFrame => Snapshot?.Frame;
 
     /// <summary>当前帧的发布序号；控件用它与上次值比较判断「换帧了」。</summary>
-    public long FrameVersion => Volatile.Read(ref frontVersion);
+    public long FrameVersion => Snapshot?.Version ?? -1;
 
     /// <summary>是否正在播放。</summary>
     public bool IsPlaying
@@ -82,42 +119,47 @@ public sealed class VideoHandle : IDisposable
         }
     }
 
-    /// <summary>开始播放（已在播放/已播完时是 no-op；Ended 后请先 <see cref="Reset"/>）。</summary>
+    /// <summary>开始播放（已在播放/已播完时是 no-op；Ended 后请先 <see cref="Reset"/>）。立即返回。</summary>
     public void Play()
     {
         lock (gate)
         {
-            if (disposed || decoder == null)
+            if (disposed)
                 return;
             if (state == VideoPlayerState.Playing)
                 return;
+            if (state == VideoPlayerState.Ended)
+                return;
             state = VideoPlayerState.Playing;
-            StartThread();
+            Monitor.PulseAll(gate);
         }
     }
 
-    /// <summary>暂停（保持当前帧）。</summary>
+    /// <summary>暂停（保持当前帧）。立即返回。</summary>
     public void Pause()
     {
         lock (gate)
         {
             if (state == VideoPlayerState.Playing)
+            {
                 state = VideoPlayerState.Paused;
+                Monitor.PulseAll(gate);
+            }
         }
     }
 
-    /// <summary>停止：回到第 0 帧并停在 Stopped。</summary>
+    /// <summary>停止：回到第 0 帧并停在 Stopped。立即返回（真正的 Reset+读首帧在解码线程上做）。</summary>
     public void Stop()
     {
         lock (gate)
         {
-            if (disposed || decoder == null)
+            if (disposed)
                 return;
             state = VideoPlayerState.Stopped;
-            Interlocked.Increment(ref generation); // 作废当前循环（若在播放）
+            resetRequested = true;
+            seekRequest = null;
             Interlocked.Exchange(ref positionMs, 0);
-            decoder.Reset();
-            Publish(decoder.ReadFrame());
+            Monitor.PulseAll(gate);
         }
     }
 
@@ -125,111 +167,193 @@ public sealed class VideoHandle : IDisposable
     public void Reset() => Stop();
 
     /// <summary>
-    /// 定位到指定时间。返回是否定位成功（不支持的解码器返回 false）。
-    /// 定位后停在暂停态（播放中需要调用方再 <see cref="Play"/>），帧立即解出并发布。
+    /// 请求定位到指定时间。立即返回：返回 false 只在句柄已释放时；
+    /// 真正的 <c>decoder.Seek</c> 在解码线程执行，定位于下一帧发布后生效。
+    /// 定位后停在暂停态（需要继续播放请再调用 <see cref="Play"/>）。
     /// </summary>
     public bool Seek(TimeSpan position)
     {
         lock (gate)
         {
-            if (disposed || decoder == null)
+            if (disposed)
                 return false;
-            // 先 Seek 成功才作废旧循环：失败时保持现状（循环继续，状态不破坏）
-            if (!decoder.Seek(position))
-                return false;
-            Interlocked.Increment(ref generation);
-            Publish(decoder.ReadFrame());
-            Interlocked.Exchange(ref positionMs, (long)position.TotalMilliseconds);
-            // Seek 后停在暂停态（调用方需要继续播放时再 Play）；若原在播放，重启解码循环
+            seekRequest = position;
+            resetRequested = false;
             if (state == VideoPlayerState.Playing)
                 state = VideoPlayerState.Paused;
+            Monitor.PulseAll(gate);
             return true;
         }
     }
 
-    /// <summary>发布一帧到读侧（解码线程与控制线程都可能调用；内部持 gate）。</summary>
+    /// <summary>发布一帧（解码线程唯一调用者；持 gate 之外的原子交换即可）。</summary>
     private void Publish(VideoFrame frame)
     {
         if (frame == null)
             return;
-        // 先写帧引用、后递增版本号：读侧看到新版本号时帧一定已经是新的
-        Volatile.Write(ref front, frame);
-        Interlocked.Increment(ref frontVersion);
-    }
-
-    /// <summary>启动解码线程（已在运行则 no-op）。调用方必须持 gate。</summary>
-    private void StartThread()
-    {
-        if (thread != null && thread.IsAlive)
-            return;
-        running = true;
-        long gen = Interlocked.Read(ref generation);
-        thread = new Thread(() => DecodeLoop(gen))
-        {
-            IsBackground = true,
-            Name = "VideoDecode",
-        };
-        thread.Start();
+        var snap = new VideoFrameSnapshot(frame, ++nextVersion);
+        Volatile.Write(ref snapshot, snap);
     }
 
     /// <summary>
-    /// 解码循环：按帧率节拍解下一帧并发布；到末尾置 Ended。
-    /// Seek/Stop/Play 会推进 <see cref="generation"/>，旧循环检测到代数变化立即退出。
+    /// 解码线程主循环：独占 decoder，按命令驱动。
+    /// 打开 / 播放 / 定位 / 停止 / 释放全部在这里完成，调用方永不阻塞。
     /// </summary>
-    private void DecodeLoop(long gen)
+    private void WorkerLoop()
     {
         try
         {
-            double frameMs = decoder.Info.FrameRate > 0
-                ? 1000.0 / decoder.Info.FrameRate
-                : 1000.0 / 30.0;
-            while (running && !Volatile.Read(ref disposed))
+            // 1) 打开解码器（拉起子进程/探测封装/读首帧）——耗时的部分都在这里，不阻塞调用方
+            IVideoDecoder dec;
+            try
             {
-                // 代数变了（Seek/Stop/Reset）：这个循环立即作废
-                if (Interlocked.Read(ref generation) != gen)
-                    return;
-                if (Volatile.Read(ref disposed))
-                    return; // Dispose 已开始：不再触碰 decoder
+                dec = openDecoder();
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[VideoHandle] open decoder failed: {ex.Message}", foldKey: "VideoHandle.Open");
+                lock (gate)
+                {
+                    state = VideoPlayerState.Stopped;
+                    stopRequested = true;
+                }
+                return;
+            }
+
+            lock (gate)
+            {
+                decoder = dec;
+                decoderOpened = true;
+            }
+            Publish(dec.ReadFrame()); // 首帧（停在 Stopped 也有画面）
+
+            double frameMs = dec.Info.FrameRate > 0 ? 1000.0 / dec.Info.FrameRate : 1000.0 / 30.0;
+
+            while (true)
+            {
+                bool doReset;
+                TimeSpan? doSeek;
                 bool playing;
                 lock (gate)
                 {
+                    if (stopRequested)
+                        break;
+                    doReset = resetRequested;
+                    doSeek = seekRequest;
+                    resetRequested = false;
+                    seekRequest = null;
                     playing = state == VideoPlayerState.Playing;
                 }
-                if (!playing)
+
+                if (doReset)
                 {
-                    Thread.Sleep(8);
+                    // Stop：回到第 0 帧（在解码线程上做，不阻塞调用方）
+                    dec.Reset();
+                    Publish(dec.ReadFrame());
+                    lock (gate)
+                        Interlocked.Exchange(ref positionMs, 0);
                     continue;
                 }
-                if (Volatile.Read(ref disposed))
-                    return;
 
-                var frame = decoder.ReadFrame();
-                // ReadFrame 期间可能发生 Seek/Stop（generation 已变、位置已重置）：
-                // 此时本帧是旧时间轴上的，直接作废退出，不得覆盖新状态
-                if (Interlocked.Read(ref generation) != gen)
-                    return;
+                if (doSeek.HasValue)
+                {
+                    // Seek：在解码线程上做（可能重启子进程，耗时但调用方早已返回）
+                    bool ok;
+                    try
+                    {
+                        ok = dec.Seek(doSeek.Value);
+                    }
+                    catch
+                    {
+                        ok = false;
+                    }
+                    if (ok)
+                    {
+                        Publish(dec.ReadFrame());
+                        Interlocked.Exchange(ref positionMs, (long)doSeek.Value.TotalMilliseconds);
+                    }
+                    lock (gate)
+                    {
+                        if (state == VideoPlayerState.Playing)
+                            state = VideoPlayerState.Paused;
+                        Monitor.PulseAll(gate);
+                    }
+                    continue;
+                }
+
+                if (!playing)
+                {
+                    // 空闲：等待命令（最多 50ms 醒一次检查退出）
+                    lock (gate)
+                    {
+                        if (!stopRequested && state != VideoPlayerState.Playing && seekRequest == null && !resetRequested)
+                            Monitor.Wait(gate, 50);
+                    }
+                    continue;
+                }
+
+                // 播放：解下一帧（唯一访问 decoder 的线程）
+                VideoFrame frame;
+                try
+                {
+                    frame = dec.ReadFrame();
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"[VideoHandle] decode loop failed: {ex.Message}", foldKey: "VideoHandle.Decode");
+                    break;
+                }
+
                 if (frame == null)
                 {
-                    // 播完：停在最后一帧
                     lock (gate)
-                        state = VideoPlayerState.Ended;
-                    return;
+                    {
+                        if (state == VideoPlayerState.Playing)
+                            state = VideoPlayerState.Ended;
+                    }
+                    continue;
                 }
                 Publish(frame);
                 Interlocked.Add(ref positionMs, (long)frameMs);
 
-                // 帧率节拍（粗节拍即可：解码耗时本身就有波动）
+                // 帧率节拍：用 Monitor.Wait 等（可被 Play/Pause/Seek/Stop/Dispose 立即叫醒）
                 int sleep = (int)(frameMs - 2);
                 if (sleep > 0)
-                    Thread.Sleep(sleep);
+                {
+                    lock (gate)
+                    {
+                        if (!stopRequested && state == VideoPlayerState.Playing && seekRequest == null && !resetRequested)
+                            Monitor.Wait(gate, sleep);
+                    }
+                }
             }
         }
         catch (Exception ex)
         {
-            Log.Error($"[VideoHandle] decode loop failed: {ex.Message}", foldKey: "VideoHandle.Decode");
+            Log.Error($"[VideoHandle] worker failed: {ex.Message}", foldKey: "VideoHandle.Worker");
+        }
+        finally
+        {
+            // 释放 decoder（杀子进程/删临时文件）也在解码线程上做，调用方 Dispose 不阻塞
+            lock (gate)
+            {
+                var dec = decoder;
+                decoder = null;
+                decoderOpened = false;
+                try
+                {
+                    dec?.Dispose();
+                }
+                catch { }
+                Monitor.PulseAll(gate);
+            }
         }
     }
 
+    /// <summary>
+    /// 释放句柄：立即返回（只置标志 + 唤醒解码线程），解码器由解码线程退出前自行释放
+    /// （杀子进程/删临时文件），因此不会卡住调用线程。
+    /// </summary>
     public void Dispose()
     {
         lock (gate)
@@ -237,22 +361,8 @@ public sealed class VideoHandle : IDisposable
             if (disposed)
                 return;
             disposed = true;
-            running = false;
-            Interlocked.Increment(ref generation);
-        }
-        try
-        {
-            // 循环每帧/每次暂停轮询都会检查 generation 与 disposed，正常几十毫秒内退出；
-            // 给足余量（2s）等待线程真正退出后再释放 decoder，避免线程访问已释放对象
-            thread?.Join(2000);
-        }
-        catch { }
-        lock (gate)
-        {
-            decoder?.Dispose();
-            decoder = null;
-            front = null;
-            back = null;
+            stopRequested = true;
+            Monitor.PulseAll(gate);
         }
     }
 }
