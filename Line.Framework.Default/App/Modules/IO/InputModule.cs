@@ -199,7 +199,8 @@ namespace Line.Framework.Default.App.Modules.IO
             SDL3.SDL.SetGamepadEventsEnabled(true);
             SDL3.SDL.SetJoystickEventsEnabled(true);
             // 模块启动时允许跟踪器打开句柄（上次 CloseAll 会关闭接受开关）
-            SDL3DeviceTracker.Enable();
+            // 枚举当前已连接设备并补发 Connected（子系统已被其他模块初始化过时 SDL 不会重发 Added）
+            var alreadyConnected = SDL3DeviceTracker.Enable();
             MidiInputDevice.SyncTimeBaseToSdl();
 
             // 以本模块为宿主 —— InputManager 只会读 Scale / Size /
@@ -209,6 +210,29 @@ namespace Line.Framework.Default.App.Modules.IO
 
             if (AutoMountDefaultHandlers)
                 MountDefaultHandlers();
+
+            // 枚举出的已连接设备补发 Connected，让 Handlers 建立状态（时间基准与 SDL 事件一致）
+            try
+            {
+                var connectTime = TimeSpan.FromMilliseconds((long)SDL3.SDL.GetTicks());
+                foreach (var (isGamepad, id) in alreadyConnected)
+                {
+                    if (isGamepad)
+                    {
+                        string name = SDL3.SDL.GetGamepadNameForID(id);
+                        Input?.TryDispatch(GamepadEvent.Connected(w.Window, connectTime, (int)id, name));
+                    }
+                    else
+                    {
+                        string name = SDL3.SDL.GetJoystickNameForID(id);
+                        Input?.TryDispatch(JoystickEvent.Connected(w.Window, connectTime, (int)id, name));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[InputModule] failed to report already-connected devices: {ex.Message}");
+            }
 
             // 「能不能跨线程泵」由窗口模块判定（它知道平台与驱动）——
             // 那是唯一需要「必须留在应用线程」的地方，见 RequiresAppThread。

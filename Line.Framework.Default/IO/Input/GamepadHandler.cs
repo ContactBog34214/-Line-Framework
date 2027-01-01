@@ -65,10 +65,11 @@ public sealed class GamepadHandler : InputHandler
             }
         }
 
-        if (Changed != null)
+        var ChangedSnapshot = Changed; // 先取快照：check-then-use 期间并发退订会变 null
+        if (ChangedSnapshot != null)
         {
             // 逐订阅者隔离：一个订阅者抛异常不影响其余订阅者收到该事件
-            foreach (var handler in Changed.GetInvocationList())
+            foreach (var handler in ChangedSnapshot.GetInvocationList())
             {
                 try
                 {
