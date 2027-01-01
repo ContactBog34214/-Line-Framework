@@ -35,16 +35,22 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 `IPcmChannelSource` 增加：
 
-- `int BaseFrame { get; }` —— 当前窗口基址（可定位/全量载入的 Channel 恒为 0）。
-- `void DiscardBefore(int frame)` —— 语义：调用方保证 `< frame` 的帧以后不再被读取。
+- `long BaseFrame { get; }` —— 当前窗口基址（可定位/全量载入的 Channel 恒为 0；
+  与 64 位帧号一致，长时间运行的流式 Channel 不会溢出）。
+- `void ReportPosition(VirtualAudio audio, double positionFrames)` —— 混音步之后由
+  `VirtualAudio` 上报自己的当前播放位置（绝对时间轴，double）；流式 Channel 据此在内部
+  计算 `trim = min(存活 Audio 位置) - MarginFrames` 并卸载已消费历史（可定位 Channel 无操作）；
+  调用方必须持有系统锁。
 
 `VirtualAudioChannel` / `MiniaudioChannel`（非可定位、非 `allowSeek` 的流式模式）：
 
-- `DiscardBefore(frame)` 转发到 `buffer.TrimBefore(frame)`（可定位 Channel 是 no-op）。
+- `ReportPosition` 里按上面公式算出 `trim` 后调用 `buffer.TrimBefore(trim)`（可定位 Channel 是 no-op）。
 - 每个 `Audio` 实例记录自己当前的最小需要帧（`VirtualAudio.PositionFrames` 向下取整），
-  `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 列表，在混音步之后请求
-  「已消费帧卸载」：`trim = min(存活 Audio 位置) - MarginFrames`，`MarginFrames = 1s` 采样帧
-  （给插值/微小回退留余量）。
+  `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 列表（`livePositions`），
+  在混音步之后请求「已消费帧卸载」：`trim = min(存活 Audio 位置) - MarginFrames`，
+  `MarginFrames = 1s` 采样帧（给插值/微小回退留余量）。
+  **并发约定**：存活表由系统锁（`system.Sync`）保护——CreateAudio、Dispose、
+  ReportPosition 以及混音步都在系统锁内串行访问，音频线程与逻辑线程不会并发改表。
 - 没有存活 Audio 时保留基址不动（新 Audio 从 `BaseFrame` 开始播放，而不是从 0 ——
   卸载掉的历史帧不可回放，文档明确说明；这与「流式 Channel 只能定位到已缓冲位置」一致）。
 - 新 Audio 的初始位置 = 当前 `BaseFrame`（`VirtualAudio` 构造时读 `channel.BaseFrame`；
@@ -85,7 +91,8 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   LowShelf（低架，可调 `LowGainDb`，频率 `LowFreq`）、Peak（`MidGainDb`/`MidFreq`/`MidQ`）、
   HighShelf（`HighGainDb`/`HighFreq`）。也提供 `AddBand(EqBandType, freq, gainDb, q)`
   任意段数；参数变化时重算系数（在 `Process` 中按脏标志原子切换）。
-- 所有插件共用：`Enabled` 旁路、线程安全（音频线程读参数用 volatile / 快照）、
+- 所有插件共用：`Enabled` 旁路、线程安全（单个参数用 volatile 保证可见性；块内需要
+  一致的多参数组合时在 `Process` 开头取一次局部快照，只在该块内使用，不要求跨参数原子）、
   构造即用、`Dispose` 走 `AudioPlugin` 基类。
 
 ### 验收
@@ -129,7 +136,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - **帧时间限制**：rawvideo 管道只传 RGBA 字节、不解多路时间戳，`VideoFrame.Time` 按帧率/
   帧序号重建，因此只对恒定帧率（CFR）输入准确；VFR 或带时间戳间隙的视频按名义帧率近似，
   不保证逐帧 PTS（后续若要支持 VFR 需在 ffmpeg 侧用 `-vf showinfo`/mkv 等带时间戳的封装）。
-- 子进程标准输出被异步/同步逐帧读取；结束时读不满一帧即视为 EOF；Dispose 杀进程。
+- 子进程 stdout 逐帧读取；**stderr 必须同时异步排空**（`RedirectStandardError` + 后台读取泵，
+  每个子进程绑定自己的泵并在 Dispose/结束时收尾），否则 stderr 管道写满会让 ffmpeg 阻塞、
+  进而卡住 stdout 读取（死锁）。结束时 stdout 读不满一帧即视为 EOF；Dispose 杀进程。
 - 同时提供 `VideoModule`（`Line.Framework.Default/App/Modules/Video/VideoModule.cs`？）
   —— 按现有模块结构提供 `IVideoDecoderFactory` 的注册与 `Video` 资源类型（`TVideo/RVideo`
   可选；先提供 `VideoDecoder` 工厂 + `VideoResource` 包装，模块注册 `Video` 类型供资源管理器加载）。
@@ -238,7 +247,8 @@ PenMotion/PenDown 时合入。）
 新增（`Line.Framework/IO/Events/DeviceEvents.cs` 或 `PeripheralEvents.cs`，全部是 `IWindowEvent`）：
 
 - `GamepadEvent`：
-  - `GamepadEventType`：`Button` / `Axis` / `Connected` / `Disconnected`（或分开成字段）。
+  - `GamepadEventType`：`Button` / `Axis` / `Connected` / `Disconnected`，统一用单个
+    `GamepadEventType Type` 字段表示事件种类（不拆成多个布尔/独立字段）。
   - 字段：`int DeviceId`、`GamepadButton Button`、`bool IsDown`、`GamepadAxis Axis`、`float AxisValue`
     （-1..1）、`GamepadEventType Type`（Button/Axis/Connected/Disconnected）与设备名 `DeviceName`。
   - 枚举 `GamepadButton`：South/East/West/North/Back/Guide/Start/LeftStick/RightStick/
@@ -251,9 +261,9 @@ PenMotion/PenDown 时合入。）
 - `MidiEvent`：`MidiMessageType`（NoteOff/NoteOn/PolyPressure/ControlChange/ProgramChange/
   ChannelPressure/PitchBend/Sysex/Raw）、`int Channel`（0~15）、`int Data1`、`int Data2`、
   `int Value`（PitchBend 合并 14 位）、`ReadOnlyMemory<byte> Data`（原始消息字节）；
-  提供一个静态 `MidiMessage.Parse(ReadOnlySpan<byte>)`（不完整/实时消息处理）？
   解析器放 Core 的 `Line.Framework/IO/MidiMessage.cs`，供任意后端复用。
-  **实现采用有状态流式解析器** `MidiStreamParser`（非纯静态函数）：实例内部保存
+  **实现采用有状态流式解析器** `MidiStreamParser`（不是静态 `Parse` 方法；本文档统一用
+  这个类型名）：实例内部保存
   running status、SysEx 累积与未完成消息字节，`Feed(ReadOnlySpan<byte>)` 可跨多次
   读取调用（设备按轮询分块读到一半消息时能继续解析）；需要在多次 `Parse` 之间持续
   状态时一律使用同一个 `MidiStreamParser` 实例。
@@ -262,7 +272,7 @@ PenMotion/PenDown 时合入。）
 
 ### 验收
 
-- 事件类字段齐全、可构造、属于 `IWindowEvent`；`MidiMessage.Parse` 单测覆盖
+- 事件类字段齐全、可构造、属于 `IWindowEvent`；`MidiStreamParser` 单测覆盖
   NoteOn/NoteOff/CC/ProgramChange/PitchBend/SysEx 与 running status/实时字节。
 
 ---
@@ -281,7 +291,7 @@ PenMotion/PenDown 时合入。）
   - 后端 1（Linux，零依赖）：读取 `/dev/snd/midiC*D*`（O_RDONLY 非阻塞）不可靠 → 改用
     `ffmpeg`? no。实际可用路径：`Line.Framework.Default/IO/Midi/MidiInputDevice.cs`
     以「文件/命名管道/任意 `Stream`」为输入源轮询原始 MIDI 字节并调用 Core 的
-    `MidiMessage.Parse` 产出 `MidiEvent`；同时在 Linux 上可选探测 ALSA seq
+    `MidiStreamParser.Feed` + `MidiStreamParser.ToEvent` 产出 `MidiEvent`；同时在 Linux 上可选探测 ALSA seq
     （`/dev/snd/seq` 需要 ioctl，不做）；提供 `OpenStream(Stream)` 公开入口，便于测试与
     第三方接入。这条在文档中说明平台限制（无 OS MIDI API 依赖，不做原生驱动）。
 - **WindowModule / InputModule 接线**：SDLK 设备事件经 `RawEvent` 流自动到达；
@@ -296,7 +306,7 @@ PenMotion/PenDown 时合入。）
 ### 验收
 
 - 有手柄时 SDL3 事件能转换为 `GamepadEvent`（无设备时不影响既有流程）；
-- `MidiMessage.Parse` + `MidiInputDevice` 通过内存流喂入字节产出对应 `MidiEvent`；
+- `MidiStreamParser` + `MidiInputDevice` 通过内存流喂入字节产出对应 `MidiEvent`；
 - `InputManager` 设备表/状态更新正确，断开后状态清空。
 
 ---
@@ -320,7 +330,9 @@ PenMotion/PenDown 时合入。）
   - 支持多声道（以第一声道做相似度搜索，所有声道用同一位置）；
   - 参数仅暴露 `Semitones`（±24 半音）、`Mix`（干湿混合 0..1，默认 1=全变调；0=原声）与 `Enabled`；
   - `Process` 无托管分配（预分配环形数组）；`Reset()` 清状态；有约一个分析帧量级的算法延迟。
-- 采样率变化（`Process` 传入的 `sampleRate` 与上次不同）时重建缓冲参数。
+- 采样率/声道数变化（`Process` 传入的 `sampleRate`/`channels` 与上次不同）时重建缓冲参数并分配；
+  这属于非稳态（通常只在设备切换/首次处理时发生一次），稳态 `Process` 不分配。
+  若要求严格硬实时，可在创建时按最大规格预分配（本期未做）。
 
 ### 验收
 
@@ -353,8 +365,10 @@ PenMotion/PenDown 时合入。）
     下限钳到 `MinDb`。
   - 频率 ≤ 0 或 ≥ 采样率/2（真实 Nyquist 频率）直接返回 `MinDb`（不抛）。
   - 默认不含插件/增益；`includeEffects=true` 用处理后缓冲。
-- 线程安全：逻辑线程读取（持系统锁，与混音互斥）；缓冲只保留最近 `SpectrumWindowFrames`
-  （常量 2048，可配置 `SoftwareAudioSystem.SpectrumWindowFrames`? 先固定 2048）。
+- 线程安全：逻辑线程读取时持系统锁（与混音互斥）；临界区只做最近 ≤2048 帧的 RMS 求和
+  或 Goertzel，耗时微秒级，不会死锁，但**不是严格无锁**（极端实时要求下逻辑线程持锁期间
+  音频线程短暂等待）。如需硬实时可后续改为双缓冲/原子发布快照（本期未做）。
+  缓冲只保留最近 `SpectrumWindowFrames`（常量 2048）。
 - 记录最近样本的缓冲只在播放时更新；停止/暂停后保持最后一块（或清零？按「某一时刻」
   语义：停止时清为静音）。
 
