@@ -148,7 +148,8 @@ public sealed class UIRichText : UIWidget
 
         int cp = FirstCodePoint(cluster);
         bool emojiPresentation = IsEmojiPresentation(cluster);
-        Font fallback = null;
+        Font anyFallback = null;
+        Font glyphFallback = null;
         foreach (var id in _fontId)
         {
             var candidate = TryGetFont(id);
@@ -162,14 +163,16 @@ public sealed class UIRichText : UIWidget
             {
                 if (!emojiPresentation)
                     return candidate;
-                fallback ??= candidate;
+                glyphFallback ??= candidate;
             }
             else
             {
-                fallback ??= candidate;
+                anyFallback ??= candidate;
             }
         }
-        return fallback;
+        // 含字形的回退优先于仅"能拿到字体对象"的兜底：否则先出现的缺字字体会被锁定成回退，
+        // 后面真正含字形的字体反而用不到（缺字方块）。
+        return glyphFallback ?? anyFallback;
     }
 
     /// <summary>簇首码点（容错：孤立代理项按码元值返回，不抛异常）。</summary>
@@ -569,7 +572,7 @@ public sealed class UIRichText : UIWidget
             endedWithNewline = false;
 
             bool overflow = false;
-            if (AutoBreakLine && current.Tokens.Count > 0 && estWidth + t.ApproxWidth > size.X * 0.85f)
+            if (AutoBreakLine && size.X > 0f && current.Tokens.Count > 0 && estWidth + t.ApproxWidth > size.X * 0.85f)
             {
                 var prospective = new List<Token>(current.Tokens.Count + 1);
                 prospective.AddRange(current.Tokens);
