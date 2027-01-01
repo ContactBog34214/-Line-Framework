@@ -64,6 +64,7 @@ public class VideoPlayer : UIWidget
             DisposeTexture();
             _handle = null;
             _lastFrameVersion = -1;
+            autoPlayed = false;
             InvalidateContent();
         }
     }
@@ -92,6 +93,14 @@ public class VideoPlayer : UIWidget
 
     /// <summary>当前视频句柄（<see cref="VideoId"/> 有效且已装载后非空）；播放控制用它。</summary>
     public VideoHandle Handle => _handle;
+
+    /// <summary>
+    /// 句柄首次就绪时自动开始播放（默认 false）。
+    /// <para>Init 时立即 <c>Play()</c> 是无效的（句柄尚未生成），用它实现「装载完就播」。</para>
+    /// </summary>
+    public bool AutoPlay { get; set; }
+
+    private bool autoPlayed;
 
     /// <summary>便捷播放控制（句柄未就绪时是 no-op）。</summary>
     public void Play() => _handle?.Play();
@@ -134,7 +143,14 @@ public class VideoPlayer : UIWidget
         VideoHandle handle;
         try
         {
-            handle = provider.GetResource<VideoHandle>(_videoId).GetAwaiter().GetResult();
+            // 不阻塞渲染线程：任务未完成（资源还在装载）时本帧跳过、下一帧重试
+            var task = provider.GetResource<VideoHandle>(_videoId);
+            if (!task.IsCompleted)
+            {
+                ContentIncomplete = true;
+                return;
+            }
+            handle = task.Result;
         }
         catch (Exception ex)
         {
@@ -156,6 +172,14 @@ public class VideoPlayer : UIWidget
 
         _reportedError = false;
         _handle = handle;
+
+        // AutoPlay：句柄首次就绪且资源从未播过时自动开始（ Init 时立即 Play 是无效的，
+        // 那时句柄还是 null）
+        if (AutoPlay && !autoPlayed)
+        {
+            autoPlayed = true;
+            handle.Play();
+        }
 
         var frame = handle.CurrentFrame;
         long version = handle.FrameVersion;

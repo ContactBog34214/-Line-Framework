@@ -47,12 +47,10 @@ namespace Line.Framework.Default.App.Modules.Tests
                     Name = "VideoTest",
                     VideoId = "test-video",
                     TouchMode = TouchMode.None,
+                    AutoPlay = true, // 句柄首次就绪时自动播放（Init 时 Play 是无效的，句柄尚未生成）
                 };
                 ui.Root.AddChild(player);
             }
-
-            // 稍后自动播放（等资源装载完成）
-            player?.Play();
         }
 
         protected override void OnDispose()

@@ -134,11 +134,13 @@ public sealed class VideoHandle : IDisposable
         {
             if (disposed || decoder == null)
                 return false;
-            Interlocked.Increment(ref generation); // 让正在播放的循环作废
+            // 先 Seek 成功才作废旧循环：失败时保持现状（循环继续，状态不破坏）
             if (!decoder.Seek(position))
                 return false;
+            Interlocked.Increment(ref generation);
             Publish(decoder.ReadFrame());
             Interlocked.Exchange(ref positionMs, (long)position.TotalMilliseconds);
+            // Seek 后停在暂停态（调用方需要继续播放时再 Play）；若原在播放，重启解码循环
             if (state == VideoPlayerState.Playing)
                 state = VideoPlayerState.Paused;
             return true;
@@ -150,9 +152,9 @@ public sealed class VideoHandle : IDisposable
     {
         if (frame == null)
             return;
-        Volatile.Write(ref back, frame);
-        Interlocked.Increment(ref frontVersion);
+        // 先写帧引用、后递增版本号：读侧看到新版本号时帧一定已经是新的
         Volatile.Write(ref front, frame);
+        Interlocked.Increment(ref frontVersion);
     }
 
     /// <summary>启动解码线程（已在运行则 no-op）。调用方必须持 gate。</summary>
@@ -181,11 +183,13 @@ public sealed class VideoHandle : IDisposable
             double frameMs = decoder.Info.FrameRate > 0
                 ? 1000.0 / decoder.Info.FrameRate
                 : 1000.0 / 30.0;
-            while (running && !disposed)
+            while (running && !Volatile.Read(ref disposed))
             {
                 // 代数变了（Seek/Stop/Reset）：这个循环立即作废
                 if (Interlocked.Read(ref generation) != gen)
                     return;
+                if (Volatile.Read(ref disposed))
+                    return; // Dispose 已开始：不再触碰 decoder
                 bool playing;
                 lock (gate)
                 {
@@ -196,8 +200,14 @@ public sealed class VideoHandle : IDisposable
                     Thread.Sleep(8);
                     continue;
                 }
+                if (Volatile.Read(ref disposed))
+                    return;
 
                 var frame = decoder.ReadFrame();
+                // ReadFrame 期间可能发生 Seek/Stop（generation 已变、位置已重置）：
+                // 此时本帧是旧时间轴上的，直接作废退出，不得覆盖新状态
+                if (Interlocked.Read(ref generation) != gen)
+                    return;
                 if (frame == null)
                 {
                     // 播完：停在最后一帧
@@ -232,7 +242,9 @@ public sealed class VideoHandle : IDisposable
         }
         try
         {
-            thread?.Join(500);
+            // 循环每帧/每次暂停轮询都会检查 generation 与 disposed，正常几十毫秒内退出；
+            // 给足余量（2s）等待线程真正退出后再释放 decoder，避免线程访问已释放对象
+            thread?.Join(2000);
         }
         catch { }
         lock (gate)
