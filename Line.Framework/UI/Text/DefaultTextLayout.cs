@@ -239,7 +239,9 @@ public sealed class DefaultTextLayout : ITextLayout
         int lineStartInBefore = before.Length - currentLine.Length;
         int caretInLine = Math.Clamp(index - lineStartInBefore, 0, currentLine.Length);
 
-        float x = CaretX(currentLine, caretInLine, options);
+        // 与 Layout 对齐：基础方向按段落（整段文本的强字符）解析，而不是按当前行各自猜
+        ParagraphDirection paraDir = ResolveParagraphBase(text, options.Direction);
+        float x = CaretX(currentLine, caretInLine, options, paraDir);
         float y = Math.Max(lines.Length - 1, 0) * LineStep(options);
         return new Vector2(x, y);
     }
@@ -248,12 +250,17 @@ public sealed class DefaultTextLayout : ITextLayout
     /// 把行内逻辑 UTF-16 位置映射到视觉 x（按双向级别重排字素簇，
     /// 插入点贴着前一个字素簇：LTR 在右侧、RTL 在左侧）。
     /// </summary>
-    private static float CaretX(string line, int caret, in TextLayoutOptions options)
+    private static float CaretX(
+        string line,
+        int caret,
+        in TextLayoutOptions options,
+        ParagraphDirection? baseDirection = null
+    )
     {
         if (line.Length == 0)
             return 0f;
 
-        int[] levels = Bidi.ComputeLevels(line, options.Direction);
+        int[] levels = Bidi.ComputeLevels(line, baseDirection ?? options.Direction);
         var clusters = TextGrapheme.Split(line);
         int count = clusters.Count;
         if (count == 0)
@@ -576,23 +583,40 @@ public sealed class DefaultTextLayout : ITextLayout
 
         result.HasFont = true;
 
-        string text = Wrap(options.Text ?? "", options.Size.X, options);
+        // 按显式换行拆成段落：每个段落独立解析基础方向（UAX#9 的基础方向是段落级的），
+        // 再按该方向断行；自动断行插入的换行沿用所在段落的方向。
+        string rawText = options.Text ?? "";
+        var wrappedLines = new List<(string Line, ParagraphDirection Dir)>();
+        {
+            string[] paragraphs = rawText.Split('\n');
+            var paraOptions = options;
+            foreach (var para in paragraphs)
+            {
+                ParagraphDirection dir = ResolveParagraphBase(para, options.Direction);
+                paraOptions.Direction = dir;
+                string wrappedPara = Wrap(para, options.Size.X, paraOptions);
+                foreach (var l in wrappedPara.Split('\n'))
+                    wrappedLines.Add((l, dir));
+            }
+        }
+        if (wrappedLines.Count == 0)
+            wrappedLines.Add(("", ResolveParagraphBase("", options.Direction)));
+        var joined = new System.Text.StringBuilder(rawText.Length + 16);
+        for (int k = 0; k < wrappedLines.Count; k++)
+        {
+            if (k > 0)
+                joined.Append('\n');
+            joined.Append(wrappedLines[k].Line);
+        }
+        string text = joined.ToString();
         result.WrappedText = text;
-        // 段落级基础方向（整段使用第一个强字符推断的结果，换行后的各行沿用）
-        ParagraphDirection paraDir = ResolveParagraphBase(options.Text ?? "", options.Direction);
-        var layoutOptions = options;
-        layoutOptions.Direction = paraDir;
-
-        string[] lines = text.Split('\n');
-        if (lines.Length == 0)
-            lines = [""];
-        result.LineCount = lines.Length;
+        result.LineCount = wrappedLines.Count;
 
         float fs = options.FontSize;
         float ascender = first.GetAscender(fs);
         float descender = first.GetDescender(fs);
         float lineStep = first.GetLineHeight(fs) * options.LineSpacing;
-        float blockHeight = ascender - descender + (lines.Length - 1) * lineStep;
+        float blockHeight = ascender - descender + (wrappedLines.Count - 1) * lineStep;
 
         result.BlockSize = new Vector2(Measure(text, options).X, blockHeight);
 
@@ -600,7 +624,7 @@ public sealed class DefaultTextLayout : ITextLayout
             options.YAlignment == TextAlignment.Center
                 ? (options.Size.Y - blockHeight) / 2f + ascender
             : options.YAlignment == TextAlignment.Right
-                ? options.Size.Y + descender - (lines.Length - 1) * lineStep
+                ? options.Size.Y + descender - (wrappedLines.Count - 1) * lineStep
             : ascender;
 
         var baseline = new Vector2(0, baselineY);
@@ -615,9 +639,11 @@ public sealed class DefaultTextLayout : ITextLayout
         // 不能当成「重试到资源好」——否则一旦放不下就会永久标脏、缓存永远用不了。
         bool resourceMissing = false;
 
-        for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
+        var layoutOptions = options;
+        for (int lineIndex = 0; lineIndex < wrappedLines.Count; lineIndex++)
         {
-            string line = lines[lineIndex];
+            string line = wrappedLines[lineIndex].Line;
+            layoutOptions.Direction = wrappedLines[lineIndex].Dir;
 
             float lineWidth = MeasureLine(line, layoutOptions);
             baseline.X =
