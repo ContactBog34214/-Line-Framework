@@ -25,6 +25,10 @@ public sealed class PixelMaterial
         Pixels = new float[RequiredLength(width, height)];
     }
 
+    /// <summary>
+    /// 用给定像素数组构造材质。<b>会拷贝传入数组</b>（不共享引用），
+    /// 之后调用方修改原数组不会影响材质。
+    /// </summary>
     public PixelMaterial(int width, int height, float[] pixels)
     {
         int required = RequiredLength(width, height);
@@ -34,7 +38,7 @@ public sealed class PixelMaterial
             throw new ArgumentException($"像素数组长度必须等于 Width * Height * 4（需要 {required}，实际 {pixels.Length}）。", nameof(pixels));
         Width = width;
         Height = height;
-        Pixels = pixels;
+        Pixels = (float[])pixels.Clone();
     }
 
     /// <summary>校验尺寸并返回所需的像素数据长度（checked，防止 int 溢出）。</summary>
@@ -71,7 +75,12 @@ public sealed class PixelMaterial
     public int PixelCount => Width * Height;
 
     /// <summary>复制一份材质（共享尺寸，像素数据独立）。</summary>
-    public PixelMaterial Clone() => new(Width, Height, (float[])Pixels.Clone());
+    public PixelMaterial Clone()
+    {
+        var clone = new PixelMaterial(Width, Height);
+        Array.Copy(Pixels, clone.Pixels, Pixels.Length);
+        return clone;
+    }
 
     /// <summary>用同一颜色填满。</summary>
     public void Clear(RgbaFloat color)

@@ -53,8 +53,15 @@ public abstract class PixelFilter : IPixelFilter
     /// <inheritdoc />
     public virtual string Name => GetType().Name;
 
+    private volatile bool enabled = true;
+
     /// <inheritdoc />
-    public bool Enabled { get; set; } = true;
+    /// <remarks>可能在其他线程切换，用 volatile 字段保证可见性。</remarks>
+    public bool Enabled
+    {
+        get => enabled;
+        set => enabled = value;
+    }
 
     /// <inheritdoc />
     public abstract void Apply(ref PixelMaterial material);
@@ -111,7 +118,7 @@ public class FilterContainer<TMaterial>
     }
 
     /// <summary>清空管线。</summary>
-    public void Clear()
+    public virtual void Clear()
     {
         lock (filters)
             filters.Clear();
@@ -153,11 +160,6 @@ public class FilterContainer<TMaterial>
             snapshot[i].Apply(ref material);
     }
 
-    private GraphicsFilter<TMaterial>[] Snapshot()
-    {
-        lock (filters)
-            return filters.ToArray();
-    }
 }
 
 /// <summary>
@@ -165,23 +167,56 @@ public class FilterContainer<TMaterial>
 /// </summary>
 public sealed class FilterContainer : FilterContainer<PixelMaterial>
 {
+    // 记录 IPixelFilter 包装出的委托，支持按滤镜对象移除（而不只是按索引）。
+    private readonly Dictionary<IPixelFilter, GraphicsFilter<PixelMaterial>> wrappers = new();
+
     /// <summary>添加一个实现 <see cref="IPixelFilter"/> 的滤镜（预设或自定义）。</summary>
     public void Add(IPixelFilter filter)
     {
         ArgumentNullException.ThrowIfNull(filter);
-        Add(
-            new GraphicsFilter<PixelMaterial>(
-                (ref PixelMaterial m) =>
-                {
-                    if (filter.Enabled)
-                        filter.Apply(ref m);
-                }
-            )
+        GraphicsFilter<PixelMaterial> wrapper = new(
+            (ref PixelMaterial m) =>
+            {
+                if (filter.Enabled)
+                    filter.Apply(ref m);
+            }
         );
+        lock (wrappers)
+            wrappers[filter] = wrapper;
+        Add(wrapper);
     }
 
-    /// <summary>对 <see cref="PixelMaterial"/> 应用管线（类引用，原地修改）。</summary>
-    public void Apply(PixelMaterial material) => Apply(ref material);
+    /// <summary>移除先前用 <see cref="Add(IPixelFilter)"/> 添加的滤镜。</summary>
+    public bool Remove(IPixelFilter filter)
+    {
+        if (filter == null)
+            return false;
+        GraphicsFilter<PixelMaterial> wrapper;
+        lock (wrappers)
+        {
+            if (!wrappers.Remove(filter, out wrapper))
+                return false;
+        }
+        return Remove(wrapper);
+    }
+
+    /// <inheritdoc />
+    public override void Clear()
+    {
+        lock (wrappers)
+            wrappers.Clear();
+        base.Clear();
+    }
+
+    /// <summary>
+    /// 对 <see cref="PixelMaterial"/> 应用管线（原地修改）并返回结果材质。
+    /// 滤镜允许通过 <c>ref</c> 替换材质引用，返回结果保证替换能传回调用方。
+    /// </summary>
+    public PixelMaterial Apply(PixelMaterial material)
+    {
+        Apply(ref material);
+        return material;
+    }
 
     /// <summary>对材质副本应用管线并返回结果（不修改输入材质）。</summary>
     public PixelMaterial ApplyCopy(PixelMaterial source)
