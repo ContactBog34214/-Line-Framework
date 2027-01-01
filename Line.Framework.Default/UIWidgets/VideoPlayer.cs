@@ -83,6 +83,7 @@ public class VideoPlayer : UIContainer
     private readonly object _audioGate = new();
     private IAudioChannel _audioChannel;
     private IAudio _audio;
+    private IAudioPlaybackContext _audioContext;
     private TimeSpan _audioBase;
     private bool _audioStarting;
     private bool _audioWarned;
@@ -268,40 +269,40 @@ public class VideoPlayer : UIContainer
 
         // 用 UseCurrent 拿帧：回调期间该帧的缓冲被额外持有，worker 换帧也回收不走它，
         // 不会出现「正在上传这一帧、缓冲已经被下一帧覆写」的撕裂。
-        // 版本号前后各读一次做校验：读到一半被换帧（帧是旧的、版本是新的）就把这帧作废重来，
-        // 否则 _lastFrameVersion 会被记成新版本、OnComposing 之后不再让缓存失效，画面卡在旧帧。
+        //
+        // 版本号在拿到帧之后再读一次（记成「这一帧的版本」）：读版本和读帧之间 worker 可能换帧，
+        // 这时记成旧版本号只会让下一帧再传一次（无害）；反过来把它当成「换帧中途」丢掉这一帧
+        // 会黑一帧 —— 那才是肉眼可见的「画面闪一下」。
         long versionBefore = _video.Version;
         bool sawFrame = false;
-        bool versionMatched = false;
         bool uploaded = false;
+        long frameVersion = versionBefore;
         int frameWidth = 0;
         int frameHeight = 0;
 
         _video.UseCurrent(frame =>
         {
             sawFrame = true;
-            if (_video.Version != versionBefore)
-                return; // 换帧了：这帧作废，下一帧重来
-            versionMatched = true;
-            if (versionBefore == _lastFrameVersion)
+            frameVersion = _video.Version;
+            if (frameVersion == _lastFrameVersion)
                 return; // 没换帧：走内容缓存，不用重新上传
             frameWidth = frame.Width;
             frameHeight = frame.Height;
             uploaded = UploadFrame(frame);
         });
 
-        if (!sawFrame || !versionMatched)
+        if (!sawFrame)
         {
-            // 还没解出首帧 / 换帧中途：下一帧重试
+            // 还没解出首帧：下一帧重试
             ContentIncomplete = true;
             return;
         }
 
-        if (versionBefore != _lastFrameVersion)
+        if (frameVersion != _lastFrameVersion)
         {
             if (uploaded)
             {
-                _lastFrameVersion = versionBefore;
+                _lastFrameVersion = frameVersion;
                 if (!_reportedFirstFrame)
                 {
                     _reportedFirstFrame = true;
@@ -480,6 +481,29 @@ public class VideoPlayer : UIContainer
     /// </summary>
     private void EnsureAudio()
     {
+        // 声音出任何问题（音频系统被换掉/已释放、设备掉了…）都只影响声音，绝不往画面这边抛：
+        // 这里是 BuildContent/OnComposing 的路径，抛出去会连这一帧的画面一起丢掉。
+        try
+        {
+            EnsureAudioCore();
+        }
+        catch (Exception ex)
+        {
+            if (!_audioWarned)
+            {
+                _audioWarned = true;
+                Log.Warning(
+                    $"[VideoPlayer] '{Name}' audio error, video keeps playing: {ex.Message}",
+                    foldKey: "VideoPlayer.Audio"
+                );
+            }
+            // 音频对象可能已经跟着被释放的音频系统一起死了：丢掉引用，下一帧用新上下文重挂
+            DropAudioReferences();
+        }
+    }
+
+    private void EnsureAudioCore()
+    {
         if (!AudioEnabled)
         {
             StopAudio();
@@ -497,12 +521,21 @@ public class VideoPlayer : UIContainer
 
         IAudio audio;
         TimeSpan audioBase;
+        IAudioPlaybackContext audioCtx;
         lock (_audioGate)
         {
             if (_audioStarting)
                 return;
             audio = _audio;
             audioBase = _audioBase;
+            audioCtx = _audioContext;
+        }
+
+        if (audio != null && !ReferenceEquals(audioCtx, ctx))
+        {
+            // 音频环境换了（例如上层换了音频后端/设备）：旧的音频对象不能再用，按当前视频时间重挂
+            StartAudio(ctx, channel, video.Position, audio, _audioChannel);
+            return;
         }
 
         if (audio == null)
@@ -513,8 +546,7 @@ public class VideoPlayer : UIContainer
 
         // 视频时间 vs 音频时间。
         // 大偏差（真的跳位置了）→ 按视频时间重开一条音频流；
-        // 小偏差（视频解码慢一点，会慢慢累积到几百毫秒）→ 用音频的播放速率微调把它拉回来，
-        // 不要把音频流反复重开（重开会有一次明显的断音）。
+        // 小偏差 → 调视频推进速率（绝不改音频速率：那会变调）。
         double drift = (audioBase + audio.Position - video.Position).TotalSeconds;
         if (Math.Abs(drift) > ReseatDriftSeconds)
         {
@@ -524,6 +556,18 @@ public class VideoPlayer : UIContainer
 
         SyncAudioState(video, audio);
         NudgeVideoSpeed(video, drift);
+    }
+
+    /// <summary>丢掉音频对象引用（不 Dispose —— 所属音频系统可能已经释放了它们）。</summary>
+    private void DropAudioReferences()
+    {
+        lock (_audioGate)
+        {
+            _audio = null;
+            _audioChannel = null;
+            _audioContext = null;
+            _audioBase = default;
+        }
     }
 
     /// <summary>后台线程上建音频（会拉起 ffmpeg + 建 miniaudio 通道，不能放渲染线程）。</summary>
@@ -542,6 +586,7 @@ public class VideoPlayer : UIContainer
             _audioStarting = true;
             _audio = null;
             _audioChannel = null;
+            _audioContext = null;
         }
 
         var video = _video;
@@ -590,6 +635,7 @@ public class VideoPlayer : UIContainer
                 {
                     _audio = audio;
                     _audioChannel = audioChannel;
+                    _audioContext = ctx;
                     _audioBase = start;
                 }
                 _audioStarting = false;
@@ -608,6 +654,7 @@ public class VideoPlayer : UIContainer
                 try
                 {
                     SyncAudioState(video, audio);
+                    _audioWarned = false; // 挂好了：以后再出问题还能再记一次
                     Log.Debug(
                         $"[VideoPlayer] '{Name}' audio attached at {start.TotalSeconds:0.00}s "
                             + $"({audio.ChannelCount}ch/{audio.Channel.SampleRate}Hz, state={audio.State})."
@@ -677,6 +724,7 @@ public class VideoPlayer : UIContainer
             channel = _audioChannel;
             _audio = null;
             _audioChannel = null;
+            _audioContext = null;
             _audioBase = default;
         }
         if (audio == null && channel == null)
