@@ -48,13 +48,14 @@ internal static class SDL3DeviceTracker
         }
     }
 
-    public static void CloseGamepad(uint which)
+    /// <summary>关闭指定 gamepad 句柄；返回该设备是否曾成功打开（供断开事件判断）。</summary>
+    public static bool CloseGamepad(uint which)
     {
         nint handle;
         lock (Gate)
         {
             if (!Gamepads.Remove(which, out handle))
-                return;
+                return false;
         }
         try
         {
@@ -62,6 +63,7 @@ internal static class SDL3DeviceTracker
                 SDL.CloseGamepad(handle);
         }
         catch { }
+        return true;
     }
 
     public static bool OpenJoystick(uint which)
@@ -88,13 +90,14 @@ internal static class SDL3DeviceTracker
         }
     }
 
-    public static void CloseJoystick(uint which)
+    /// <summary>关闭指定 joystick 句柄；返回该设备是否曾成功打开（供断开事件判断）。</summary>
+    public static bool CloseJoystick(uint which)
     {
         nint handle;
         lock (Gate)
         {
             if (!Joysticks.Remove(which, out handle))
-                return;
+                return false;
         }
         try
         {
@@ -102,6 +105,7 @@ internal static class SDL3DeviceTracker
                 SDL.CloseJoystick(handle);
         }
         catch { }
+        return true;
     }
 
     /// <summary>关闭所有由本跟踪器打开的句柄（模块卸载时调用）。</summary>

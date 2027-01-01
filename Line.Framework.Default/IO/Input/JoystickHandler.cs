@@ -63,7 +63,15 @@ public sealed class JoystickHandler : InputHandler
             }
         }
 
-        Changed?.Invoke(j);
+        try
+        {
+            Changed?.Invoke(j);
+        }
+        catch (Exception ex)
+        {
+            // 订阅者异常隔离：不能让它把事件泵/后续处理器打断
+            Log.Error($"[j handler] subscriber failed: {ex.Message}", foldKey: "JoystickHandler.Changed");
+        }
         return true;
     }
 }

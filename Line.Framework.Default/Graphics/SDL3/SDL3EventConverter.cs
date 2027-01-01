@@ -371,11 +371,13 @@ internal static class SDL3EventConverter
         return GamepadEvent.Connected(window, time, (int)which, SafeGamepadName(which));
     }
 
-    private static GamepadEvent HandleGamepadRemoved(IWindow window, TimeSpan time, SDL.Event evt)
+    private static IWindowEvent HandleGamepadRemoved(IWindow window, TimeSpan time, SDL.Event evt)
     {
         uint which = evt.GDevice.Which;
         string name = SafeGamepadName(which);
-        SDL3DeviceTracker.CloseGamepad(which);
+        // 只有曾成功打开（报告过 Connected）的设备才报告 Disconnected，避免出现从未连接过的断开事件
+        if (!SDL3DeviceTracker.CloseGamepad(which))
+            return new UnknownEvent(window, time, evt);
         return GamepadEvent.Disconnected(window, time, (int)which, name);
     }
 
@@ -387,11 +389,12 @@ internal static class SDL3EventConverter
         return JoystickEvent.Connected(window, time, (int)which, SafeJoystickName(which));
     }
 
-    private static JoystickEvent HandleJoystickRemoved(IWindow window, TimeSpan time, SDL.Event evt)
+    private static IWindowEvent HandleJoystickRemoved(IWindow window, TimeSpan time, SDL.Event evt)
     {
         uint which = evt.JDevice.Which;
         string name = SafeJoystickName(which);
-        SDL3DeviceTracker.CloseJoystick(which);
+        if (!SDL3DeviceTracker.CloseJoystick(which))
+            return new UnknownEvent(window, time, evt);
         return JoystickEvent.Disconnected(window, time, (int)which, name);
     }
 
