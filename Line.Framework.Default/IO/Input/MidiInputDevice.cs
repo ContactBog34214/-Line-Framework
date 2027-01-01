@@ -72,9 +72,12 @@ public sealed class MidiInputDevice : IDisposable
         {
             if (IsDisposed)
                 throw new ObjectDisposedException(nameof(MidiInputDevice));
-            // 以线程是否存活为准（旧的 running 标志可能在线程即将退出的窗口里仍为 true）
+            // 以线程是否存活为准（旧的 running 标志可能在线程即将退出的窗口里仍为 true）；
+            // 旧线程仍存活时不能另起线程（并发读同一 Stream），显式抛异常而不是静默不启动。
             if (thread != null && thread.IsAlive)
-                return;
+                throw new InvalidOperationException(
+                    "上一次读取线程尚未退出（流被阻塞且无法取消），无法重新 Start；请提供 CancelRead 或等待线程退出。"
+                );
             thread = null;
             running = true;
             thread = new Thread(Loop)
@@ -137,24 +140,30 @@ public sealed class MidiInputDevice : IDisposable
 
     // 事件时间基准：进程内一次性确定（创建设备时记下 SDL 秒数对应的起点），
     // 之后一律用 Environment.TickCount64 单调递增推算，避免中途在两种时间源之间跳变。
-    private static readonly long TimeBaseOffset = ComputeTimeBaseOffset();
+    private static long timeBaseOffset;
 
-    private static long ComputeTimeBaseOffset()
+    /// <summary>
+    /// SDL 初始化/模块启动后由 InputModule 调用：把 MIDI 事件时间基准对齐到当前 SDL_GetTicks()，
+    /// 使 MIDI 与 SDL 外设事件时间可比较（未调用时基准为 Environment.TickCount64）。
+    /// </summary>
+    internal static void SyncTimeBaseToSdl()
     {
         try
         {
             ulong ticks = SDL3.SDL.GetTicks();
-            return ticks != 0 ? (long)ticks - Environment.TickCount64 : 0;
+            if (ticks != 0)
+                timeBaseOffset = (long)ticks - Environment.TickCount64;
         }
         catch
         {
-            return 0;
+            // SDL 不可用：保持 TickCount64 基准
         }
     }
 
+
     /// <summary>事件时间（毫秒）：与 SDL 手柄事件同一基准（SDL_GetTicks），且全程单调。</summary>
     private static TimeSpan NowTime() =>
-        TimeSpan.FromMilliseconds(TimeBaseOffset + Environment.TickCount64);
+        TimeSpan.FromMilliseconds(timeBaseOffset + Environment.TickCount64);
 
     private void ClearThread(Thread t)
     {
