@@ -53,25 +53,9 @@ public sealed class RawVideoChannel : IVideoChannel
 
     public bool HasAudio => false;
 
-    public IReadOnlyList<VideoAudioTrackInfo> AudioTracks => [];
-
-    public int AudioTrackCount => 0;
+    public IReadOnlyList<IVideoAudioTrack> AudioTracks => [];
 
     public AudioFormat AudioFormat => AudioFormat.Float32;
-
-    public int AudioChannelCount => 0;
-
-    public int AudioSampleRate => 0;
-
-    public int GetAudioChannelCount(int track) => 0;
-
-    public int GetAudioSampleRate(int track) => 0;
-
-    public Stream OpenAudioStream() => throw new InvalidOperationException("原始帧通道没有音频轨。");
-
-    public Stream OpenAudioStream(TimeSpan start) => OpenAudioStream();
-
-    public Stream OpenAudioStream(int track, TimeSpan start) => OpenAudioStream();
 
     public IVideo CreateVideo(VideoInstanceOptions options = null) => source.CreateInstance(this, options);
 

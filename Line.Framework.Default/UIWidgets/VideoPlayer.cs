@@ -86,21 +86,32 @@ public class VideoPlayer : UIContainer
     /// </summary>
     private readonly VideoClock _clock = new();
 
-    // 视频音轨：音频 Channel + 播放实例 + 这段音频流对应的视频起点时间
+    // 视频音轨：每条轨一个音频 Channel + 播放实例（全部挂在同一个 Group 下），
+    // 切轨只切谁出声（音量 0/1），不重开流 —— 不会再有 0/1 交替的抖动。
     private readonly object _audioGate = new();
-    private IAudioChannel _audioChannel;
-    private IAudio _audio;
+    private readonly List<TrackAudio> _trackAudios = [];
+    private TrackAudio _selectedAudio;
     private IAudioPlaybackContext _audioContext;
-    private int _audioTrackActive = -1; // 当前音频流是第几条音轨（-1 = 还没有；受 _audioGate 保护）
-
-    /// <summary>换音轨的去抖：连着点按钮时等选中项稳定这么久再真正切（毫秒）。</summary>
-    private const long TrackSwitchDebounceMs = 200;
-
-    private int _pendingTrack = -1;
-    private long _pendingTrackSinceMs;
     private TimeSpan _audioBase;
     private bool _audioStarting;
     private bool _audioWarned;
+
+    /// <summary>一条音轨的音频对象（Channel ≈ 数据源，Audio ≈ 播放实例）。</summary>
+    private sealed class TrackAudio
+    {
+        public int Track;
+        public IAudioChannel Channel;
+        public IAudio Audio;
+
+        public void StopAndDispose()
+        {
+            try { Audio?.Stop(); } catch { }
+            try { Audio?.Dispose(); } catch { }
+            try { Channel?.Dispose(); } catch { }
+            Audio = null;
+            Channel = null;
+        }
+    }
 
     private IResourceLease _lease;
     private IResourceProvider _leaseProvider;
@@ -160,7 +171,10 @@ public class VideoPlayer : UIContainer
 
     /// <summary>
     /// 选哪条音轨（多音轨视频用；0 = 第一条，对应 <see cref="IVideoChannel.AudioTracks"/> 的下标）。
-    /// 改了会按当前时间把音轨重新接上。
+    /// <para>
+    /// 每条音轨在挂音频时都会建一个音频实例（同一个 Group），切轨只是把选中的那条放开音量、
+    /// 其它静音（不重开流，所以即时生效、没有断音）。
+    /// </para>
     /// </summary>
     public int AudioTrack
     {
@@ -219,24 +233,22 @@ public class VideoPlayer : UIContainer
             position = TimeSpan.Zero;
 
         var channel = _channel;
-        IAudio audio;
-        IAudioChannel audioChannel;
-        IAudioPlaybackContext ctx = null;
+        TrackAudio selected;
         IAudioPlaybackContext audioCtx;
         lock (_audioGate)
         {
-            audio = _audio;
-            audioChannel = _audioChannel;
+            selected = _selectedAudio;
             audioCtx = _audioContext;
         }
 
-        if (AudioEnabled && audio != null && channel != null && channel.HasAudio)
-            ctx = ResolveAudioContext();
+        var ctx = AudioEnabled && selected != null && channel != null && channel.HasAudio
+            ? ResolveAudioContext()
+            : null;
 
         if (ctx != null && ctx.Available && ReferenceEquals(audioCtx, ctx))
         {
-            // 挂着音频：按目标时间重开一条音频流（PCM 流不可定位），时钟由 StartAudio 挪过去
-            StartAudio(ctx, channel, AudioTrack, position, audio, audioChannel);
+            // 挂着音频：按目标时间把全部音轨的流重开一遍（PCM 流不可定位），时钟由 StartAudio 挪过去
+            StartAudio(ctx, channel, position, SnapshotAudios());
         }
         else
         {
@@ -549,9 +561,13 @@ public class VideoPlayer : UIContainer
     }
 
     /// <summary>
-    /// 每帧调用：管音轨（懒创建 / 状态跟随 / 换环境重挂）并把视频时钟绑到音频上。
+    /// 每帧调用：管音轨（懒创建 / 状态跟随 / 换环境重挂 / 切轨）并把视频时钟绑到音频上。
     /// <para>
-    /// <b>时间轴怎么走</b>：视频解码不需要效果器，所以把 <see cref="IVideo.Position"/> 绑成
+    /// <b>多音轨</b>：每条音轨都建一个音频实例，挂在同一个 <see cref="IAudioPlaybackContext.Group"/>
+    /// 下；选中的那条音量 1、其余 0。切轨只是改音量 + 换时钟源，<b>不重开音频流</b>。
+    /// </para>
+    /// <para>
+    /// <b>时间轴</b>：视频解码不需要效果器，所以把 <see cref="IVideo.Position"/> 绑成
     /// 一个 <see cref="VideoClock"/>：音频在响就用「音频时间」（音频可以挂加速等插件，
     /// 它走多快画面就跟多快），音频炸了就自动退到单调计时器，音频恢复后再绑回来。
     /// </para>
@@ -618,60 +634,84 @@ public class VideoPlayer : UIContainer
             return;
         }
 
-        // 这几个字段必须**在同一把锁里**一起读：
-        // 分开读（或读到别的线程正在改的值）会出现「以为音轨又变了」→ 每帧都重开音频，
-        // 表现就是音轨 0/1 来回跳（像 PWM）。
-        IAudio audio;
+        // 这几个字段在**同一把锁里**一起读（分开读会拿到半新半旧的快照）
+        TrackAudio selected;
         IAudioPlaybackContext audioCtx;
         int wantTrack;
-        int activeTrack;
+        bool starting;
         lock (_audioGate)
         {
-            if (_audioStarting)
-                return;
-            audio = _audio;
+            starting = _audioStarting;
+            selected = _selectedAudio;
             audioCtx = _audioContext;
             wantTrack = _audioTrack;
-            activeTrack = _audioTrackActive;
         }
+        if (starting)
+            return;
 
-        if (audio != null && !ReferenceEquals(audioCtx, ctx))
+        if (selected != null && !ReferenceEquals(audioCtx, ctx))
         {
             // 音频环境换了（上层换了音频后端/设备）：旧的音频对象不能再用，按当前时间重挂
-            StartAudio(ctx, channel, wantTrack, _clock.Now(), audio, _audioChannel);
+            StartAudio(ctx, channel, _clock.Now(), SnapshotAudios());
             return;
         }
 
-        // 换了音轨：等选中项稳定一小会儿再切（连着点「音轨」按钮时不要每点一次就重开一条音频流，
-        // 那样听起来就是 0 轨/1 轨交替的「PWM」；稳定后只切最后选中的那条）
-        if (audio != null && activeTrack != wantTrack)
+        if (selected == null)
         {
-            if (_pendingTrack == wantTrack)
-            {
-                if (Environment.TickCount64 - _pendingTrackSinceMs < TrackSwitchDebounceMs)
-                    return; // 还在变：等一等
-            }
-            else
-            {
-                _pendingTrack = wantTrack;
-                _pendingTrackSinceMs = Environment.TickCount64;
+            StartAudio(ctx, channel, _clock.Now(), null);
+            return;
+        }
+
+        // 切轨：只切谁出声（音量），不重开流
+        if (selected.Track != wantTrack)
+            SwitchAudioTrack(channel, wantTrack, video);
+
+        SyncAudioState(video, SnapshotAudios());
+    }
+
+    /// <summary>当前全部音轨音频的快照（受锁）。</summary>
+    private List<TrackAudio> SnapshotAudios()
+    {
+        lock (_audioGate)
+            return [.. _trackAudios];
+    }
+
+    /// <summary>
+    /// 切音轨：把选中的那条放开音量、其它静音，并把时钟换绑到这条轨的音频上。
+    /// 不重开音频流（即时生效、没有断音，也不会反复重开）。
+    /// </summary>
+    private void SwitchAudioTrack(IVideoChannel channel, int wantTrack, IVideo video)
+    {
+        TrackAudio target;
+        List<TrackAudio> all;
+        TimeSpan baseTime;
+        lock (_audioGate)
+        {
+            if (_selectedAudio == null)
                 return;
-            }
-
-            _pendingTrack = -1;
-            StartAudio(ctx, channel, wantTrack, _clock.Now(), audio, _audioChannel);
-            return;
+            all = [.. _trackAudios];
+            target = all.FirstOrDefault(t => t.Track == wantTrack) ?? all[0];
+            _selectedAudio = target;
+            baseTime = _audioBase;
         }
-        if (activeTrack == wantTrack)
-            _pendingTrack = -1; // 选回的正是当前轨：取消待切
 
-        if (audio == null)
+        foreach (var t in all)
         {
-            StartAudio(ctx, channel, wantTrack, _clock.Now(), null, null);
-            return;
+            try { t.Audio?.Volume.SetValue(ReferenceEquals(t, target) ? 1d : 0d); } catch { }
         }
 
-        SyncAudioState(video, audio);
+        // 时钟换到新的那条轨上（它和原来那条是同时开的，位置一致）
+        _clock.BindAudio(target.Audio, baseTime);
+        try
+        {
+            SyncAudioState(video, all);
+        }
+        catch
+        {
+            // 状态同步失败不影响画面
+        }
+
+        Log.Debug($"[VideoPlayer] '{Name}' audio track -> {target.Track}.");
     }
 
     /// <summary>丢掉音频对象引用（不 Dispose —— 所属音频系统可能已经释放了它们）。</summary>
@@ -679,21 +719,22 @@ public class VideoPlayer : UIContainer
     {
         lock (_audioGate)
         {
-            _audio = null;
-            _audioChannel = null;
+            _trackAudios.Clear();
+            _selectedAudio = null;
             _audioContext = null;
             _audioBase = default;
         }
     }
 
-    /// <summary>后台线程上建音频（会拉起 ffmpeg + 建 miniaudio 通道，不能放渲染线程）。</summary>
+    /// <summary>
+    /// 后台线程上把**每条音轨**各建一个音频（Channel + Audio，全部挂在同一个 Group 下），
+    /// 会拉起 ffmpeg + 建通道，不能放渲染线程。
+    /// </summary>
     private void StartAudio(
         IAudioPlaybackContext ctx,
         IVideoChannel channel,
-        int track,
         TimeSpan start,
-        IAudio oldAudio,
-        IAudioChannel oldChannel
+        List<TrackAudio> oldAudios
     )
     {
         lock (_audioGate)
@@ -701,8 +742,8 @@ public class VideoPlayer : UIContainer
             if (_audioStarting)
                 return;
             _audioStarting = true;
-            _audio = null;
-            _audioChannel = null;
+            _trackAudios.Clear();
+            _selectedAudio = null;
             _audioContext = null;
         }
 
@@ -712,20 +753,14 @@ public class VideoPlayer : UIContainer
         var video = _video;
         Task.Run(() =>
         {
-            // 旧的那条先停掉（在后台做，不占渲染线程）
-            try
+            // 旧的先停掉（在后台做，不占渲染线程）
+            if (oldAudios != null)
             {
-                oldAudio?.Stop();
+                foreach (var t in oldAudios)
+                    t.StopAndDispose();
             }
-            catch
-            {
-                // 忽略
-            }
-            try { oldAudio?.Dispose(); } catch { }
-            try { oldChannel?.Dispose(); } catch { }
 
-            IAudioChannel audioChannel = null;
-            IAudio audio = null;
+            var created = new List<TrackAudio>();
             try
             {
                 // 设备可能在后台开着：等到它好（本方法本来就在后台线程上）
@@ -733,8 +768,23 @@ public class VideoPlayer : UIContainer
                 if (!ctx.Available || ctx.Output == null)
                     throw new InvalidOperationException("音频设备尚未就绪");
 
-                audioChannel = channel.CreateAudioChannel(ctx.System, track, start);
-                audio = audioChannel.CreateAudio(ctx.Output, ctx.Group);
+                for (int i = 0; i < channel.AudioTrackCount; i++)
+                {
+                    var ac = channel.AudioTracks[i].CreateAudioChannel(ctx.System, start);
+                    try
+                    {
+                        var au = ac.CreateAudio(ctx.Output, ctx.Group);
+                        au.Volume.SetValue(0d); // 默认静音，选中哪条再放开
+                        created.Add(new TrackAudio { Track = i, Channel = ac, Audio = au });
+                    }
+                    catch
+                    {
+                        try { ac.Dispose(); } catch { }
+                        throw;
+                    }
+                }
+                if (created.Count == 0)
+                    throw new InvalidOperationException("没有可用的音轨");
             }
             catch (Exception ex)
             {
@@ -746,106 +796,116 @@ public class VideoPlayer : UIContainer
                         foldKey: "VideoPlayer.Audio"
                     );
                 }
-                try { audioChannel?.Dispose(); } catch { }
-                audio = null;
-                audioChannel = null;
+                foreach (var t in created)
+                    t.StopAndDispose();
+                created.Clear();
             }
 
+            TrackAudio selected;
             bool stale;
             lock (_audioGate)
             {
                 stale = !ReferenceEquals(_video, video) || _video == null;
-                if (!stale)
+                if (!stale && created.Count > 0)
                 {
-                    _audio = audio;
-                    _audioChannel = audioChannel;
+                    _trackAudios.Clear();
+                    _trackAudios.AddRange(created);
+                    selected = created.FirstOrDefault(t => t.Track == _audioTrack) ?? created[0];
+                    _selectedAudio = selected;
                     _audioContext = ctx;
-                    _audioTrackActive = track;
                     _audioBase = start;
+                }
+                else
+                {
+                    selected = null;
                 }
                 _audioStarting = false;
             }
 
-            if (stale)
+            if (stale || created.Count == 0)
             {
-                // 实例已经换了/释放了：刚建的直接用掉
-                try { audio?.Dispose(); } catch { }
-                try { audioChannel?.Dispose(); } catch { }
+                // 实例已经换了/释放了、或者这条视频没起来音轨：刚建的直接还回去
+                foreach (var t in created)
+                    t.StopAndDispose();
                 return;
             }
 
-            if (audio != null && video != null)
+            // 只留选中音轨出声，其余静音
+            foreach (var t in created)
             {
-                // 时钟绑回音频（它走多快画面就跟多快；音频上挂的加速等插件天然生效）
-                _clock.BindAudio(audio, start);
-                try
-                {
-                    SyncAudioState(video, audio);
-                    _audioWarned = false; // 挂好了：以后再出问题还能再记一次
-                    Log.Debug(
-                        $"[VideoPlayer] '{Name}' audio attached (track {track}) at {start.TotalSeconds:0.00}s "
-                            + $"({audio.ChannelCount}ch/{audio.Channel.SampleRate}Hz, state={audio.State})."
-                    );
-                }
-                catch
-                {
-                    // 状态同步失败不影响画面
-                }
+                try { t.Audio?.Volume.SetValue(ReferenceEquals(t, selected) ? 1d : 0d); } catch { }
+            }
+
+            // 时钟绑到选中的那条轨（它走多快画面就跟多快；音频上挂的加速等插件天然生效）
+            _clock.BindAudio(selected.Audio, start);
+            try
+            {
+                SyncAudioState(video, created);
+                _audioWarned = false; // 挂好了：以后再出问题还能再记一次
+                Log.Debug(
+                    $"[VideoPlayer] '{Name}' audio attached at {start.TotalSeconds:0.00}s "
+                        + $"({created.Count} track(s), selected {selected.Track}, "
+                        + $"{selected.Audio.ChannelCount}ch/{selected.Audio.Channel.SampleRate}Hz)."
+                );
+            }
+            catch
+            {
+                // 状态同步失败不影响画面
             }
         });
     }
 
-    private static void SyncAudioState(IVideo video, IAudio audio)
+    private static void SyncAudioState(IVideo video, List<TrackAudio> audios)
     {
-        switch (video.State)
+        foreach (var t in audios)
         {
-            case VideoPlayerState.Playing:
-                if (audio.State != PlayState.Playing)
-                    audio.Play();
-                break;
-            case VideoPlayerState.Paused:
-                if (audio.State == PlayState.Playing)
-                    audio.Pause();
-                break;
-            case VideoPlayerState.Stopped:
-                if (audio.State != PlayState.Stopped)
-                    audio.Stop();
-                break;
-            case VideoPlayerState.Ended:
-                if (audio.State == PlayState.Playing)
-                    audio.Pause();
-                break;
+            var audio = t.Audio;
+            if (audio == null)
+                continue;
+            try
+            {
+                switch (video.State)
+                {
+                    case VideoPlayerState.Playing:
+                        if (audio.State != PlayState.Playing)
+                            audio.Play();
+                        break;
+                    case VideoPlayerState.Paused:
+                        if (audio.State == PlayState.Playing)
+                            audio.Pause();
+                        break;
+                    case VideoPlayerState.Stopped:
+                        if (audio.State != PlayState.Stopped)
+                            audio.Stop();
+                        break;
+                    case VideoPlayerState.Ended:
+                        if (audio.State == PlayState.Playing)
+                            audio.Pause();
+                        break;
+                }
+            }
+            catch
+            {
+                // 某条轨的音频出错不影响其它轨/画面
+            }
         }
     }
 
-    /// <summary>停掉并释放当前音轨（幂等）。</summary>
+    /// <summary>停掉并释放全部音轨的音频对象（幂等）。</summary>
     private void StopAudio()
     {
         _clock.ToTimer();
-        IAudio audio;
-        IAudioChannel channel;
+        List<TrackAudio> audios;
         lock (_audioGate)
         {
-            audio = _audio;
-            channel = _audioChannel;
-            _audio = null;
-            _audioChannel = null;
+            audios = [.. _trackAudios];
+            _trackAudios.Clear();
+            _selectedAudio = null;
             _audioContext = null;
             _audioBase = default;
         }
-        if (audio == null && channel == null)
-            return;
-
-        try
-        {
-            audio?.Stop();
-        }
-        catch
-        {
-            // 忽略
-        }
-        try { audio?.Dispose(); } catch { }
-        try { channel?.Dispose(); } catch { }
+        foreach (var t in audios)
+            t.StopAndDispose();
     }
 
     private void ReleaseInstance()

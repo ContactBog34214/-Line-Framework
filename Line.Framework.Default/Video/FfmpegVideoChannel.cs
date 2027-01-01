@@ -24,6 +24,8 @@ public sealed class FfmpegVideoChannel : IVideoChannel
         this.path = path;
         this.tempFile = tempFile;
         this.info = info;
+        foreach (var t in info.AudioTracks)
+            tracks.Add(new Track(this, t));
     }
 
     /// <summary>从文件路径打开（不复制数据）。</summary>
@@ -100,43 +102,39 @@ public sealed class FfmpegVideoChannel : IVideoChannel
 
     public long FrameCount => info.FrameCount;
 
-    public bool HasAudio => info.HasAudio;
+    public bool HasAudio => tracks.Count > 0;
 
-    public IReadOnlyList<VideoAudioTrackInfo> AudioTracks => info.AudioTracks;
-
-    public int AudioTrackCount => info.AudioTrackCount;
+    /// <summary>每条音轨都带自己的「描述 + 开流」：播放器可以给每条轨各建一个音频实例。</summary>
+    public IReadOnlyList<IVideoAudioTrack> AudioTracks => tracks;
 
     public AudioFormat AudioFormat => AudioFormat.Float32;
 
-    public int AudioChannelCount => info.AudioChannels;
+    private List<IVideoAudioTrack> tracks = [];
 
-    public int AudioSampleRate => info.AudioSampleRate;
-
-    public int GetAudioChannelCount(int track) => Track(track).Channels;
-
-    public int GetAudioSampleRate(int track) => Track(track).SampleRate;
-
-    public Stream OpenAudioStream() => OpenAudioStream(0, TimeSpan.Zero);
-
-    public Stream OpenAudioStream(TimeSpan start) => OpenAudioStream(0, start);
-
-    public Stream OpenAudioStream(int track, TimeSpan start)
+    /// <summary>一条 FFmpeg 音轨：描述（Info）+ 按时间开 PCM 流（-map 0:a:N）。</summary>
+    private sealed class Track : IVideoAudioTrack
     {
-        ObjectDisposedException.ThrowIf(disposed, this);
-        var t = Track(track);
-        return new FfmpegAudioStream(path, t.Channels, t.SampleRate, start, track);
-    }
+        private readonly FfmpegVideoChannel owner;
 
-    private VideoAudioTrackInfo Track(int track)
-    {
-        if (!info.HasAudio)
-            throw new InvalidOperationException("该视频没有音频轨（HasAudio = false）。");
-        if (track < 0 || track >= info.AudioTracks.Count)
-            throw new ArgumentOutOfRangeException(
-                nameof(track),
-                $"音轨序号越界：{track}（共 {info.AudioTracks.Count} 条）。"
-            );
-        return info.AudioTracks[track];
+        internal Track(FfmpegVideoChannel owner, VideoAudioTrackInfo info)
+        {
+            this.owner = owner;
+            Info = info;
+        }
+
+        public VideoAudioTrackInfo Info { get; }
+
+        public AudioFormat Format => AudioFormat.Float32;
+
+        public int Channels => Info.Channels;
+
+        public int SampleRate => Info.SampleRate;
+
+        public Stream OpenStream(TimeSpan start)
+        {
+            ObjectDisposedException.ThrowIf(owner.disposed, owner);
+            return new FfmpegAudioStream(owner.path, Info.Channels, Info.SampleRate, start, Info.Index);
+        }
     }
 
     public IVideo CreateVideo(VideoInstanceOptions options = null)

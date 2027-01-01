@@ -34,7 +34,7 @@ IVideoFrame  ── ToTexture(device[, reuse]) / UpdateTexture(tex) ──► IT
 | `VideoInfo.cs` | 元数据：Format、Duration、FrameCount、Bitrate、Container、HasAudio/AudioChannels/AudioSampleRate |
 | `IVideoFrame.cs` | 一帧（不可变视图）：Pixels、Format、Width/Height/PixelFormat/FrameRate、Bitrate、FrameBytes、Position、Index |
 | `IVideoBackend.cs` | 后端：`CreateChannel(rawFrames, format)` / `FromEncodedStream` / `FromEncodedData` / `FromFile` |
-| `IVideoChannel.cs` | 通道：Info/Format/Duration/FrameCount + 音频轨（`AudioTracks` / `AudioTrackCount` / 每条轨的声道与采样率 / `OpenAudioStream(track, start)`）+ `CreateVideo(options)`；`VideoAudioTrackInfo` 描述单条音轨（语言/标题/编码/声道/采样率/码率/是否默认） |
+| `IVideoChannel.cs` / `IVideoAudioTrack.cs` | 通道：Info/Format/Duration/FrameCount + **音轨数组**（`AudioTracks`，每条 `IVideoAudioTrack` 自带 `Info`（`VideoAudioTrackInfo`：语言/标题/编码/声道/采样率/码率/默认）+ `Format` + `OpenStream(start)`）+ `CreateVideo(options)` |
 | `IVideo.cs` | 实例：`Position`（`DynamicValue<TimeSpan>`，可绑外部时钟）、State、Loop、Speed、`Current`、Version、`UseCurrent`、`GetFrame(time)`、Play/Pause/Stop/Reset、PrefetchBehind/Ahead |
 | `VideoInstanceOptions.cs` | Loop / AutoPlay / PrefetchBehind(1) / PrefetchAhead(2) / ForwardSeekReuseThreshold(2s) / Speed |
 | `VideoInstanceBase.cs` | 实例公共实现（时间轴、预取窗口、帧池、后台线程、命令投递） |
@@ -111,9 +111,10 @@ IVideoFrame  ── ToTexture(device[, reuse]) / UpdateTexture(tex) ──► IT
   「音频环境」抽象：`System` / `Output` / `Group`；设备在**后台线程**上开，`Available` 只是纯读取，
   调用方按帧轮询 → 切设备不卡更新/渲染线程）；`OpenAudioStream(TimeSpan start)`
   按需从指定时间开 PCM 流（PCM 流不可定位，只有它的起点）。
-  **多音轨**：`channel.AudioTracks` 列出全部音轨（ffprobe 的 `stream_tags` + `disposition`），
-  `OpenAudioStream(track, start)` 按 `-map 0:a:N` 取某一条；控件用 `VideoPlayer.AudioTrack`
-  选轨（改了会按当前时间重接），扩展方法 `CreateAudioChannel(system, track, start)` 也是一样。
+  **多音轨**：`channel.AudioTracks` 是「每条音轨都带格式 + 能按时间开流」的数组（ffprobe 的
+  `stream_tags` + `disposition`，`OpenStream` 内部是 `-map 0:a:N`）。控件的做法是**给每条音轨各建一个
+  音频实例**，全部挂在同一个 `IAudioPlaybackContext.Group` 下，选中的那条音量 1、其余 0 ——
+  `VideoPlayer.AudioTrack` 切轨只是改音量 + 换时钟源，**不重开音频流**（即时、无断音、不会抖动）。
   视频解码不需要效果器/插件，所以**时间轴整个交给时钟**：`IVideo.Position` 是
   `DynamicValue<TimeSpan>` —— 控件把它绑成 `() => 时钟.Now()`，时钟优先读「音频时间」
   （音频挂加速等插件时，它走多快画面就跟多快），音频出错自动退到单调计时器，
