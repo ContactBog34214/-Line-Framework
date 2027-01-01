@@ -86,7 +86,9 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
         {
             try
             {
-                if (queue.TryTake(out double pts, 2000))
+                // 到这里时 showinfo 的那一行通常已经写进 stderr 了（ffmpeg 先写 stderr 再写 stdout），
+                // 所以超时给得很短：认不到就退回按帧率推算，绝不为了等一个 PTS 卡住整条解码线。
+                if (queue.TryTake(out double pts, 200))
                     ptsTime = pts;
             }
             catch (InvalidOperationException)

@@ -204,6 +204,7 @@ public abstract class VideoInstanceBase : IVideo
         // 阻塞等结果（唯一会阻塞的 API）。超时返回 null，避免解码器卡死时调用方陪葬。
         if (!req.Wait(TimeSpan.FromSeconds(30)))
         {
+            req.Cancel();
             lock (gate)
             {
                 if (ReferenceEquals(pendingGet, req))
@@ -296,7 +297,14 @@ public abstract class VideoInstanceBase : IVideo
             pendingGet = null;
             Monitor.PulseAll(gate);
         }
-        // 不阻塞：解码器在 worker 线程退出前由 ReleaseCore 释放
+
+        // 等 worker 退出（带超时）：它退出前会调 ReleaseCore 杀掉解码子进程。
+        // 不等的话进程快速退出时后台线程会被直接掐断，finally 不执行 → ffmpeg 子进程残留。
+        // 超时（比如 worker 正卡在一次 seek 里）也不阻塞调用方，它随后自己收尾。
+        var w = worker;
+        if (w != null && !ReferenceEquals(Thread.CurrentThread, w))
+            w.Join(1500);
+
         GC.SuppressFinalize(this);
     }
 
@@ -524,7 +532,14 @@ public abstract class VideoInstanceBase : IVideo
         return ahead;
     }
 
-    /// <summary>丢掉离当前帧太远的旧帧（保留当前帧之前 <see cref="PrefetchBehind"/> 帧）。</summary>
+    /// <summary>
+    /// 丢掉离当前帧太远的旧帧（保留当前帧之前 <see cref="PrefetchBehind"/> 帧）。
+    /// <para>
+    /// 但无论如何都至少多留 1 帧：<see cref="Current"/> 返回的是<b>借用</b>，
+    /// 换帧那一刻渲染线程可能还在读上一帧的像素 —— 留 1 帧宽限（约 1 个帧周期）
+    /// 保证那块缓冲不会在换帧的瞬间被还池并立刻被新帧覆写。
+    /// </para>
+    /// </summary>
     [Mutable]
     private void TrimWindow()
     {
@@ -535,7 +550,7 @@ public abstract class VideoInstanceBase : IVideo
             return;
         int keep;
         lock (gate)
-            keep = prefetchBehind;
+            keep = Math.Max(prefetchBehind, 1);
         while (ci > keep)
         {
             var first = WindowRemoveFirst();
@@ -769,20 +784,27 @@ public abstract class VideoInstanceBase : IVideo
 
         internal TimeSpan Time { get; }
 
+        /// <summary>
+        /// 交付结果。调用方可能已经等超时走人了（<see cref="Cancel"/>）：
+        /// 这时交出去的自有帧没人 Dispose，必须在这里立刻释放，否则缓冲池会漏。
+        /// </summary>
         internal void Complete(IVideoFrame frame)
         {
+            if (Interlocked.Exchange(ref taken, 1) != 0)
+            {
+                frame?.Dispose();
+                return;
+            }
             result = frame;
             done.Set();
         }
 
+        /// <summary>调用方放弃等待（超时/被覆盖）：之后 Complete 交来的帧会被直接释放。</summary>
+        internal void Cancel() => Interlocked.Exchange(ref taken, 1);
+
         internal bool Wait(TimeSpan timeout) => done.Wait(timeout);
 
         /// <summary>取走结果（所有权转交给调用方；重复调用返回 null）。</summary>
-        internal IVideoFrame Take()
-        {
-            if (Interlocked.Exchange(ref taken, 1) != 0)
-                return null;
-            return result;
-        }
+        internal IVideoFrame Take() => Interlocked.Exchange(ref result, null);
     }
 }
