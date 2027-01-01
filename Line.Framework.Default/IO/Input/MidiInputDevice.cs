@@ -24,7 +24,7 @@ public sealed class MidiInputDevice : IDisposable
     private readonly MidiStreamParser parser = new();
 
     private volatile bool running;
-    private volatile bool disposed;
+    private int disposed; // 0/1，用 Interlocked 保证 Dispose 只执行一次（并发调用幂等）
 
     /// <summary>是否拥有并释放传入的流。</summary>
     public bool OwnsStream { get; init; } = true;
@@ -49,6 +49,8 @@ public sealed class MidiInputDevice : IDisposable
 
     public int DeviceId => deviceId;
 
+    private bool IsDisposed => Volatile.Read(ref disposed) != 0;
+
     public string Name => name;
 
     public MidiInputDevice(Stream stream, InputManager manager, IWindow window = null, int deviceId = 0, string name = null)
@@ -65,7 +67,7 @@ public sealed class MidiInputDevice : IDisposable
     {
         lock (stateLock)
         {
-            if (disposed)
+            if (IsDisposed)
                 throw new ObjectDisposedException(nameof(MidiInputDevice));
             if (running)
                 return;
@@ -147,7 +149,7 @@ public sealed class MidiInputDevice : IDisposable
         byte[] buffer = new byte[256];
         try
         {
-            while (running && !disposed)
+            while (running && !IsDisposed)
             {
                 int read;
                 try
@@ -168,7 +170,7 @@ public sealed class MidiInputDevice : IDisposable
                     // - 非可定位 FileStream（设备节点/字符设备）NoData；普通文件 EOF 正常退出；
                     // - 其他非可定位流：ZeroReadMeansNoData 显式开启时算暂无数据，否则按 Stream 契约当 EOF。
                     bool noData = false;
-                    if (!disposed && running)
+                    if (!IsDisposed && running)
                     {
                         if (ZeroReadMeansNoData)
                             noData = true;
@@ -195,7 +197,7 @@ public sealed class MidiInputDevice : IDisposable
                     break;
                 }
                 // 在派发前再检查一次 running，避免 Stop 之后仍投递旧数据。
-                if (!running || disposed || read < 0)
+                if (!running || IsDisposed || read < 0)
                     break;
 
                 List<MidiMessage> messages;
@@ -209,18 +211,18 @@ public sealed class MidiInputDevice : IDisposable
                     Log.Error($"[MidiInputDevice] parse failed: {ex.Message}", foldKey: "MidiInputDevice.Parse");
                     continue;
                 }
-                if (!running || disposed)
+                if (!running || IsDisposed)
                     break;
                 foreach (var m in messages)
                 {
                     // Stop 可能在分发过程中发生：逐条检查，避免停止后仍投递旧消息
-                    if (!running || disposed)
+                    if (!running || IsDisposed)
                         break;
                     try
                     {
                         var evt = MidiStreamParser.ToEvent(
                             window,
-                            TimeSpan.FromMilliseconds(Environment.TickCount64),
+                            TimeSpan.FromMilliseconds((long)SDL3.SDL.GetTicks()),
                             deviceId,
                             name,
                             m
@@ -251,9 +253,8 @@ public sealed class MidiInputDevice : IDisposable
 
     public void Dispose()
     {
-        if (disposed)
+        if (Interlocked.Exchange(ref disposed, 1) != 0)
             return;
-        disposed = true;
         Stop();
         if (OwnsStream)
         {
