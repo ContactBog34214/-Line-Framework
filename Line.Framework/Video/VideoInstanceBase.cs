@@ -57,6 +57,9 @@ public abstract class VideoInstanceBase : IVideo
 
     private bool eof;
 
+    /// <summary>下一帧应该出现的墙上时钟时间戳（0 = 尚未起拍；播放节拍用 deadline 制累加）。</summary>
+    private long nextDeadlineTicks;
+
     // 预取窗口：按 Index 升序的定长数组 + 计数。
     // （用数组而不是 List<T>：数组索引不是方法调用，不会被 [Const] 契约当成「可能变」的读。）
     [Mutable]
@@ -276,6 +279,8 @@ public abstract class VideoInstanceBase : IVideo
             if (state == VideoPlayerState.Playing || state == VideoPlayerState.Ended)
                 return;
             state = VideoPlayerState.Playing;
+            // 重新起拍（否则暂停很久后一恢复就按旧 deadline 狂追）
+            nextDeadlineTicks = 0;
             Monitor.PulseAll(gate);
         }
     }
@@ -287,6 +292,7 @@ public abstract class VideoInstanceBase : IVideo
             if (state == VideoPlayerState.Playing)
             {
                 state = VideoPlayerState.Paused;
+                nextDeadlineTicks = 0;
                 Monitor.PulseAll(gate);
             }
         }
@@ -301,6 +307,7 @@ public abstract class VideoInstanceBase : IVideo
             state = VideoPlayerState.Stopped;
             resetRequested = true;
             seekRequest = null;
+            nextDeadlineTicks = 0;
             Interlocked.Exchange(ref positionTicks, 0);
             Monitor.PulseAll(gate);
         }
@@ -393,7 +400,10 @@ public abstract class VideoInstanceBase : IVideo
             if (autoPlay)
             {
                 lock (gate)
+                {
                     state = VideoPlayerState.Playing;
+                    nextDeadlineTicks = 0;
+                }
             }
 
             while (true)
@@ -828,6 +838,7 @@ public abstract class VideoInstanceBase : IVideo
                     shouldLoop = loop;
                     if (!shouldLoop && state == VideoPlayerState.Playing)
                         state = VideoPlayerState.Ended;
+                    nextDeadlineTicks = 0;
                 }
                 if (shouldLoop)
                     SeekAndPublish(TimeSpan.Zero, forceRestart: true);
@@ -842,7 +853,27 @@ public abstract class VideoInstanceBase : IVideo
         double sp;
         lock (gate)
             sp = speed;
-        int sleep = (int)(format.FrameDuration.TotalMilliseconds / sp) - 1;
+
+        // 按「墙上时钟」的截止时间算节拍（deadline 制）：
+        // 只睡固定 frameDuration 的话，每帧都会多出解码/预取的耗时 → 实际永远比原速慢几 %，
+        // 有音轨时声音会慢慢跑到画面前面（音画不同步）。
+        // deadline 用「上一帧的截止时间 + 目标间隔」累加，而不是「从现在往后睡」，
+        // 这样偶尔的慢帧不会把整个节奏拖慢（误差不累积）。
+        double targetMs = format.FrameDuration.TotalMilliseconds / sp;
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        double freq = System.Diagnostics.Stopwatch.Frequency;
+        if (nextDeadlineTicks == 0)
+            nextDeadlineTicks = now;
+        nextDeadlineTicks += (long)(targetMs * freq / 1000.0);
+        double waitMs = (nextDeadlineTicks - now) * 1000.0 / freq;
+        if (waitMs < -targetMs * 3)
+        {
+            // 落后太多（暂停后恢复 / 解码卡顿）：重新起拍，别一口气狂追
+            nextDeadlineTicks = now;
+            waitMs = 0;
+        }
+
+        int sleep = (int)waitMs;
         if (sleep > 0)
         {
             lock (gate)

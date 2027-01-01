@@ -523,7 +523,7 @@ public class VideoPlayer : UIContainer
         }
 
         SyncAudioState(video, audio);
-        NudgeAudioSpeed(audio, drift);
+        NudgeVideoSpeed(video, drift);
     }
 
     /// <summary>后台线程上建音频（会拉起 ffmpeg + 建 miniaudio 通道，不能放渲染线程）。</summary>
@@ -565,6 +565,7 @@ public class VideoPlayer : UIContainer
             {
                 audioChannel = channel.CreateAudioChannel(ctx.System, start);
                 audio = audioChannel.CreateAudio(ctx.Output, ctx.Group);
+                audio.Speed.SetValue(1f); // 音频永远原速（改速率会变调）
             }
             catch (Exception ex)
             {
@@ -623,17 +624,23 @@ public class VideoPlayer : UIContainer
     /// <summary>音频与视频差到这个秒数就认为「真的跳了位置」，重开音频流（否则用速率微调追）。</summary>
     private const double ReseatDriftSeconds = 1.0;
 
-    /// <summary>用音频的播放速率把小的音画偏差拉回来（最多 ±3%，听不出来）。</summary>
-    private static void NudgeAudioSpeed(IAudio audio, double drift)
+    /// <summary>
+    /// 用<b>视频的推进速率</b>把小的音画偏差拉回来（绝不改音频速率 ——
+    /// 音频改速率就是改音调，用户一听就知道「低了/高了」）。
+    /// <para>
+    /// drift &gt; 0：音频比视频靠前 → 视频推进加快去追；反之放慢。
+    /// 只在小范围内调，视觉上看不出来（本来就是解码在推进）。
+    /// </para>
+    /// </summary>
+    private static void NudgeVideoSpeed(IVideo video, double drift)
     {
-        if (audio.State != PlayState.Playing)
+        if (video.State != VideoPlayerState.Playing)
             return;
 
-        // drift > 0：音频比视频靠前 → 放慢；drift < 0：音频落后 → 加快
-        double adjust = Math.Clamp(-drift * 0.3, -0.03, 0.03);
-        float target = Math.Abs(adjust) < 0.002 ? 1f : (float)(1.0 + adjust);
-        if (Math.Abs(audio.Speed.Value - target) > 0.0005f)
-            audio.Speed.SetValue(target);
+        double adjust = Math.Clamp(drift * 0.8, -0.15, 0.5);
+        double target = Math.Clamp(1.0 + adjust, 0.85, 1.6);
+        if (Math.Abs(video.Speed - target) > 0.002)
+            video.Speed = target;
     }
 
     private static void SyncAudioState(IVideo video, IAudio audio)
