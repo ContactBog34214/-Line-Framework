@@ -1,3 +1,4 @@
+using Line.Framework.Types;
 using TedToolkit.Annotations.Const;
 using TedToolkit.Annotations.Lifetime;
 
@@ -62,6 +63,12 @@ public abstract class VideoInstanceBase : IVideo
 
     // 预取窗口：按 Index 升序的定长数组 + 计数。
     // （用数组而不是 List<T>：数组索引不是方法调用，不会被 [Const] 契约当成「可能变」的读。）
+    /// <summary>内部时钟（读解码线程维护的 positionTicks）；默认的 <see cref="Position"/> 就是它。</summary>
+    private readonly DynamicValue<TimeSpan> internalClock;
+
+    /// <summary>当前时间轴：要么是 <see cref="internalClock"/>，要么是外部绑进来的时钟（lambda）。</summary>
+    private volatile DynamicValue<TimeSpan> positionClock;
+
     [Mutable]
     private PooledVideoFrame[] window = new PooledVideoFrame[8];
 
@@ -83,6 +90,8 @@ public abstract class VideoInstanceBase : IVideo
         prefetchAhead = Math.Max(0, options.PrefetchAhead);
         forwardReuseThreshold = options.ForwardSeekReuseThreshold;
         speed = options.Speed > 0 ? options.Speed : 1d;
+        internalClock = new DynamicValue<TimeSpan>(() => TimeSpan.FromTicks(Interlocked.Read(ref positionTicks)));
+        positionClock = internalClock;
     }
 
     // ------------------------------------------------------------------ 后端要实现的三个动作
@@ -127,28 +136,63 @@ public abstract class VideoInstanceBase : IVideo
 
     public TimeSpan Duration => info.Duration;
 
-    public TimeSpan Position
+    public DynamicValue<TimeSpan> Position
     {
-        get => TimeSpan.FromTicks(Interlocked.Read(ref positionTicks));
+        get => positionClock;
         set
         {
-            TimeSpan target = value < TimeSpan.Zero ? TimeSpan.Zero : value;
-            if (info.HasKnownDuration && target > info.Duration)
-                target = info.Duration;
-
-            lock (gate)
+            // null 或标量：定位到该时间，读侧回到内部时钟（读到的永远是当前时间）
+            if (value == null || !value.IsDynamic)
             {
-                if (disposed || dead)
-                    return;
-                seekRequest = target;
-                resetRequested = false;
-                // Ended 时按「定位后停在暂停态」的语义切走，否则 Play 会因 Ended 直接 no-op
-                if (state == VideoPlayerState.Ended)
-                    state = VideoPlayerState.Paused;
-                Interlocked.Exchange(ref positionTicks, target.Ticks);
-                Monitor.PulseAll(gate);
+                positionClock = internalClock;
+                if (value != null)
+                    RequestSeek(value.Value);
+                else
+                    Wake();
+                return;
             }
+
+            // Lambda：绑外部时钟（解码线程按它对齐当前帧）
+            positionClock = value;
+            Wake();
         }
+    }
+
+    /// <summary>当前是不是跟着外部时钟走（而不是自己的播放节拍）。</summary>
+    private bool UsingExternalClock => !ReferenceEquals(positionClock, internalClock);
+
+    /// <summary>把读到的外部时间塞进目标范围（负数→0，超时长→时长）。</summary>
+    private TimeSpan ClampTime(TimeSpan value)
+    {
+        if (value < TimeSpan.Zero)
+            return TimeSpan.Zero;
+        if (info.HasKnownDuration && value > info.Duration)
+            return info.Duration;
+        return value;
+    }
+
+    /// <summary>请求定位到指定时间（立即返回；解码线程去做）。</summary>
+    private void RequestSeek(TimeSpan time)
+    {
+        TimeSpan target = ClampTime(time);
+        lock (gate)
+        {
+            if (disposed || dead)
+                return;
+            seekRequest = target;
+            resetRequested = false;
+            // Ended 时按「定位后停在暂停态」的语义切走，否则 Play 会因 Ended 直接 no-op
+            if (state == VideoPlayerState.Ended)
+                state = VideoPlayerState.Paused;
+            Interlocked.Exchange(ref positionTicks, target.Ticks);
+            Monitor.PulseAll(gate);
+        }
+    }
+
+    private void Wake()
+    {
+        lock (gate)
+            Monitor.PulseAll(gate);
     }
 
     public VideoPlayerState State
@@ -453,7 +497,11 @@ public abstract class VideoInstanceBase : IVideo
                 }
                 if (playing)
                 {
-                    PlayStep();
+                    // 跟着外部时钟（例如绑到音频）时由时钟决定当前帧；否则按自己的节拍推进
+                    if (UsingExternalClock)
+                        FollowClockStep();
+                    else
+                        PlayStep();
                 }
                 else
                 {
@@ -742,10 +790,52 @@ public abstract class VideoInstanceBase : IVideo
             else
                 break;
         }
-        SetCurrent(pick);
+        // 选中的还是当前帧就别动（SetCurrent 会 +1 版本号 → 内容缓存失效、纹理重传）
+        if (!ReferenceEquals(pick, currentOwned))
+            SetCurrent(pick);
         PrefetchAheadFrames();
         TrimWindow();
         return true;
+    }
+
+    /// <summary>
+    /// 跟随外部时钟走一步（<see cref="Position"/> 被绑成了 Lambda，例如绑在音频上）：
+    /// 读一次时钟，把当前帧对齐过去。命中预取窗口时几乎零开销，时钟追上来了就丢帧/重开解码器。
+    /// </summary>
+    [Mutable]
+    private void FollowClockStep()
+    {
+        TimeSpan target;
+        try
+        {
+            target = positionClock.Value;
+        }
+        catch (Exception ex)
+        {
+            // 外部时钟炸了（典型：绑到的音频被释放了）：这一步退回内部时钟，别让 worker 死掉
+            Log.Warning($"[Video] external clock failed, falling back: {ex.Message}", foldKey: "Video.Clock");
+            positionClock = internalClock;
+            return;
+        }
+
+        SeekAndPublish(ClampTime(target), forceRestart: false);
+
+        // 时钟由别人推进，这里不用按帧率睡整帧：小睡一下再看（半个帧周期，4~33ms）
+        double sp;
+        lock (gate)
+            sp = speed > 0 ? speed : 1d;
+        int waitMs = (int)Math.Clamp(format.FrameDuration.TotalMilliseconds / 2 / sp, 4, 33);
+        lock (gate)
+        {
+            if (
+                !stopRequested
+                && state == VideoPlayerState.Playing
+                && seekRequest == null
+                && !resetRequested
+                && pendingGet == null
+            )
+                Monitor.Wait(gate, waitMs);
+        }
     }
 
     /// <summary>从「已解出的最后一帧」继续丢帧解码，直到覆盖 <paramref name="target"/>。</summary>

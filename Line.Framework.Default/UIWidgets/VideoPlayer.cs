@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using Line.Framework.Audio;
 using Line.Framework.Graphics;
@@ -79,7 +80,13 @@ public class VideoPlayer : UIContainer
     /// <summary>纹理着色（与视频帧相乘）。</summary>
     public DynamicValue<RgbaFloat> Color { get; set; } = new(new RgbaFloat(1f, 1f, 1f, 1f));
 
-    // 视频音轨：音频 Channel + 播放实例 + 这段音频流对应的视频起点时间（用于对齐判断）
+    /// <summary>
+    /// 视频的时钟：音频在就用「音频时间」（可挂加速等插件），音频炸了退到单调计时器，
+    /// 恢复后重新绑回音频。<see cref="IVideo.Position"/> 就绑在它的 <see cref="VideoClock.Now"/> 上。
+    /// </summary>
+    private readonly VideoClock _clock = new();
+
+    // 视频音轨：音频 Channel + 播放实例 + 这段音频流对应的视频起点时间
     private readonly object _audioGate = new();
     private IAudioChannel _audioChannel;
     private IAudio _audio;
@@ -166,11 +173,44 @@ public class VideoPlayer : UIContainer
     /// <summary>便捷停止（回到第 0 帧）。</summary>
     public void Stop() => _video?.Stop();
 
-    /// <summary>便捷定位（立即返回；真正的定位在解码线程上做）。</summary>
+    /// <summary>
+    /// 定位（立即返回）：时钟直接挪到目标时间，音频（如果挂着）按目标时间重开一条。
+    /// 画面由解码线程跟着时钟对齐。
+    /// </summary>
     public void Seek(TimeSpan position)
     {
-        if (_video != null)
-            _video.Position = position;
+        if (_video == null)
+            return;
+
+        if (position < TimeSpan.Zero)
+            position = TimeSpan.Zero;
+
+        var channel = _channel;
+        IAudio audio;
+        IAudioChannel audioChannel;
+        IAudioPlaybackContext ctx = null;
+        IAudioPlaybackContext audioCtx;
+        lock (_audioGate)
+        {
+            audio = _audio;
+            audioChannel = _audioChannel;
+            audioCtx = _audioContext;
+        }
+
+        if (AudioEnabled && audio != null && channel != null && channel.HasAudio)
+            ctx = ResolveAudioContext();
+
+        if (ctx != null && ctx.Available && ReferenceEquals(audioCtx, ctx))
+        {
+            // 挂着音频：按目标时间重开一条音频流（PCM 流不可定位），时钟由 StartAudio 挪过去
+            StartAudio(ctx, channel, position, audio, audioChannel);
+        }
+        else
+        {
+            // 没音频：只挪计时器，画面跟着时钟跳
+            StopAudio();
+            _clock.ToTimer(position);
+        }
     }
 
     /// <inheritdoc/>
@@ -251,6 +291,10 @@ public class VideoPlayer : UIContainer
                 );
                 _channel = channel;
                 _video = video;
+                // 时间轴交给时钟：优先音频时间，音频不可用时是计时器
+                // （视频解码不需要效果器，时间轴可以完全由别人当主时钟）
+                video.Position = new DynamicValue<TimeSpan>(() => _clock.Now());
+                _clock.ToTimer(TimeSpan.Zero);
             }
             catch (Exception ex)
             {
@@ -472,11 +516,11 @@ public class VideoPlayer : UIContainer
     }
 
     /// <summary>
-    /// 每帧调用：音轨还没建就建（后台线程），已经在播就对齐状态与时间。
+    /// 每帧调用：管音轨（懒创建 / 状态跟随 / 换环境重挂）并把视频时钟绑到音频上。
     /// <para>
-    /// 音频流不可定位（是 ffmpeg 子进程吐的 PCM），所以「视频跳到别处」只能按目标时间
-    /// <b>重开一条</b>音频通道，这里用 <see cref="_audioBase"/> 记录当前这条流对应的视频起点，
-    /// 偏差超过阈值就重开。
+    /// <b>时间轴怎么走</b>：视频解码不需要效果器，所以把 <see cref="IVideo.Position"/> 绑成
+    /// 一个 <see cref="VideoClock"/>：音频在响就用「音频时间」（音频可以挂加速等插件，
+    /// 它走多快画面就跟多快），音频炸了就自动退到单调计时器，音频恢复后再绑回来。
     /// </para>
     /// </summary>
     private void EnsureAudio()
@@ -497,65 +541,66 @@ public class VideoPlayer : UIContainer
                     foldKey: "VideoPlayer.Audio"
                 );
             }
-            // 音频对象可能已经跟着被释放的音频系统一起死了：丢掉引用，下一帧用新上下文重挂
+            // 音频对象可能已经跟着被释放的音频系统一起死了：丢掉引用、切回计时器，下一帧用新上下文重挂
+            _clock.ToTimer();
             DropAudioReferences();
         }
     }
 
     private void EnsureAudioCore()
     {
+        var video = _video;
+        if (video == null)
+            return;
+
+        // 计时器模式下跟着播放状态走：暂停时别继续往前走
+        if (video.State == VideoPlayerState.Playing)
+            _clock.Resume();
+        else
+            _clock.Pause();
+
         if (!AudioEnabled)
         {
             StopAudio();
             return;
         }
 
-        var video = _video;
         var channel = _channel;
-        if (video == null || channel == null || !channel.HasAudio)
+        if (channel == null || !channel.HasAudio)
             return;
 
         var ctx = ResolveAudioContext();
         if (ctx == null || !ctx.Available)
-            return; // 没有音频环境（未装音频模块 / 没有音频设备）：只放画面
+        {
+            // 没有音频环境（未装音频模块 / 没有音频设备）：只放画面，时钟继续用计时器
+            _clock.ToTimer();
+            return;
+        }
 
         IAudio audio;
-        TimeSpan audioBase;
         IAudioPlaybackContext audioCtx;
         lock (_audioGate)
         {
             if (_audioStarting)
                 return;
             audio = _audio;
-            audioBase = _audioBase;
             audioCtx = _audioContext;
         }
 
         if (audio != null && !ReferenceEquals(audioCtx, ctx))
         {
-            // 音频环境换了（例如上层换了音频后端/设备）：旧的音频对象不能再用，按当前视频时间重挂
-            StartAudio(ctx, channel, video.Position, audio, _audioChannel);
+            // 音频环境换了（上层换了音频后端/设备）：旧的音频对象不能再用，按当前时间重挂
+            StartAudio(ctx, channel, _clock.Now(), audio, _audioChannel);
             return;
         }
 
         if (audio == null)
         {
-            StartAudio(ctx, channel, video.Position, null, null);
-            return;
-        }
-
-        // 视频时间 vs 音频时间。
-        // 大偏差（真的跳位置了）→ 按视频时间重开一条音频流；
-        // 小偏差 → 调视频推进速率（绝不改音频速率：那会变调）。
-        double drift = (audioBase + audio.Position - video.Position).TotalSeconds;
-        if (Math.Abs(drift) > ReseatDriftSeconds)
-        {
-            StartAudio(ctx, channel, video.Position, audio, _audioChannel);
+            StartAudio(ctx, channel, _clock.Now(), null, null);
             return;
         }
 
         SyncAudioState(video, audio);
-        NudgeVideoSpeed(video, drift);
     }
 
     /// <summary>丢掉音频对象引用（不 Dispose —— 所属音频系统可能已经释放了它们）。</summary>
@@ -589,6 +634,9 @@ public class VideoPlayer : UIContainer
             _audioContext = null;
         }
 
+        // 音频还没就绪前，时钟先走计时器（从 start 起）
+        _clock.ToTimer(start);
+
         var video = _video;
         Task.Run(() =>
         {
@@ -610,7 +658,6 @@ public class VideoPlayer : UIContainer
             {
                 audioChannel = channel.CreateAudioChannel(ctx.System, start);
                 audio = audioChannel.CreateAudio(ctx.Output, ctx.Group);
-                audio.Speed.SetValue(1f); // 音频永远原速（改速率会变调）
             }
             catch (Exception ex)
             {
@@ -651,6 +698,8 @@ public class VideoPlayer : UIContainer
 
             if (audio != null && video != null)
             {
+                // 时钟绑回音频（它走多快画面就跟多快；音频上挂的加速等插件天然生效）
+                _clock.BindAudio(audio, start);
                 try
                 {
                     SyncAudioState(video, audio);
@@ -666,28 +715,6 @@ public class VideoPlayer : UIContainer
                 }
             }
         });
-    }
-
-    /// <summary>音频与视频差到这个秒数就认为「真的跳了位置」，重开音频流（否则用速率微调追）。</summary>
-    private const double ReseatDriftSeconds = 1.0;
-
-    /// <summary>
-    /// 用<b>视频的推进速率</b>把小的音画偏差拉回来（绝不改音频速率 ——
-    /// 音频改速率就是改音调，用户一听就知道「低了/高了」）。
-    /// <para>
-    /// drift &gt; 0：音频比视频靠前 → 视频推进加快去追；反之放慢。
-    /// 只在小范围内调，视觉上看不出来（本来就是解码在推进）。
-    /// </para>
-    /// </summary>
-    private static void NudgeVideoSpeed(IVideo video, double drift)
-    {
-        if (video.State != VideoPlayerState.Playing)
-            return;
-
-        double adjust = Math.Clamp(drift * 0.8, -0.15, 0.5);
-        double target = Math.Clamp(1.0 + adjust, 0.85, 1.6);
-        if (Math.Abs(video.Speed - target) > 0.002)
-            video.Speed = target;
     }
 
     private static void SyncAudioState(IVideo video, IAudio audio)
@@ -716,6 +743,7 @@ public class VideoPlayer : UIContainer
     /// <summary>停掉并释放当前音轨（幂等）。</summary>
     private void StopAudio()
     {
+        _clock.ToTimer();
         IAudio audio;
         IAudioChannel channel;
         lock (_audioGate)
@@ -751,6 +779,125 @@ public class VideoPlayer : UIContainer
         _lastFrameVersion = -1;
         _seenVersion = -1;
         _reportedFirstFrame = false;
+    }
+
+    /// <summary>
+    /// 视频时钟：优先「音频时间」（音频可挂加速/变速插件，音频走多快画面就跟多快），
+    /// 音频读失败（对象被释放/系统没了）自动退到单调计时器；恢复后由 <see cref="BindAudio"/> 绑回去。
+    /// <para>线程安全：解码线程（通过 Position 的 lambda）与渲染线程都会读它。</para>
+    /// </summary>
+    private sealed class VideoClock
+    {
+        private readonly object gate = new();
+        private readonly System.Diagnostics.Stopwatch sw = new();
+        private TimeSpan timerBase;
+        private TimeSpan last;
+        private IAudio audio;
+        private TimeSpan audioBase;
+
+        /// <summary>现在应该显示的时间。</summary>
+        public TimeSpan Now()
+        {
+            lock (gate)
+            {
+                var a = audio;
+                if (a != null)
+                {
+                    try
+                    {
+                        last = audioBase + a.Position;
+                        return last;
+                    }
+                    catch
+                    {
+                        // 音频炸了：从最后一次好时间切到计时器，继续往前走
+                        audio = null;
+                        timerBase = last;
+                        sw.Restart();
+                    }
+                }
+                last = timerBase + sw.Elapsed;
+                return last;
+            }
+        }
+
+        /// <summary>把时钟绑到音频（<paramref name="start"/> = 音频流对应的起点时间）。</summary>
+        public void BindAudio(IAudio a, TimeSpan start)
+        {
+            lock (gate)
+            {
+                audioBase = start;
+                audio = a;
+            }
+        }
+
+        /// <summary>切回计时器（从「现在」接着走）。</summary>
+        public void ToTimer()
+        {
+            lock (gate)
+            {
+                var t = NowNoLock();
+                audio = null;
+                timerBase = t;
+                sw.Restart();
+            }
+        }
+
+        /// <summary>切回计时器并跳到 <paramref name="t"/>。</summary>
+        public void ToTimer(TimeSpan t)
+        {
+            lock (gate)
+            {
+                audio = null;
+                timerBase = t < TimeSpan.Zero ? TimeSpan.Zero : t;
+                last = timerBase;
+                sw.Restart();
+            }
+        }
+
+        /// <summary>计时器模式下的「继续走」（播放时调用）。</summary>
+        public void Resume()
+        {
+            lock (gate)
+            {
+                if (audio == null && !sw.IsRunning)
+                    sw.Start();
+            }
+        }
+
+        /// <summary>计时器模式下的「停住」（暂停/停止时调用）。</summary>
+        public void Pause()
+        {
+            lock (gate)
+            {
+                if (audio == null && sw.IsRunning)
+                {
+                    timerBase += sw.Elapsed;
+                    last = timerBase;
+                    sw.Reset();
+                }
+            }
+        }
+
+        private TimeSpan NowNoLock()
+        {
+            var a = audio;
+            if (a != null)
+            {
+                try
+                {
+                    last = audioBase + a.Position;
+                    return last;
+                }
+                catch
+                {
+                    audio = null;
+                    sw.Restart();
+                }
+            }
+            last = timerBase + sw.Elapsed;
+            return last;
+        }
     }
 
     /// <summary>

@@ -1,3 +1,4 @@
+using Line.Framework.Types;
 using TedToolkit.Annotations.Lifetime;
 
 namespace Line.Framework.Video;
@@ -28,10 +29,21 @@ public interface IVideo : IDisposable
     TimeSpan Duration { get; }
 
     /// <summary>
-    /// 当前时间轴位置。setter 只是<b>请求</b>定位（立即返回，由解码线程完成，
-    /// 完成后 <see cref="Current"/> 才会换成目标帧）。
+    /// 时间轴位置（<see cref="DynamicValue{T}"/>，写法同音频节点的 <c>Volume</c>/<c>Speed</c>）。
+    /// <para>
+    /// <b>读</b>：<c>video.Position.Value</c> = 当前时间。<br/>
+    /// <b>赋标量</b>：<c>video.Position = TimeSpan.FromSeconds(5)</c> = 请求定位（立即返回，
+    /// 解码线程完成定位后 <see cref="Current"/> 才换成目标帧）。<br/>
+    /// <b>赋 Lambda</b>：<c>video.Position = new DynamicValue&lt;TimeSpan&gt;(() =&gt; 某时钟)</c> =
+    /// <b>跟随外部时钟</b>（解码线程按这个时间对齐当前帧）。
+    /// </para>
+    /// <para>
+    /// 视频解码不需要效果器/插件，所以时间轴可以整个交给别人当主时钟——
+    /// 典型用法是绑到音频（音频能挂加速/变速插件：音频走多快，画面就跟多快），
+    /// 音频挂了就退回自己的计时器（赋标量/内部时钟），音频恢复后再绑回来。
+    /// </para>
     /// </summary>
-    TimeSpan Position { get; set; }
+    DynamicValue<TimeSpan> Position { get; set; }
 
     /// <summary>播放状态。</summary>
     VideoPlayerState State { get; }

@@ -35,7 +35,7 @@ IVideoFrame  ── ToTexture(device[, reuse]) / UpdateTexture(tex) ──► IT
 | `IVideoFrame.cs` | 一帧（不可变视图）：Pixels、Format、Width/Height/PixelFormat/FrameRate、Bitrate、FrameBytes、Position、Index |
 | `IVideoBackend.cs` | 后端：`CreateChannel(rawFrames, format)` / `FromEncodedStream` / `FromEncodedData` / `FromFile` |
 | `IVideoChannel.cs` | 通道：Info/Format/Duration/FrameCount + 音频轨（HasAudio/AudioFormat/AudioChannelCount/AudioSampleRate/`OpenAudioStream()`）+ `CreateVideo(options)` |
-| `IVideo.cs` | 实例：Position、State、Loop、Speed、`Current`、Version、`UseCurrent`、`GetFrame(time)`、Play/Pause/Stop/Reset、PrefetchBehind/Ahead |
+| `IVideo.cs` | 实例：`Position`（`DynamicValue<TimeSpan>`，可绑外部时钟）、State、Loop、Speed、`Current`、Version、`UseCurrent`、`GetFrame(time)`、Play/Pause/Stop/Reset、PrefetchBehind/Ahead |
 | `VideoInstanceOptions.cs` | Loop / AutoPlay / PrefetchBehind(1) / PrefetchAhead(2) / ForwardSeekReuseThreshold(2s) / Speed |
 | `VideoInstanceBase.cs` | 实例公共实现（时间轴、预取窗口、帧池、后台线程、命令投递） |
 | `VideoFramePool.cs` | 帧缓冲池 + 引用计数帧（`FrameBuffer`/`PooledVideoFrame`） |
@@ -107,10 +107,14 @@ IVideoFrame  ── ToTexture(device[, reuse]) / UpdateTexture(tex) ──► IT
 
 - `RVideo`：`GetHandle()` 返回 `IVideoChannel`（与 `RAudio` 返回 `IAudioChannel` 一致）。
 - `TVideo(IVideoBackend)`：`Create(Stream)` / `Create(byte[])` / `CreateFromPath(path)`（不复制数据）。
-- `VideoPlayer` 的**音轨**：默认从 `UIContext` 取 `IAudioPlaybackContext`（AudioModule 挂上去的
+- `VideoPlayer` 的**音轨与时间轴**：默认从 `UIContext` 取 `IAudioPlaybackContext`（AudioModule 挂上去的
   「音频环境」抽象：`System` / `Output` / `Group`，懒创建默认设备）；`OpenAudioStream(TimeSpan start)`
-  按需从指定时间开 PCM 流；音画同步是「状态跟随 + 播放速率微调（±3%）」，
-  偏差 > 1s（真跳位置了）才按视频时间重开音频流。
+  按需从指定时间开 PCM 流（PCM 流不可定位，只有它的起点）。
+  视频解码不需要效果器/插件，所以**时间轴整个交给时钟**：`IVideo.Position` 是
+  `DynamicValue<TimeSpan>` —— 控件把它绑成 `() => 时钟.Now()`，时钟优先读「音频时间」
+  （音频挂加速等插件时，它走多快画面就跟多快），音频出错自动退到单调计时器，
+  音频恢复（换了上下文/后端）后自动重新绑回音频；`video.Position = 标量` 表示定位，
+  `video.Position = new DynamicValue<TimeSpan>(() => …)` 表示改绑外部时钟。
 - `VideoPlayer`（控件）：`VideoId` → 拿 `IVideoChannel` → `CreateVideo(...)`；
   `Video` 属性是当前 `IVideo`；`AutoPlay`/`Loop`/`PrefetchAhead`/`PrefetchBehind` 可配；
   每换一帧用 `frame.ToTexture(device, reuse)` 更新自建纹理；`OnComposing` 比较 `IVideo.Version`

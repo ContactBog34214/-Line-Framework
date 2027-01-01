@@ -1770,35 +1770,25 @@ void main()
                         v.Pause();
                     else if (v.State == VideoPlayerState.Ended)
                     {
-                        v.Position = TimeSpan.Zero; // Ended 后要先定位（Play 会 no-op）
+                        videoPlayer.Seek(TimeSpan.Zero); // Ended 后要先定位（Play 会 no-op）
                         v.Play();
                     }
                     else
                         v.Play();
                 }
             );
-            MakeVideoButton("停止", 102, () => videoPlayer.Video?.Stop());
-            // 注意：不要写 video.Position = ... 的 ?. 赋值（C# 14 才允许，读起来也容易误解）
             MakeVideoButton(
-                "回开头",
-                194,
+                "停止",
+                102,
                 () =>
                 {
-                    var v = videoPlayer.Video;
-                    if (v != null)
-                        v.Position = TimeSpan.Zero;
+                    videoPlayer.Video?.Stop();
+                    videoPlayer.Seek(TimeSpan.Zero);
                 }
             );
-            MakeVideoButton(
-                "跳到 1.5s",
-                286,
-                () =>
-                {
-                    var v = videoPlayer.Video;
-                    if (v != null)
-                        v.Position = TimeSpan.FromSeconds(1.5);
-                }
-            );
+            // 定位走控件的 Seek：它会同时挪时钟（并让音频按目标时间重开一条），画面跟着时钟对齐
+            MakeVideoButton("回开头", 194, () => videoPlayer.Seek(TimeSpan.Zero));
+            MakeVideoButton("跳到 1.5s", 286, () => videoPlayer.Seek(TimeSpan.FromSeconds(1.5)));
 
             // ---- 输入时长跳转：填秒数（也支持 mm:ss / hh:mm:ss），回车或点「跳转」 ----
             var videoSeekInput = new UIInput
@@ -1816,12 +1806,11 @@ void main()
 
             void JumpToTypedTime()
             {
-                var v = videoPlayer.Video;
-                if (v == null)
+                if (videoPlayer.Video == null)
                     return;
                 if (!TryParseVideoTime(videoSeekInput.Text, out var target))
                     return; // 格式不认就当没按（不打断输入）
-                v.Position = target;
+                videoPlayer.Seek(target);
             }
 
             videoSeekInput.WhenSubmit += (_, _) => JumpToTypedTime();
@@ -2724,7 +2713,7 @@ internal sealed class VideoStateTicker : UIContainer
             return;
         }
         text.Text =
-            $"状态 {video.State}  位置 {video.Position.TotalSeconds:0.00}s / "
+            $"状态 {video.State}  位置 {video.Position.Value.TotalSeconds:0.00}s / "
             + $"{(info.HasKnownDuration ? $"{info.Duration.TotalSeconds:0.00}s" : "?")}  "
             + $"帧率 {info.FrameRate:0.#}  尺寸 {info.Width}x{info.Height}  码率 {info.Bitrate / 1000}k";
     }
