@@ -502,8 +502,13 @@ public sealed class UIRichText : UIWidget
         }
 
         // 段落级基础方向：整段首个强字符（由 Bidi 解析），不是每行各自猜。
+        // 必须用「去掉标签后的纯文本」判断：原始 source 里 <b>/<font> 等标签字母会被当成强 L 字符，
+        // 把以标签开头的 RTL 文本误判成 LTR。
+        StringBuilder plainBuilder = new();
+        foreach (var sp in spans)
+            plainBuilder.Append(sp.Text);
         ParagraphDirection paragraphDirection =
-            Bidi.ResolveParagraphIsRtl(source, ParagraphDirection.Auto)
+            Bidi.ResolveParagraphIsRtl(plainBuilder.ToString(), ParagraphDirection.Auto)
                 ? ParagraphDirection.RightToLeft
                 : ParagraphDirection.LeftToRight;
 
@@ -619,7 +624,8 @@ public sealed class UIRichText : UIWidget
                 Alignment.Right => size.X - line.Width,
                 _ => 0f,
             };
-            float baseline = y + line.Ascent * LineSpacing;
+            // 基线是从行顶往下偏移 ascent：不能再乘行高倍率（LineSpacing 只作用于行推进/总高）
+            float baseline = y + line.Ascent;
 
             foreach (var run in BuildVisualRuns(line.Tokens, paragraphDirection))
             {
