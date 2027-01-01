@@ -91,16 +91,18 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
             return;
 
         float semi = semitones;
-        EnsureConfig(channels, sampleRate, semi);
 
-        // 音高为 0：直通。只有从非零切回 0（或上次还留有状态）时清一次，
-        // 不能每块都整块清零环形缓冲（默认状态也是 0 时会造成无意义的数百 KB memset）。
+        // 音高为 0：直通，且放在 EnsureConfig 之前 —— 否则默认构造（0 半音）的插件第一次
+        // Process 也会在音频回调线程分配数百 KB 环形缓冲并清零，长期白占内存。
+        // 只有从非零切回 0（或上次还留有状态）时才清一次状态。
         if (Math.Abs(semi) < 0.001f)
         {
             if (inputTotal != 0 || hasGrain)
                 ResetState();
             return;
         }
+
+        EnsureConfig(channels, sampleRate, semi);
 
         // 单块超过环形缓冲容量时（离线/批处理大块）分块处理：否则先写输入会把
         // 尚未生成粒度用到的历史帧覆盖掉，导致整块乃至后续都没有输出。
@@ -296,8 +298,11 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
 
     /// <inheritdoc />
     public int TailFrames(int sampleRate) =>
-        // 预卷延迟里还压着未输出的末尾内容：排空这些帧让结尾不被截断
-        Math.Abs(semitones) < 0.001f || primeFrames <= 0 ? 0 : primeFrames * 2;
+        // 预卷延迟里还压着未输出的末尾内容：排空这些帧让结尾不被截断。
+        // 内部缓冲按素材采样率（cachedSampleRate）计帧，调用方按输出采样率递减输出帧，需换算。
+        Math.Abs(semitones) < 0.001f || primeFrames <= 0 || sampleRate <= 0
+            ? 0
+            : (int)Math.Round(primeFrames * 2.0 * sampleRate / Math.Max(1, cachedSampleRate));
 
     /// <summary>清空内部环形缓冲与 WSOLA 状态（不改参数）。</summary>
     public void ResetState()
