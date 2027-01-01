@@ -42,8 +42,8 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   与 64 位帧号一致，长时间运行的流式 Channel 不会溢出）。
 - `void ReportPosition(VirtualAudio audio, double positionFrames)` —— 混音步之后由
   `VirtualAudio` 上报自己的当前播放位置（绝对时间轴，double，**可在音频线程调用、无需持锁**）；
-  流式 Channel 内部以原子/无锁方式登记位置并计算 `trim = min(存活 Audio 位置) - MarginFrames`，
-  把 trim 结果原子发布给卸载方；可定位 Channel 无操作。
+  流式 Channel 内部只以原子方式登记该 Audio 的位置字段；`trim = min(存活 Audio 位置) - MarginFrames`
+  由后台卸载线程计算（音频线程不做 min/trim）；可定位 Channel 无操作。
 
 `VirtualAudioChannel` / `MiniaudioChannel`（非可定位、非 `allowSeek` 的流式模式）：
 
@@ -103,7 +103,8 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   实现 `IAudioTailPlugin`，源播完后继续排空尾音。
 - `CompressorPlugin`：阈值 `ThresholdDb`（默认 -18）、压缩比 `Ratio`（1~20）、
   启动 `AttackMs`、释放 `ReleaseMs`、补偿增益 `MakeupDb`、软拐点 `KneeDb`；
-  每声道独立包络跟随（峰值检波），增益约简量 `GainReductionDb` 只读供 UI 显示；
+  每声道独立包络跟随（峰值检波），增益约简量 `GainReductionDb` 只读供 UI 显示
+  （音频线程写、UI 线程读：用 `Volatile.Write/Read`/原子字段发布，避免撕裂/旧值）；
   内部 64-bit 计算防炸，输出硬限幅到 [-1, 1] 可选（`LimitOutput`）。
 - `EqPlugin`：多段双二阶滤波器（Direct Form II Transposed），默认三段：
   LowShelf（低架，可调 `LowGainDb`，频率 `LowFreq`）、Peak（`MidGainDb`/`MidFreq`/`MidQ`）、
@@ -146,14 +147,16 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - 打开时先 `ffprobe`（`-v quiet -print_format json -show_streams -show_format`）取宽高/帧率/时长；
   没有 ffprobe 时退回 `ffmpeg -i` 解析（stderr 解析）。找不到 ffmpeg 抛
   `NotSupportedException`（明确提示安装 FFmpeg）。
-- 流输入（`Stream`）：先落临时文件（`Path.GetTempFileName()`，Dispose 删除），
-  文件名由 `VideoDecoder.Open(string path)` 也可直接打开。
+- 流输入（`Stream`）：先落临时文件（`Path.GetTempFileName()`，`Dispose` 删除），
+  临时文件路径按 `VideoDecoders.Open(string path)` 打开；**打开失败路径（ffprobe/ffmpeg 探测
+  或启动抛异常）必须用 try/catch 删除已创建的临时文件**（对象未构造完成时 Dispose 不会执行）。
 - **工厂探测契约**：`VideoDecoders.Open(Stream)` 依次问各工厂的 `CanDecode(Stream)`，
   因此 `CanDecode` **不得消费流**（只能读可回退的头部并在返回前恢复 `Position`，
   或只检查 `CanSeek`/长度）；**`VideoDecoders.Open(Stream)` 内部处理不可定位流**：
   探测前先把不可定位流一次性复制到可定位缓冲（或直接抛 `NotSupportedException` 明确拒绝），
   不把"先缓冲"的责任推给调用方，避免多工厂探测把流读过头导致后续拿到截断数据。
-- `Seek`：重新启动子进程带 `-ss <seconds>`（粗定位，帧时间按 `-ss` 之后重建）。
+- `Seek`：重新启动子进程带 `-ss <seconds>`（粗定位）；记下 `-ss` 起点偏移并加到每帧的
+  `VideoFrame.Time`（与 `Index`）上，使 Seek 后首帧时间≈目标位置（不是从 0 重新开始）。
 - **帧时间限制**：rawvideo 管道只传 RGBA 字节、不解多路时间戳，`VideoFrame.Time` 按帧率/
   帧序号重建，因此只对恒定帧率（CFR）输入准确；VFR 或带时间戳间隙的视频按名义帧率近似，
   不保证逐帧 PTS（后续若要支持 VFR 需在 ffmpeg 侧用 `-vf showinfo`/mkv 等带时间戳的封装）。
@@ -329,9 +332,9 @@ PenMotion/PenDown 时合入。）
     取消阻塞的 `Read` 再等一会儿 → 仍阻塞时**且仅当 `OwnsStream=true`** 关闭自有流以打断
     `Read` → 等线程退出 → 最后做流/句柄的最终释放（`OwnsStream=false` 绝不关闭外部流）。
     每次读出字节后先检查停止标志再逐条派发，停止后不再投递旧消息；线程未退出时再次 `Start`
-    会显式抛 `InvalidOperationException`（不静默失效）；`OwnsStream=false` 且未提供 `CancelRead`
-    时构造/`OpenStream` 直接抛 `InvalidOperationException`（不允许创建无法中断的读取线程），
-    保证 `Dispose` 不会无限等待。非阻塞流 `Read` 返回 0 视为「暂无数据」：可定位流仅在
+    会显式抛 `InvalidOperationException`（不静默失效）；`OwnsStream=false` 且流可能阻塞
+    （非可定位/非内存流）又未提供 `CancelRead` 时构造/`OpenStream` 抛 `InvalidOperationException`
+    （不允许创建无法中断的读取线程）；可定位/内存流读取不阻塞，不受此限。非阻塞流 `Read` 返回 0 视为「暂无数据」：可定位流仅在
     未到末尾时、或 `ZeroReadMeansNoData=true`、或不可定位设备节点 `FileStream`（Length==0）时
     短暂让出后继续轮询；普通文件到达末尾仍是 EOF 正常退出。
 - **WindowModule / InputModule 接线**：SDLK 设备事件经 `RawEvent` 流自动到达；
@@ -421,8 +424,8 @@ PenMotion/PenDown 时合入。）
   不阻塞混音/音频线程。**多读者约定**：读取端之间用一把读取互斥锁串行化（读操作不在音频线程上、
   耗时短），保证任一时刻最多一个读者占用槽位，因此每槽一个占用标记就够、无需引用计数。
   缓冲只保留最近 `SpectrumWindowFrames`（常量 2048）。
-- 记录最近样本的缓冲只在播放时更新；停止/暂停后保持最后一块（或清零？按「某一时刻」
-  语义：停止时清为静音）。
+- 记录最近样本的缓冲只在播放时更新；**停止与暂停都清空分析窗口**（暂停期间
+  `GetInstantDb`/`GetFrequencyDb` 返回 `MinDb`/静音，与停止一致）。
 
 ### 验收
 
