@@ -20,6 +20,8 @@ public sealed class MidiInputDevice : IDisposable
     private readonly int deviceId;
     private readonly string name;
     private readonly Lock stateLock = new();
+    private readonly Lock stopLock = new(); // 串行化 Stop/Dispose 的取消与释放流程
+    private Thread cleanupDone; // 已执行过 取消/关流 清理流程的线程（避免并发 Stop 重复触发）
     private Thread thread;
     private readonly MidiStreamParser parser = new();
 
@@ -104,6 +106,17 @@ public sealed class MidiInputDevice : IDisposable
         }
         if (t == null || Thread.CurrentThread == t)
             return;
+        lock (stopLock)
+        {
+            StopCore(t);
+        }
+    }
+
+    private void StopCore(Thread t)
+    {
+        if (ReferenceEquals(cleanupDone, t) || (!t.IsAlive && !ReferenceEquals(thread, t)))
+            return; // 另一个调用者已清理过该线程
+        cleanupDone = t;
         if (t.Join(300))
         {
             ClearThread(t);
@@ -204,16 +217,9 @@ public sealed class MidiInputDevice : IDisposable
                     {
                         try
                         {
-                            if (ZeroReadMeansNoData)
-                                noData = true;
-                            else if (stream.CanSeek)
-                                noData = stream.Position < stream.Length;
-                            else if (stream is FileStream fs)
-                            {
-                                // 不可定位 FileStream = 设备节点/管道：Length 为 0 表示暂无数据；
-                                // 访问 Length 可能抛异常，兜底按暂无数据处理
-                                noData = fs.Length == 0;
-                            }
+                            // 暂无数据仅由调用方显式声明（ZeroReadMeansNoData）或可定位流未到末尾决定；
+                            // 不按 FileStream 长度猜设备节点（管道 EOF 时 Length 也为 0，会误判）。
+                            noData = ZeroReadMeansNoData || (stream.CanSeek && stream.Position < stream.Length);
                         }
                         catch
                         {
