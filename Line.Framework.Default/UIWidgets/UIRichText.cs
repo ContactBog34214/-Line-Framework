@@ -264,7 +264,7 @@ public sealed class UIRichText : UIWidget
     /// 最后按整行做 L2 重排，返回视觉顺序的 run 列表。
     /// 测量与绘制共用它，保证换行/对齐/样式混排与双向（RTL/LTR）顺序与实际字形一致。
     /// </summary>
-    private List<VisualRun> BuildVisualRuns(List<Token> tokens)
+    private List<VisualRun> BuildVisualRuns(List<Token> tokens, ParagraphDirection paragraphDirection)
     {
         List<VisualRun> runs = [];
         if (tokens.Count == 0)
@@ -283,7 +283,7 @@ public sealed class UIRichText : UIWidget
             return runs;
 
         // 段落（整行）级别的 bidi 计算：不同样式的 RTL/LTR 片段也要相对重排。
-        int[] levels = Bidi.ComputeLevels(lineText, ParagraphDirection.Auto);
+        int[] levels = Bidi.ComputeLevels(lineText, paragraphDirection);
         int LevelAt(int tokenIndex) =>
             levels[Math.Clamp(offsets[tokenIndex], 0, levels.Length - 1)];
 
@@ -367,10 +367,10 @@ public sealed class UIRichText : UIWidget
         return ordered;
     }
 
-    private float MeasureTokens(List<Token> tokens)
+    private float MeasureTokens(List<Token> tokens, ParagraphDirection paragraphDirection)
     {
         float width = 0f;
-        foreach (var run in BuildVisualRuns(tokens))
+        foreach (var run in BuildVisualRuns(tokens, paragraphDirection))
             width += run.Width;
         return width;
     }
@@ -501,6 +501,12 @@ public sealed class UIRichText : UIWidget
             }
         }
 
+        // 段落级基础方向：整段首个强字符（由 Bidi 解析），不是每行各自猜。
+        ParagraphDirection paragraphDirection =
+            Bidi.ResolveParagraphIsRtl(source, ParagraphDirection.Auto)
+                ? ParagraphDirection.RightToLeft
+                : ParagraphDirection.LeftToRight;
+
         // ---- 2) 断行（用与实际绘制相同的整形逻辑测量宽度）----
         List<Line> lines = [];
         Line current = new();
@@ -516,7 +522,7 @@ public sealed class UIRichText : UIWidget
             }
             current.Ascent = ascent;
             current.Height = height > 0 ? height : baseSize; // 总高/行推进处才乘 LineSpacing，这里不能重复乘
-            current.Width = MeasureTokens(current.Tokens);
+            current.Width = MeasureTokens(current.Tokens, paragraphDirection);
             lines.Add(current);
             current = new Line();
         }
@@ -541,7 +547,7 @@ public sealed class UIRichText : UIWidget
                 var prospective = new List<Token>(current.Tokens.Count + 1);
                 prospective.AddRange(current.Tokens);
                 prospective.Add(t);
-                overflow = MeasureTokens(prospective) > size.X;
+                overflow = MeasureTokens(prospective, paragraphDirection) > size.X;
             }
             if (overflow)
             {
@@ -615,7 +621,7 @@ public sealed class UIRichText : UIWidget
             };
             float baseline = y + line.Ascent * LineSpacing;
 
-            foreach (var run in BuildVisualRuns(line.Tokens))
+            foreach (var run in BuildVisualRuns(line.Tokens, paragraphDirection))
             {
                 float runX = 0f;
                 foreach (var glyph in run.Glyphs)

@@ -404,7 +404,7 @@ public sealed class DefaultTextLayout : ITextLayout
         if (caret <= 0)
         {
             // 行首：RTL 基础方向时插入点在右边
-            bool rtlBase = Bidi.ResolveParagraphIsRtl(line, options.Direction);
+            bool rtlBase = Bidi.ResolveParagraphIsRtl(line, baseDirection ?? options.Direction);
             return rtlBase ? total : 0f;
         }
 
@@ -419,7 +419,7 @@ public sealed class DefaultTextLayout : ITextLayout
                 break;
         }
         if (prev < 0)
-            return Bidi.ResolveParagraphIsRtl(line, options.Direction) ? total : 0f;
+            return Bidi.ResolveParagraphIsRtl(line, baseDirection ?? options.Direction) ? total : 0f;
 
         return (clusterLevels[prev] & 1) == 0
             ? xLeft[prev] + widths[prev]
