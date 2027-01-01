@@ -52,9 +52,15 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 列表（`livePositions`），
   在混音步之后请求「已消费帧卸载」：`trim = min(存活 Audio 位置) - MarginFrames`，
   `MarginFrames = 1s` 采样帧（给插值/微小回退留余量）。
-  **并发约定（与 `ReportPosition` 一致，无锁）**：存活位置表用不可变快照 + 原子引用替换维护；
-  音频线程的 `ReportPosition` 与逻辑线程的 CreateAudio / Dispose 都只做原子读/原子替换（O(1)、
-  不持锁、不互相等待），因此实时音频线程永远不会因为逻辑线程而被阻塞。
+  **并发约定（与 `ReportPosition` 一致，无锁）**：
+  - 每个 Audio 实例的位置是**自己的原子字段**（`Volatile.Write` 发布）；音频线程的 `ReportPosition`
+    只写自己这个字段并原子发布一个 `trim` 提示（O(1)、不复制表、不在音频线程分配）。
+  - Channel 维护「存活 Audio 引用列表」：逻辑线程 CreateAudio 成功后 `RegisterAudio(audio)`、
+    Audio Dispose 时 `UnregisterAudio(audio)`（**只有逻辑线程增删列表**，用 CAS/短锁保证
+    与并发更新不丢失条目）；`IPcmChannelSource` 相应增加
+    `void RegisterAudio(VirtualAudio audio)` / `void UnregisterAudio(VirtualAudio audio)` 契约。
+  - `min(存活 Audio 位置)` 由后台卸载线程计算：遍历引用列表读取各 Audio 的原子位置字段，
+    算出 `trim = min - MarginFrames` 后执行 `TrimBefore`；音频线程从不等待、不复制表、不做 min。
 - 没有存活 Audio 时保留基址不动（新 Audio 从 `BaseFrame` 开始播放，而不是从 0 ——
   卸载掉的历史帧不可回放，文档明确说明；这与「流式 Channel 只能定位到已缓冲位置」一致）。
 - 新 Audio 的初始位置 = 当前 `BaseFrame`（`VirtualAudio` 构造时读 `channel.BaseFrame`；
@@ -117,8 +123,7 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - `VideoFrame`：`byte[] Pixels`（交错 RGBA，一行 `Width*4` 字节）、`Width`、`Height`、
   `TimeSpan Time`、`long Index`；`CopyTo(Span<byte>)`。
 - `IVideoDecoder : IDisposable`：`VideoInfo Info`、`VideoFrame ReadFrame()`（返回 null = 读完）、
-  `bool Seek(TimeSpan position)`、`void Reset()`、`event Action<IVideoDecoder> Ended`?（不需要，
-  ReadFrame 返回 null 即可）。
+  `bool Seek(TimeSpan position)`、`void Reset()`（不放 `Ended` 事件：`ReadFrame()` 返回 null 即表示读完）。
 - `IVideoDecoderFactory`：`bool CanDecode(Stream)` / `IVideoDecoder Open(Stream)`（与 `Open(string path)` 同名）；
   `VideoDecoders` 静态注册表（Core 提供 `Register` / `Open(string path)` / `Open(Stream)`，
   Default 模块初始化时注册 FFmpeg 工厂）。
@@ -144,9 +149,10 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - 子进程 stdout 逐帧读取；**stderr 必须同时异步排空**（`RedirectStandardError` + 后台读取泵，
   每个子进程绑定自己的泵并在 Dispose/结束时收尾），否则 stderr 管道写满会让 ffmpeg 阻塞、
   进而卡住 stdout 读取（死锁）。结束时 stdout 读不满一帧即视为 EOF。
-  **子进程与临时文件释放顺序**：Dispose / Seek 重启子进程前，必须先 `Kill` 旧进程 →
-  `WaitForExit` → 关闭并等待 stdout/stderr 读取泵结束 → 最后再删除临时文件
-  （Windows 上子进程仍持有句柄时删除会失败，也避免留下僵尸进程/未回收管道）。
+  **子进程释放顺序**：Dispose / Seek 重启子进程前，必须先 `Kill` 旧进程 →
+  `WaitForExit` → 关闭并等待 stdout/stderr 读取泵结束（避免僵尸进程/未回收管道）。
+  **临时输入文件**只由 `Dispose` 删除：`Seek` 重启子进程仍要读同一个临时文件，
+  不能删除；Windows 上必须先等旧进程退出（释放文件句柄）再删，否则删除会失败。
 - 同时提供 `VideoModule`（`Line.Framework.Default/App/Modules/Video/VideoModule.cs`？）
   —— 按现有模块结构提供 `IVideoDecoderFactory` 的注册与 `Video` 资源类型（`TVideo/RVideo`
   可选；先提供 `VideoDecoder` 工厂 + `VideoResource` 包装，模块注册 `Video` 类型供资源管理器加载）。
