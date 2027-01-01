@@ -107,14 +107,14 @@ public class FilterContainer<TMaterial>
     }
 
     /// <summary>移除与给定滤镜相等的第一个条目。</summary>
-    public bool Remove(GraphicsFilter<TMaterial> filter)
+    public virtual bool Remove(GraphicsFilter<TMaterial> filter)
     {
         lock (Gate)
             return filters.Remove(filter);
     }
 
     /// <summary>移除指定位置的滤镜。</summary>
-    public void RemoveAt(int index)
+    public virtual void RemoveAt(int index)
     {
         lock (Gate)
             filters.RemoveAt(index);
@@ -128,7 +128,7 @@ public class FilterContainer<TMaterial>
     }
 
     /// <summary>按索引取/替换滤镜。</summary>
-    public GraphicsFilter<TMaterial> this[int index]
+    public virtual GraphicsFilter<TMaterial> this[int index]
     {
         get
         {
@@ -263,6 +263,61 @@ public sealed class FilterContainer : FilterContainer<PixelMaterial>
                 }
                 Add(f);
             }
+        }
+    }
+
+    /// <inheritdoc />
+    public override bool Remove(GraphicsFilter<PixelMaterial> filter)
+    {
+        lock (Gate)
+        {
+            bool removed = base.Remove(filter);
+            if (removed)
+                PruneWrappers();
+            return removed;
+        }
+    }
+
+    /// <inheritdoc />
+    public override void RemoveAt(int index)
+    {
+        lock (Gate)
+        {
+            base.RemoveAt(index);
+            PruneWrappers();
+        }
+    }
+
+    /// <inheritdoc />
+    public override GraphicsFilter<PixelMaterial> this[int index]
+    {
+        get => base[index];
+        set
+        {
+            lock (Gate)
+            {
+                base[index] = value;
+                PruneWrappers();
+            }
+        }
+    }
+
+    /// <summary>基类增删/替换后清理已不在管线里的包装器映射（调用方已持有 Gate）。</summary>
+    private void PruneWrappers()
+    {
+        if (wrappers.Count == 0)
+            return;
+        var current = new HashSet<GraphicsFilter<PixelMaterial>>(SnapshotFilters());
+        List<IPixelFilter> dead = null;
+        foreach (var kv in wrappers)
+        {
+            if (!current.Contains(kv.Value))
+                (dead ??= new()).Add(kv.Key);
+        }
+        if (dead != null)
+        {
+            foreach (var k in dead)
+                wrappers.Remove(k);
         }
     }
 

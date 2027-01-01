@@ -1,3 +1,4 @@
+using System.Buffers;
 using Line.Framework.Types;
 
 namespace Line.Framework.Graphics.Filters;
@@ -222,38 +223,59 @@ public sealed class BoxBlurFilter : PixelFilter
         // 半径超过图像尺寸后边缘钳制使结果不再变化，直接限制到图像尺寸以内
         int r = Math.Clamp(Radius, 1, Math.Max(1, Math.Max(w, h)));
         float[] src = material.Pixels;
-        float[] tmp = new float[src.Length];
-        float[] dst = new float[src.Length];
-        int div = r * 2 + 1;
-
-        // 横向
-        for (int y = 0; y < h; y++)
+        int len = src.Length;
+        // 临时缓冲用共享池租借（调用结束归还），避免每帧 Apply 都分配 8~16MB 托管数组；
+        // 不用实例字段缓存（同一滤镜实例可能被并发调用）。
+        float[] tmp = ArrayPool<float>.Shared.Rent(len);
+        try
         {
-            for (int x = 0; x < w; x++)
+            int div = r * 2 + 1;
+
+            // 横向：滑动窗口（O(w*h)，边界钳制），不是每像素重扫 2r+1 次
+            for (int y = 0; y < h; y++)
             {
+                int row = y * w * 4;
                 float rr = 0,
                     gg = 0,
                     bb = 0,
                     aa = 0;
                 for (int k = -r; k <= r; k++)
                 {
-                    int xx = Math.Clamp(x + k, 0, w - 1);
-                    int i = (y * w + xx) * 4;
+                    int xx = k < 0 ? 0 : (k >= w ? w - 1 : k);
+                    int i = row + xx * 4;
                     rr += src[i];
                     gg += src[i + 1];
                     bb += src[i + 2];
                     aa += src[i + 3];
                 }
-                int o = (y * w + x) * 4;
+                int o = row;
                 tmp[o] = rr / div;
                 tmp[o + 1] = gg / div;
                 tmp[o + 2] = bb / div;
                 tmp[o + 3] = aa / div;
+                for (int x = 1; x < w; x++)
+                {
+                    int addX = x + r;
+                    if (addX >= w)
+                        addX = w - 1;
+                    int subX = x - 1 - r;
+                    if (subX < 0)
+                        subX = 0;
+                    int ia = row + addX * 4;
+                    int isub = row + subX * 4;
+                    rr += src[ia] - src[isub];
+                    gg += src[ia + 1] - src[isub + 1];
+                    bb += src[ia + 2] - src[isub + 2];
+                    aa += src[ia + 3] - src[isub + 3];
+                    o = row + x * 4;
+                    tmp[o] = rr / div;
+                    tmp[o + 1] = gg / div;
+                    tmp[o + 2] = bb / div;
+                    tmp[o + 3] = aa / div;
+                }
             }
-        }
-        // 纵向（结果写回 src）
-        for (int y = 0; y < h; y++)
-        {
+
+            // 纵向：同样滑动窗口，结果直接写回 src（读的是 tmp，不冲突）
             for (int x = 0; x < w; x++)
             {
                 float rr = 0,
@@ -262,21 +284,44 @@ public sealed class BoxBlurFilter : PixelFilter
                     aa = 0;
                 for (int k = -r; k <= r; k++)
                 {
-                    int yy = Math.Clamp(y + k, 0, h - 1);
+                    int yy = k < 0 ? 0 : (k >= h ? h - 1 : k);
                     int i = (yy * w + x) * 4;
                     rr += tmp[i];
                     gg += tmp[i + 1];
                     bb += tmp[i + 2];
                     aa += tmp[i + 3];
                 }
-                int o = (y * w + x) * 4;
-                dst[o] = rr / div;
-                dst[o + 1] = gg / div;
-                dst[o + 2] = bb / div;
-                dst[o + 3] = aa / div;
+                int o = x * 4;
+                src[o] = rr / div;
+                src[o + 1] = gg / div;
+                src[o + 2] = bb / div;
+                src[o + 3] = aa / div;
+                for (int y = 1; y < h; y++)
+                {
+                    int addY = y + r;
+                    if (addY >= h)
+                        addY = h - 1;
+                    int subY = y - 1 - r;
+                    if (subY < 0)
+                        subY = 0;
+                    int ia = (addY * w + x) * 4;
+                    int isub = (subY * w + x) * 4;
+                    rr += tmp[ia] - tmp[isub];
+                    gg += tmp[ia + 1] - tmp[isub + 1];
+                    bb += tmp[ia + 2] - tmp[isub + 2];
+                    aa += tmp[ia + 3] - tmp[isub + 3];
+                    o = (y * w + x) * 4;
+                    src[o] = rr / div;
+                    src[o + 1] = gg / div;
+                    src[o + 2] = bb / div;
+                    src[o + 3] = aa / div;
+                }
             }
         }
-        Array.Copy(dst, src, src.Length);
+        finally
+        {
+            ArrayPool<float>.Shared.Return(tmp);
+        }
     }
 }
 
@@ -293,27 +338,37 @@ public sealed class SharpenFilter : PixelFilter
             h = material.Height;
         float a = Amount;
         var src = material.Pixels;
-        var dst = (float[])src.Clone();
-        for (int y = 0; y < h; y++)
+        int len = src.Length;
+        // 共享池租借输出缓冲（调用结束归还），避免每帧 Apply 分配整幅图像的托管数组
+        var dst = ArrayPool<float>.Shared.Rent(len);
+        try
         {
-            for (int x = 0; x < w; x++)
+            Array.Copy(src, dst, len);
+            for (int y = 0; y < h; y++)
             {
-                int i = (y * w + x) * 4;
-                for (int c = 0; c < 3; c++)
+                for (int x = 0; x < w; x++)
                 {
-                    float center = src[i + c];
-                    float sum = 0f;
-                    int cnt = 0;
-                    if (x > 0) { sum += src[i - 4 + c]; cnt++; }
-                    if (x < w - 1) { sum += src[i + 4 + c]; cnt++; }
-                    if (y > 0) { sum += src[i - w * 4 + c]; cnt++; }
-                    if (y < h - 1) { sum += src[i + w * 4 + c]; cnt++; }
-                    float avg = cnt > 0 ? sum / cnt : center;
-                    dst[i + c] = Math.Clamp(center + (center - avg) * a, 0f, 1f);
+                    int i = (y * w + x) * 4;
+                    for (int c = 0; c < 3; c++)
+                    {
+                        float center = src[i + c];
+                        float sum = 0f;
+                        int cnt = 0;
+                        if (x > 0) { sum += src[i - 4 + c]; cnt++; }
+                        if (x < w - 1) { sum += src[i + 4 + c]; cnt++; }
+                        if (y > 0) { sum += src[i - w * 4 + c]; cnt++; }
+                        if (y < h - 1) { sum += src[i + w * 4 + c]; cnt++; }
+                        float avg = cnt > 0 ? sum / cnt : center;
+                        dst[i + c] = Math.Clamp(center + (center - avg) * a, 0f, 1f);
+                    }
                 }
             }
+            Array.Copy(dst, src, len);
         }
-        Array.Copy(dst, src, src.Length);
+        finally
+        {
+            ArrayPool<float>.Shared.Return(dst);
+        }
     }
 }
 

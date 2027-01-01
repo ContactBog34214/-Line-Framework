@@ -128,7 +128,15 @@ public sealed class PixelMaterial
         if (destination.Length < n)
             throw new ArgumentException("目标缓冲太小。", nameof(destination));
         for (int i = 0; i < n; i++)
-            destination[i] = (byte)Math.Clamp((int)MathF.Round(Pixels[i] * 255f), 0, 255);
+        {
+            // 先对浮点值钳制再转整数：超范围/NaN/Infinity 直接转 int 会变成 int.MinValue 等异常值
+            float v = Pixels[i] * 255f;
+            if (!(v > 0f))
+                v = 0f;
+            else if (v > 255f)
+                v = 255f;
+            destination[i] = (byte)MathF.Round(v);
+        }
     }
 
     public byte[] ToRgba32()
