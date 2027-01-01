@@ -325,12 +325,11 @@ public sealed class VideoHandle : IDisposable
                         Publish(dec.ReadFrame());
                         Interlocked.Exchange(ref positionMs, (long)doSeek.Value.TotalMilliseconds);
                     }
+                    // 不在这里改状态：Seek() 已经在调用侧把 Playing/Ended 切成了 Paused，
+                    // 解码线程再无条件改一次会吞掉「Seek 之后立刻 Play」——那时 state 已经是
+                    // Playing，这里改成 Paused 就再也不播了。
                     lock (gate)
-                    {
-                        if (state == VideoPlayerState.Playing)
-                            state = VideoPlayerState.Paused;
                         Monitor.PulseAll(gate);
-                    }
                     continue;
                 }
 
