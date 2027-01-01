@@ -87,6 +87,19 @@ public interface ITextFont
     /// </summary>
     void Shape(string text, int start, int length, float pixelSize, List<ShapedGlyph> glyphs);
 
+    /// <summary>
+    /// 带方向的整形：<paramref name="rightToLeft"/> 为真时按从右到左排版（字形按视觉顺序输出、
+    /// advance 仍为正、沿左→右累加）。默认实现忽略方向、转发到无方向重载，兼容旧实现。
+    /// </summary>
+    void Shape(
+        string text,
+        int start,
+        int length,
+        float pixelSize,
+        bool rightToLeft,
+        List<ShapedGlyph> glyphs
+    ) => Shape(text, start, length, pixelSize, glyphs);
+
     /// <summary>取字形纹理；没有可绘制位图时返回 <c>null</c>。</summary>
     FontTexture GetGlyphTexture(int glyphId, float pixelSize);
 }
