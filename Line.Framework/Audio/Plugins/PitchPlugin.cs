@@ -261,7 +261,10 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
         // automation 时每次改动都静音 100ms+）；把 WSOLA/重采样时间轴按「当前消费
         // 位置」重新锚定到新 ratio（不倒退读取位置，避免重复播放一截内容）。
         Array.Clear(stRing);
-        double currentInputPos = oldRatio > 0.0 ? stConsumePos / oldRatio : inputTotal;
+        // 与干声同一映射：伸缩缓冲在 p 处的内容来自输入 (p - hopLen) / ratio + hopLen
+        double currentInputPos = oldRatio > 0.0
+            ? (stConsumePos - hopLen) / oldRatio + hopLen
+            : inputTotal;
         currentInputPos = Math.Clamp(currentInputPos, 0.0, inputTotal);
         double stretchPos = currentInputPos * ratio;
         stConsumePos = stretchPos;
@@ -365,9 +368,8 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
     private long FindBestAlignment(long target, long refPos, int channels)
     {
         int radius = Math.Max(searchLen, alignRadius);
-        int step = radius > 480 ? 4 : 2; // 搜索范围大时放粗步长
-        // 大范围搜索时缩短相关比较长度，控制音频线程上的计算量（候选数 × 比较长度）
         int compareLen = Math.Min(hopLen, radius > 480 ? 128 : 256);
+        int coarseLen = Math.Min(compareLen, 64);
         int need = compareLen * channels;
         if (alignRef.Length < need)
             alignRef = new float[need];
@@ -375,7 +377,7 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
             return target;
 
         // 参考段（上一粒度的自然延续）在整次搜索中是常量：只读一次缓存起来，
-        // 避免每个候选偏移都重复读取（候选数 = 2*alignRadius/step）。
+        // 避免每个候选偏移都重复读取。
         for (int i = 0; i < compareLen; i++)
         {
             int srcSlot = (int)((refPos + i) % inRingFrames) * channels;
@@ -385,19 +387,15 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
         }
 
         int ringLen = inRingFrames * channels;
-        double bestScore = double.NegativeInfinity;
-        long best = target;
-        for (int d = -radius; d <= radius; d += step)
-        {
-            long cand = target + d;
-            if (cand < 0 || !IsInputAvailable(cand + compareLen + 2))
-                continue;
 
-            // 所有声道一起算相似度：只对齐第 0 声道时，单声道静音/硬声像素材会失去参考。
+        double Score(long cand, int len)
+        {
+            if (cand < 0 || !IsInputAvailable(cand + len + 2))
+                return double.NegativeInfinity;
             int slot = (int)(cand % inRingFrames) * channels;
             double dot = 0,
                 energy = 0;
-            for (int i = 0; i < compareLen; i++)
+            for (int i = 0; i < len; i++)
             {
                 int b = i * channels;
                 for (int c = 0; c < channels; c++)
@@ -410,10 +408,41 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
                 if (slot >= ringLen)
                     slot -= ringLen;
             }
-            double score = dot / Math.Sqrt(energy + 1e-9);
-            if (score > bestScore)
+            return dot / Math.Sqrt(energy + 1e-9);
+        }
+
+        // 只在「名义目标 target」到「自然延续 refPos」的有意义区间内搜索：
+        // 候选范围 = [min(target, refPos) - searchLen, max(target, refPos) + searchLen]，
+        // 而不是以 target 为中心对称展开（另一侧多出来的候选离两个关键点都更远，没有意义）。
+        long lo = Math.Max(0, Math.Min(target, refPos) - searchLen);
+        long hi = Math.Max(target, refPos) + searchLen;
+
+        // 粗搜（步长自适应，最多约 64 个候选、短比较长度），再在粗搜最优点附近细搜，
+        // 把计算量压到手工对称搜索的几十分之一，避免音频回调线程上的 CPU 压力。
+        long span = hi - lo;
+        int coarseStep = (int)Math.Max(2, (span + 63) / 64);
+        long coarseBest = target;
+        double coarseScore = double.NegativeInfinity;
+        for (long cand = lo; cand <= hi; cand += coarseStep)
+        {
+            double sc = Score(cand, coarseLen);
+            if (sc > coarseScore)
             {
-                bestScore = score;
+                coarseScore = sc;
+                coarseBest = cand;
+            }
+        }
+
+        long best = coarseBest;
+        double bestScore = double.NegativeInfinity;
+        long rlo = Math.Max(lo, coarseBest - coarseStep),
+            rhi = Math.Min(hi, coarseBest + coarseStep);
+        for (long cand = rlo; cand <= rhi; cand++)
+        {
+            double sc = Score(cand, compareLen);
+            if (sc > bestScore)
+            {
+                bestScore = sc;
                 best = cand;
             }
         }
