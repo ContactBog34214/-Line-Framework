@@ -291,12 +291,19 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
     }
 
     /// <inheritdoc />
-    public int TailFrames(int sampleRate) =>
+    public int TailFrames(int sampleRate)
+    {
         // 预卷延迟里还压着未输出的末尾内容：排空这些帧让结尾不被截断。
+        // 稳态延迟 ≈ primeFrames + hopLen·(1/ratio - 1)（负向变调时更大），再加一个 hopLen 余量。
         // 内部缓冲按素材采样率（cachedSampleRate）计帧，调用方按输出采样率递减输出帧，需换算。
-        Math.Abs(semitones) < 0.001f || primeFrames <= 0 || sampleRate <= 0
-            ? 0
-            : (int)Math.Round(primeFrames * 2.0 * sampleRate / Math.Max(1, cachedSampleRate));
+        if (Math.Abs(semitones) < 0.001f || primeFrames <= 0 || sampleRate <= 0)
+            return 0;
+        double latency = primeFrames + hopLen * (1.0 / ratio - 1.0);
+        if (latency < 0)
+            latency = primeFrames;
+        latency += hopLen;
+        return (int)Math.Round(latency * sampleRate / Math.Max(1, cachedSampleRate));
+    }
 
     /// <summary>清空内部环形缓冲与 WSOLA 状态（不改参数）。</summary>
     public void ResetState()
