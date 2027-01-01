@@ -1,4 +1,5 @@
 using System.Numerics;
+using Line.Framework.Default.Graphics.SDL3;
 using Line.Framework.Default.IO;
 using Line.Framework.Default.IO.Input;
 using Line.Framework.IO;
@@ -78,6 +79,15 @@ namespace Line.Framework.Default.App.Modules.IO
 
             if (!Input.TryGetHandler<TouchHandler>(out _))
                 Input.RegisterHandler(new TouchHandler());
+
+            if (!Input.TryGetHandler<GamepadHandler>(out _))
+                Input.RegisterHandler(new GamepadHandler());
+
+            if (!Input.TryGetHandler<JoystickHandler>(out _))
+                Input.RegisterHandler(new JoystickHandler());
+
+            if (!Input.TryGetHandler<MidiHandler>(out _))
+                Input.RegisterHandler(new MidiHandler());
         }
 
         /// <summary>事件泵线程（诊断/绑核用；正常情况下不需要碰它）。</summary>
@@ -177,6 +187,22 @@ namespace Line.Framework.Default.App.Modules.IO
 
             windowModule = w;
 
+            // 外设子系统：手柄/摇杆事件需要 SDL 的 Gamepad/Joystick 子系统已初始化
+            // （引用计数，本模块退出时只回收自己拿的那一次）。MIDI 不依赖 SDL。
+            var wantFlags = SDL3.SDL.InitFlags.Gamepad | SDL3.SDL.InitFlags.Joystick;
+            // 无论子系统此前是否已被其他模块初始化，都自己 InitSubSystem 拿一份引用
+            // （SDL 引用计数语义）：否则先初始化的一方退出时会销毁子系统，而本模块仍在依赖它。
+            // 失败时不算拥有，OnDispose 就不会去减别人持有的引用计数。
+            ownsPeripheralSubsystem = SDL3.SDL.InitSubSystem(wantFlags);
+            if (!ownsPeripheralSubsystem)
+                Log.Warning($"[InputModule] SDL_InitSubSystem(Gamepad|Joystick) failed: {SDL3.SDL.GetError()}");
+            SDL3.SDL.SetGamepadEventsEnabled(true);
+            SDL3.SDL.SetJoystickEventsEnabled(true);
+            // 模块启动时允许跟踪器打开句柄（上次 CloseAll 会关闭接受开关）
+            // 枚举当前已连接设备并补发 Connected（子系统已被其他模块初始化过时 SDL 不会重发 Added）
+            var alreadyConnected = SDL3DeviceTracker.Enable();
+            MidiInputDevice.SyncTimeBaseToSdl();
+
             // 以本模块为宿主 —— InputManager 只会读 Scale / Size /
             // EnableMouseRelative / TextInput / OnEvent，都是本类提供的。
             Input = new InputManager(this);
@@ -184,6 +210,29 @@ namespace Line.Framework.Default.App.Modules.IO
 
             if (AutoMountDefaultHandlers)
                 MountDefaultHandlers();
+
+            // 枚举出的已连接设备补发 Connected，让 Handlers 建立状态（时间基准与 SDL 事件一致）
+            try
+            {
+                var connectTime = TimeSpan.FromMilliseconds((long)SDL3.SDL.GetTicks());
+                foreach (var (isGamepad, id) in alreadyConnected)
+                {
+                    if (isGamepad)
+                    {
+                        string name = SDL3.SDL.GetGamepadNameForID(id);
+                        Input?.TryDispatch(GamepadEvent.Connected(w.Window, connectTime, (int)id, name));
+                    }
+                    else
+                    {
+                        string name = SDL3.SDL.GetJoystickNameForID(id);
+                        Input?.TryDispatch(JoystickEvent.Connected(w.Window, connectTime, (int)id, name));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[InputModule] failed to report already-connected devices: {ex.Message}");
+            }
 
             // 「能不能跨线程泵」由窗口模块判定（它知道平台与驱动）——
             // 那是唯一需要「必须留在应用线程」的地方，见 RequiresAppThread。
@@ -239,10 +288,19 @@ namespace Line.Framework.Default.App.Modules.IO
             eventThread = null;
         }
 
+        private bool ownsPeripheralSubsystem;
+
         protected override void OnDispose()
         {
             // 幂等：正常路径上 OnShutdown 已经停过了。
             StopEventThread();
+            // 无论子系统是不是本模块初始化的，都要关掉连接事件里打开的句柄并归还自己拿的引用。
+            SDL3DeviceTracker.CloseAll();
+            if (ownsPeripheralSubsystem)
+            {
+                SDL3.SDL.QuitSubSystem(SDL3.SDL.InitFlags.Gamepad | SDL3.SDL.InitFlags.Joystick);
+                ownsPeripheralSubsystem = false;
+            }
 
             if (windowModule != null)
                 windowModule.PumpIntervalChanged = null;
