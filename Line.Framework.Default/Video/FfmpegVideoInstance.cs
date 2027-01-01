@@ -116,6 +116,12 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
 
     protected override void ReleaseCore() => KillProcess();
 
+    /// <summary>
+    /// Dispose 时从别的线程打断阻塞读：直接杀掉子进程让 stdout.Read 返回。
+    /// <see cref="KillProcess"/> 自己把字段清空 + 捕获所有异常，可重复调用。
+    /// </summary>
+    protected override void InterruptCore() => KillProcess();
+
     private void StartProcess(TimeSpan seekTo)
     {
         KillProcess();

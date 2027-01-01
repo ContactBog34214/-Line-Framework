@@ -95,6 +95,13 @@ public abstract class VideoInstanceBase : IVideo
     /// <summary>worker 线程退出前调用：释放解码器（杀子进程 / 删临时文件等）。</summary>
     protected virtual void ReleaseCore() { }
 
+    /// <summary>
+    /// 从<b>任意线程</b>打断 worker 正在阻塞的解码调用（例如杀掉子进程，让 stdout 的阻塞读返回）。
+    /// <see cref="Dispose"/> 调它，避免 worker 卡在 Read 里导致 <see cref="ReleaseCore"/> 永远跑不到。
+    /// 实现必须是线程安全且可重复调用的。
+    /// </summary>
+    protected virtual void InterruptCore() { }
+
     /// <summary>启动后台解码线程（派生类构造的最后一步调它）。</summary>
     protected void StartWorker()
     {
@@ -302,6 +309,16 @@ public abstract class VideoInstanceBase : IVideo
             Monitor.PulseAll(gate);
         }
 
+        // 先打断 worker 可能正在做的阻塞读（例如 ffmpeg stdout），否则它醒不过来
+        try
+        {
+            InterruptCore();
+        }
+        catch
+        {
+            // 打断失败不影响后续等待
+        }
+
         // 等 worker 退出（带**短**超时）：它退出前会调 ReleaseCore 杀掉解码子进程。
         // 不等的话进程快速退出时后台线程会被直接掐断，finally 不执行 → ffmpeg 子进程残留；
         // 但等太久会拖住调用方（控件在渲染线程上释放实例），所以只等 200ms（正常收尾 < 1 帧），
@@ -456,6 +473,26 @@ public abstract class VideoInstanceBase : IVideo
             window[i - 1] = window[i];
         window[--windowCount] = null;
         return first;
+    }
+
+    /// <summary>
+    /// 丢掉窗口里最旧的一帧，但<b>跳过</b> <paramref name="keep"/>（当前帧不能从窗口里被踢掉：
+    /// <see cref="Current"/> 的借用视图靠窗口那份引用保活）。没有可丢的返回 null。
+    /// </summary>
+    [Mutable]
+    private PooledVideoFrame WindowRemoveOldestExcept([Mutable] PooledVideoFrame keep)
+    {
+        for (int i = 0; i < windowCount; i++)
+        {
+            if (ReferenceEquals(window[i], keep))
+                continue;
+            var dropped = window[i];
+            for (int j = i + 1; j < windowCount; j++)
+                window[j - 1] = window[j];
+            window[--windowCount] = null;
+            return dropped;
+        }
+        return null;
     }
 
     [Mutable]
@@ -660,11 +697,14 @@ public abstract class VideoInstanceBase : IVideo
             if (eof || windowCount == 0 || window[windowCount - 1].Index == prevIndex)
                 break;
 
-            // 丢帧过程中不要让窗口无限长：只留最近两帧（当前帧随后会换成最后一帧）
-            while (windowCount > 2 && !ReferenceEquals(window[0], currentOwned))
+            // 丢帧过程中不要让窗口无限长（阈值默认 2s ≈ 60 帧 × 8MB！）：
+            // 只保留「当前帧 + 刚解出的这一帧」，中间被跳过的帧立刻还池。
+            while (windowCount > 2)
             {
-                var first = WindowRemoveFirst();
-                first?.Dispose();
+                var dropped = WindowRemoveOldestExcept(currentOwned);
+                if (dropped == null)
+                    break;
+                dropped.Dispose();
             }
         }
 

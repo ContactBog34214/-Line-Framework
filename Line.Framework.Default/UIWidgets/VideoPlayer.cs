@@ -203,15 +203,18 @@ public class VideoPlayer : UIContainer
 #pragma warning restore TAL009
         }
 
-        // 当前帧（借用：不要 Dispose）；尚未解出首帧时下一帧重试
+        // 当前帧（借用：不要 Dispose）；尚未解出首帧时下一帧重试。
+        // 帧和版本号分两次读，所以要再校验一次：读到一半被 worker 换帧（帧是旧的、版本是新的）
+        // 会把 _lastFrameVersion 记成新版本，之后 OnComposing 就不再让缓存失效，画面卡在旧帧。
+        long versionBefore = _video.Version;
         var frame = _video.Current;
-        if (frame == null)
+        long version = _video.Version;
+        if (frame == null || versionBefore != version)
         {
             ContentIncomplete = true;
             return;
         }
 
-        long version = _video.Version;
         if (version != _lastFrameVersion)
         {
             bool uploaded = UploadFrame(frame);

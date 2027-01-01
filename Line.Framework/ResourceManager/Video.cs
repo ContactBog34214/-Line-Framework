@@ -52,7 +52,14 @@ public sealed class RVideo : IResource
             // 并发 Load 只保留第一个结果
             var c = open();
             if (Interlocked.CompareExchange(ref channel, c, null) != null)
+            {
                 c.Dispose();
+                return;
+            }
+            // 探测期间被 Dispose/Release 了：后台任务不能把通道又写回一个已释放的资源，
+            // 否则 IsLoaded 会变回 true 且这个通道再也没人释放。
+            if (disposed)
+                Release().GetAwaiter().GetResult();
         });
     }
 
