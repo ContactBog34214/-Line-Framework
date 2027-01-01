@@ -79,12 +79,14 @@ public sealed class MidiInputDevice : IDisposable
         {
             running = false;
             t = thread;
-            thread = null;
         }
         if (t == null || Thread.CurrentThread == t)
             return;
         if (t.Join(300))
+        {
+            ClearThread(t);
             return;
+        }
         try
         {
             CancelRead?.Invoke();
@@ -94,7 +96,10 @@ public sealed class MidiInputDevice : IDisposable
             // 忽略回调异常
         }
         if (t.Join(500))
+        {
+            ClearThread(t);
             return;
+        }
         // 阻塞在 Read 里：只有本类拥有流时才关闭流来解除阻塞（OwnsStream=false 时
         // 流属于调用方，不能擅自 Dispose）；不拥有流时线程保持后台阻塞，等流自然有数据/EOF 退出。
         if (OwnsStream)
@@ -105,6 +110,18 @@ public sealed class MidiInputDevice : IDisposable
             }
             catch { }
             t.Join(500);
+        }
+        // 只有线程确实退出才清空 thread；仍在阻塞时保留引用，Start 会因 IsAlive 拒绝再起
+        // 第二个读取线程（避免两个线程并发读同一个 Stream）。
+        ClearThread(t);
+    }
+
+    private void ClearThread(Thread t)
+    {
+        lock (stateLock)
+        {
+            if (ReferenceEquals(thread, t) && !t.IsAlive)
+                thread = null;
         }
     }
 
@@ -151,7 +168,15 @@ public sealed class MidiInputDevice : IDisposable
         }
         finally
         {
-            running = false;
+            // 只清自己这一代线程的状态：旧线程退出不能把新线程的 running 误置 false
+            lock (stateLock)
+            {
+                if (ReferenceEquals(thread, Thread.CurrentThread))
+                {
+                    running = false;
+                    thread = null;
+                }
+            }
         }
     }
 

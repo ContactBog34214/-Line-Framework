@@ -73,16 +73,31 @@ public sealed class MidiStreamParser
 
         if (inSysEx)
         {
-            pending.Add(b);
-            if (b == 0xF7)
+            if (b >= 0x80 && b != 0xF7)
             {
-                result.Add(
-                    new MidiMessage(MidiMessageType.SysEx, -1, 0, 0, pending.ToArray())
-                );
+                // SysEx 内出现新的状态字节（实时字节已在上面提前返回）：终止当前 SysEx
+                // （不完整的也按已收到的内容报出），该状态字节按正常消息继续解析，
+                // 避免后续整条消息被吞进 SysEx / pending 无限增长。
+                if (pending.Count > 0)
+                    result.Add(
+                        new MidiMessage(MidiMessageType.SysEx, -1, 0, 0, pending.ToArray())
+                    );
                 pending.Clear();
                 inSysEx = false;
             }
-            return;
+            else
+            {
+                pending.Add(b);
+                if (b == 0xF7)
+                {
+                    result.Add(
+                        new MidiMessage(MidiMessageType.SysEx, -1, 0, 0, pending.ToArray())
+                    );
+                    pending.Clear();
+                    inSysEx = false;
+                }
+                return;
+            }
         }
 
         if (b >= 0x80)
