@@ -663,12 +663,11 @@ public sealed class UIRichText : UIWidget
             y += line.Height * LineSpacing;
         }
 
+        // 只有确实有字体任务在加载（_fontPending）时才标记未完成触发下一帧重试；
+        // 字体都解析不到（无资源/未注入提供者）时不重试，避免每帧空转重建。
         if (_fontPending)
             ContentIncomplete = true;
         else if (!anyGlyph && !string.IsNullOrWhiteSpace(source) && resourceMissing)
-            ContentIncomplete = true;
-        // 字体尚未就绪（或全部缺字）时没有任何 token：标记未完成以触发重试
-        if (_fontPending || (tokens.Count == 0 && !string.IsNullOrWhiteSpace(source)))
             ContentIncomplete = true;
     }
 
