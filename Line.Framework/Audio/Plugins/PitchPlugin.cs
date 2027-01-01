@@ -158,9 +158,10 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
             int dst = produced * channels;
             int s0 = (int)(i0 % stRingFrames) * channels;
             int s1 = (int)((i0 + 1) % stRingFrames) * channels;
-            // 干声按与湿声相同的源时间位置取（stConsumePos / ratio），这样 Mix 混合时
-            // 干湿两边对齐，不会出现延迟 100ms+ 的二次瞬态。
-            double dryPos = stConsumePos / ratio;
+            // 干声按与湿声相同的源时间位置取：伸缩缓冲在 p 处的内容来自输入
+            // (p - hopLen) / ratio + hopLen（Hann 窗峰值在 i = hopLen），
+            // 直接取 stConsumePos / ratio 会与湿声系统性相差 hopLen·(1 - 1/ratio)。
+            double dryPos = (stConsumePos - hopLen) / ratio + hopLen;
             for (int c = 0; c < channels; c++)
             {
                 float a = stRing[s0 + c];
@@ -209,6 +210,7 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
         cachedChannels = channels;
         cachedSampleRate = sampleRate;
         cachedSemitones = semi;
+        double oldRatio = ratio;
         ratio = Math.Pow(2.0, semi / 12.0);
 
         int l = Math.Max(64, (int)Math.Round(sampleRate * 0.03));
@@ -249,17 +251,18 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
         }
 
         // 同一流上只改半音：保留输入环形缓冲与 inputTotal（不重新预卷，避免连续
-        // automation 时每次改动都静音 100ms+）；只重置 WSOLA/重采样时间轴，
-        // 把它重新锚定到当前输入位置附近继续出声。
+        // automation 时每次改动都静音 100ms+）；把 WSOLA/重采样时间轴按「当前消费
+        // 位置」重新锚定到新 ratio（不倒退读取位置，避免重复播放一截内容）。
         Array.Clear(stRing);
-        long resumeInput = Math.Max(0, inputTotal - Math.Min(inRingFrames / 2, primeFrames));
-        double stretchPos = resumeInput * ratio;
+        double currentInputPos = oldRatio > 0.0 ? stConsumePos / oldRatio : inputTotal;
+        currentInputPos = Math.Clamp(currentInputPos, 0.0, inputTotal);
+        double stretchPos = currentInputPos * ratio;
         stConsumePos = stretchPos;
         stOutNext = (long)Math.Floor(stretchPos);
         stProducedUntil = stOutNext;
         stClearPos = stOutNext;
         hasGrain = false;
-        prevGrainStart = resumeInput;
+        prevGrainStart = (long)Math.Round(currentInputPos);
     }
 
     private static int NextPow2(int v)
