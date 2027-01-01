@@ -8,7 +8,9 @@ using Line.Framework.Default.App;
 using Line.Framework.Audio;
 using Line.Framework.Audio.Plugins;
 using Line.Framework.Default.App.Modules.Audio;
+using Line.Framework.Default.App.Modules.Video;
 using Line.Framework.Default.Audio;
+using Line.Framework.Resource.Video;
 using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Default.App.Modules.IO;
 using Line.Framework.Default.App.Modules.Resource;
@@ -78,6 +80,7 @@ public static class SimpleGameMain
     static UIRendererModule rendererModule;
     static ResourceModule resourceModule;
     static AudioModule audioModule;
+    static VideoModule videoModule;
     static GameUpdateThread updateThread;
 
     static readonly Stopwatch sw = new();
@@ -338,6 +341,12 @@ void main()
         app.AddModule(rendererModule);
         app.AddModule(resourceModule);
         app.AddModule(audioModule);
+        // --no-video：跳过视频模块（不需要 ffmpeg 的环境）
+        if (!args.Contains("--no-video"))
+        {
+            videoModule = new VideoModule();
+            app.AddModule(videoModule);
+        }
 
         app.Invoke(
             () =>
@@ -1597,6 +1606,175 @@ void main()
             }
         );
 
+        // ---- 视频演示：VideoPlayer 控件 + 播放控制（需要 --no-video 之外都挂载）----
+        if (videoModule != null)
+        {
+            // 资源：EmbeddedResource 流 → ResourceModule "Video" 类型 → byte[]（格式+数据）
+            using (var vs = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(
+                "SimpleGame.assets.test-video.mp4"))
+            {
+                if (vs != null)
+                    _ = resourceModule.Resource.Create("Video", "test-video", vs);
+                else
+                    Log.Warning("[SimpleGame] 内置测试视频缺失（SimpleGame.assets.test-video.mp4）");
+            }
+
+            var videoPanel = new UIContainer
+            {
+                Name = "VideoPanel",
+                Position = new Coord2(new Vector2(-20, -20), new Vector2(1f, 1f)),
+                Origin = new Vector2(1f, 1f),
+                Size = new Coord2(new Vector2(420, 380), Vector2.Zero),
+                Visible = new DynamicValue<bool>(false),
+            };
+            videoPanel.AddChild(
+                new UIBox
+                {
+                    Name = "VideoPanelBg",
+                    color = new RgbaFloat(0.12f, 0.12f, 0.16f, 0.95f),
+                    Position = new Coord2(Vector2.Zero, Vector2.Zero),
+                    Size = new Coord2(Vector2.Zero, Vector2.One),
+                    TouchMode = TouchMode.None,
+                }
+            );
+
+            var videoPlayer = new VideoPlayer
+            {
+                Name = "VideoPlayer",
+                VideoId = "test-video",
+                BackgroundColor = new DynamicValue<RgbaFloat>(new RgbaFloat(0f, 0f, 0f, 1f)),
+                Position = new Coord2(new Vector2(10, 10), Vector2.Zero),
+                Size = new Coord2(new Vector2(400, 225), Vector2.Zero),
+                TouchMode = TouchMode.None,
+            };
+            videoPanel.AddChild(videoPlayer);
+
+            var videoStateText = new UIText()
+            {
+                Name = "VideoState",
+                FontId = Fonts,
+                FontSize = 14,
+                color = new RgbaFloat(0.75f, 0.9f, 0.8f, 1f),
+                XAlignment = Alignment.Left,
+                YAlignment = Alignment.Left,
+                Position = new Coord2(new Vector2(10, 240), Vector2.Zero),
+                Size = new Coord2(new Vector2(400, 24), Vector2.Zero),
+                TouchMode = TouchMode.None,
+            };
+            videoPanel.AddChild(videoStateText);
+
+            UIButton MakeVideoButton(string label, float x, Action onClick)
+            {
+                var button = new UIButton
+                {
+                    Name = "VideoBtn_" + label,
+                    color = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f),
+                    Position = new Coord2(new Vector2(x, 272), Vector2.Zero),
+                    Size = new Coord2(new Vector2(84, 36), Vector2.Zero),
+                    TouchMode = TouchMode.None,
+                };
+                button.WhenClick += (_, _) => onClick();
+                videoPanel.AddChild(button);
+                videoPanel.AddChild(
+                    new UIText()
+                    {
+                        Name = "VideoBtnText_" + label,
+                        FontId = Fonts,
+                        FontSize = 15,
+                        color = new RgbaFloat(1f, 1f, 1f, 1f),
+                        XAlignment = Alignment.Center,
+                        YAlignment = Alignment.Center,
+                        Text = label,
+                        Position = new Coord2(new Vector2(x, 272), Vector2.Zero),
+                        Size = new Coord2(new Vector2(84, 36), Vector2.Zero),
+                        TouchMode = TouchMode.None,
+                    }
+                );
+                return button;
+            }
+
+            var videoPlayButton = MakeVideoButton(
+                "播放",
+                10,
+                () =>
+                {
+                    var h = videoPlayer.Handle;
+                    if (h == null)
+                        return;
+                    if (h.State == VideoPlayerState.Playing)
+                        h.Pause();
+                    else if (h.State == VideoPlayerState.Ended)
+                    {
+                        h.Reset();
+                        h.Play();
+                    }
+                    else
+                        h.Play();
+                }
+            );
+            MakeVideoButton("停止", 102, () => videoPlayer.Handle?.Stop());
+            MakeVideoButton("回开头", 194, () => videoPlayer.Handle?.Seek(TimeSpan.Zero));
+            MakeVideoButton("跳到 1.5s", 286, () => videoPlayer.Handle?.Seek(TimeSpan.FromSeconds(1.5)));
+
+            // 每帧刷新状态文本（渲染线程 OnComposing 通道；只写字符串，安全）
+            var videoTicker = new VideoStateTicker(videoStateText, videoPlayer);
+            videoPanel.AddChild(videoTicker);
+
+            var videoClose = new UIButton
+            {
+                Name = "VideoPanelClose",
+                color = new RgbaFloat(0.5f, 0.22f, 0.22f, 1f),
+                Position = new Coord2(new Vector2(376, 10), Vector2.Zero),
+                Size = new Coord2(new Vector2(34, 28), Vector2.Zero),
+            };
+            videoClose.WhenClick += (_, _) => videoPanel.Visible = false;
+            videoPanel.AddChild(videoClose);
+            videoPanel.AddChild(
+                new UIText()
+                {
+                    Name = "VideoPanelCloseText",
+                    FontId = Fonts,
+                    FontSize = 16,
+                    color = new RgbaFloat(1f, 1f, 1f, 1f),
+                    XAlignment = Alignment.Center,
+                    YAlignment = Alignment.Center,
+                    Text = "×",
+                    Position = new Coord2(new Vector2(376, 10), Vector2.Zero),
+                    Size = new Coord2(new Vector2(34, 28), Vector2.Zero),
+                    TouchMode = TouchMode.None,
+                }
+            );
+
+            root.AddChild(videoPanel);
+
+            var videoToggle = new UIButton
+            {
+                Name = "VideoToggle",
+                color = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f),
+                Position = new Coord2(new Vector2(20, -70), new Vector2(0f, 1f)),
+                Origin = new Vector2(0f, 1f),
+                Size = new Coord2(new Vector2(120, 40), Vector2.Zero),
+            };
+            videoToggle.WhenClick += (_, _) => videoPanel.Visible = !videoPanel.Visible.Value;
+            root.AddChild(videoToggle);
+            root.AddChild(
+                new UIText()
+                {
+                    Name = "VideoToggleText",
+                    FontId = Fonts,
+                    FontSize = 20,
+                    color = new RgbaFloat(0.95f, 0.95f, 1f, 1f),
+                    XAlignment = Alignment.Center,
+                    YAlignment = Alignment.Center,
+                    Text = "视频测试",
+                    Position = new Coord2(new Vector2(20, -70), new Vector2(0f, 1f)),
+                    Origin = new Vector2(0f, 1f),
+                    Size = new Coord2(new Vector2(120, 40), Vector2.Zero),
+                    TouchMode = TouchMode.None,
+                }
+            );
+        }
+
         // ---- 输入框：底部、略偏左，给右侧图表让出位置 ----
         var input = new UIInput()
         {
@@ -2417,5 +2595,38 @@ void main()
         // 必须归位：MemoryStream 写完停在末尾，直接交出去会让读取方读到 0 字节。
         stream.Position = 0;
         return stream;
+    }
+}
+
+/// <summary>
+/// 视频状态条：每帧从 <see cref="VideoHandle"/> 读状态并刷新文本（渲染线程 OnComposing）。
+/// </summary>
+internal sealed class VideoStateTicker : UIContainer
+{
+    private readonly UIText text;
+    private readonly VideoPlayer player;
+
+    public VideoStateTicker(UIText text, VideoPlayer player)
+    {
+        this.text = text;
+        this.player = player;
+        Name = "VideoStateTicker";
+        Position = new Coord2(Vector2.Zero, Vector2.Zero);
+        Size = new Coord2(Vector2.Zero, Vector2.Zero);
+        TouchMode = TouchMode.None;
+    }
+
+    protected override void OnComposing(Vector2 size, float scale)
+    {
+        var h = player.Handle;
+        if (h == null)
+        {
+            text.Text = "（视频资源加载中…）";
+            return;
+        }
+        text.Text =
+            $"状态 {h.State}  位置 {h.Position.TotalSeconds:0.00}s / "
+            + $"{(h.Info.HasKnownDuration ? $"{h.Info.Duration.TotalSeconds:0.00}s" : "?")}  "
+            + $"帧率 {h.Info.FrameRate:0.#}  尺寸 {h.Info.Width}x{h.Info.Height}";
     }
 }
