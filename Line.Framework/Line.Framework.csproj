@@ -27,4 +27,8 @@
   <ItemGroup>
     <None Include="../readme.md" Pack="true" PackagePath="\" Link="readme.md" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="TedToolkit.Annotations.Const" Version="2026.12.29" />
+    <PackageReference Include="TedToolkit.Annotations.Lifetime" Version="2026.12.29" />
+  </ItemGroup>
 </Project>

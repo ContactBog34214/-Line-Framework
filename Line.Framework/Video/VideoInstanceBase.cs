@@ -1,0 +1,788 @@
+using TedToolkit.Annotations.Const;
+using TedToolkit.Annotations.Lifetime;
+
+// 内部实现需要对帧做引用计数/归还（本质上可变）；对外的不可变契约由 IVideoFrame 上的
+// [Const] 保证，所以这里不再逐处声明 TAC304。
+#pragma warning disable TAC304
+
+namespace Line.Framework.Video;
+
+/// <summary>
+/// 播放实例的公共实现（后端继承它，只需要说清楚「怎么解下一帧 / 怎么定位」）：
+/// 时间轴、预取窗口、帧缓冲池、后台解码线程、命令投递全部在这里。
+/// <para>
+/// <b>线程模型</b>：窗口/解码器只在后台 worker 线程上碰；
+/// 对外 API 只做「置标志 + Pulse」，除了 <see cref="GetFrame"/>（它明确要结果）。
+/// </para>
+/// <para>
+/// <b>派生类注意</b>：基类构造不启动线程 —— 派生类把自己准备好之后调
+/// <see cref="StartWorker"/>（否则 worker 可能先跑起来访问到未初始化的字段）。
+/// </para>
+/// </summary>
+public abstract class VideoInstanceBase : IVideo
+{
+    private readonly object gate = new();
+    private readonly IVideoChannel channel;
+    private readonly VideoInfo info;
+    private readonly VideoFormat format;
+    private readonly VideoFramePool pool;
+    private readonly long bitrate;
+    private readonly TimeSpan forwardReuseThreshold;
+    private readonly bool autoPlay;
+    private Thread worker;
+
+    // ---- 可变配置 ----
+    private bool loop;
+    private double speed = 1d;
+    private int prefetchBehind;
+    private int prefetchAhead;
+
+    // ---- 命令 ----
+    private bool stopRequested;
+    private bool resetRequested;
+    private TimeSpan? seekRequest;
+    private PendingGet pendingGet;
+    private bool disposed;
+
+    // ---- 状态（只由 worker 写；对外用 volatile/Interlocked 读）----
+    private VideoPlayerState state = VideoPlayerState.Stopped;
+    private long positionTicks;
+    private long version;
+
+    [Mutable]
+    private PooledVideoFrame currentOwned; // 窗口持有的当前帧（带引用）
+
+    private volatile IVideoFrame currentBorrow; // Current 返回的借用视图
+
+    private bool eof;
+
+    // 预取窗口：按 Index 升序的定长数组 + 计数。
+    // （用数组而不是 List<T>：数组索引不是方法调用，不会被 [Const] 契约当成「可能变」的读。）
+    [Mutable]
+    private PooledVideoFrame[] window = new PooledVideoFrame[8];
+
+    private int windowCount;
+
+    /// <param name="channel">所属通道（元数据/格式/码率从它取）。</param>
+    /// <param name="options">实例参数（null = 默认）。</param>
+    protected VideoInstanceBase(IVideoChannel channel, VideoInstanceOptions options)
+    {
+        this.channel = channel ?? throw new ArgumentNullException(nameof(channel));
+        options ??= VideoInstanceOptions.Default;
+        info = channel.Info;
+        format = channel.Format;
+        bitrate = info.Bitrate;
+        pool = new VideoFramePool(format.FrameBytes);
+        loop = options.Loop;
+        autoPlay = options.AutoPlay;
+        prefetchBehind = Math.Max(0, options.PrefetchBehind);
+        prefetchAhead = Math.Max(0, options.PrefetchAhead);
+        forwardReuseThreshold = options.ForwardSeekReuseThreshold;
+        speed = options.Speed > 0 ? options.Speed : 1d;
+    }
+
+    // ------------------------------------------------------------------ 后端要实现的三个动作
+
+    /// <summary>解码下一帧到 <paramref name="destination"/>（长度 = 帧字节数）。到末尾返回 false。</summary>
+    protected abstract bool TryDecodeFrame(byte[] destination, out TimeSpan time, out long index);
+
+    /// <summary>让下一帧从 <paramref name="position"/>（或其后最近的一帧）开始解码。</summary>
+    protected abstract void SeekCore(TimeSpan position);
+
+    /// <summary>回到开头（下一帧从第 0 帧开始）。</summary>
+    protected abstract void ResetCore();
+
+    /// <summary>worker 线程退出前调用：释放解码器（杀子进程 / 删临时文件等）。</summary>
+    protected virtual void ReleaseCore() { }
+
+    /// <summary>启动后台解码线程（派生类构造的最后一步调它）。</summary>
+    protected void StartWorker()
+    {
+        if (worker != null)
+            return;
+        worker = new Thread(WorkerLoop)
+        {
+            IsBackground = true,
+            Name = "VideoDecode",
+        };
+        worker.Start();
+    }
+
+    // ------------------------------------------------------------------ IVideo
+
+    public IVideoChannel Channel => channel;
+
+    public VideoInfo Info => info;
+
+    public TimeSpan Duration => info.Duration;
+
+    public TimeSpan Position
+    {
+        get => TimeSpan.FromTicks(Interlocked.Read(ref positionTicks));
+        set
+        {
+            TimeSpan target = value < TimeSpan.Zero ? TimeSpan.Zero : value;
+            if (info.HasKnownDuration && target > info.Duration)
+                target = info.Duration;
+
+            lock (gate)
+            {
+                if (disposed)
+                    return;
+                seekRequest = target;
+                resetRequested = false;
+                // Ended 时按「定位后停在暂停态」的语义切走，否则 Play 会因 Ended 直接 no-op
+                if (state == VideoPlayerState.Ended)
+                    state = VideoPlayerState.Paused;
+                Interlocked.Exchange(ref positionTicks, target.Ticks);
+                Monitor.PulseAll(gate);
+            }
+        }
+    }
+
+    public VideoPlayerState State
+    {
+        get
+        {
+            lock (gate)
+                return state;
+        }
+    }
+
+    public bool Loop
+    {
+        get
+        {
+            lock (gate)
+                return loop;
+        }
+        set
+        {
+            lock (gate)
+                loop = value;
+        }
+    }
+
+    public double Speed
+    {
+        get
+        {
+            lock (gate)
+                return speed;
+        }
+        set
+        {
+            if (value <= 0)
+                return;
+            lock (gate)
+                speed = value;
+        }
+    }
+
+    public IVideoFrame Current
+    {
+        [return: Borrow]
+        get => currentBorrow;
+    }
+
+    public long Version => Interlocked.Read(ref version);
+
+    [return: Owned]
+    public IVideoFrame GetFrame(TimeSpan time)
+    {
+        var req = new PendingGet(time);
+        lock (gate)
+        {
+            if (disposed)
+                return null;
+            // 一次只挂一个请求：后来的覆盖前一个（被覆盖的那个立刻拿到 null）
+            pendingGet?.Complete(null);
+            pendingGet = req;
+            Monitor.PulseAll(gate);
+        }
+
+        // 阻塞等结果（唯一会阻塞的 API）。超时返回 null，避免解码器卡死时调用方陪葬。
+        if (!req.Wait(TimeSpan.FromSeconds(30)))
+        {
+            lock (gate)
+            {
+                if (ReferenceEquals(pendingGet, req))
+                    pendingGet = null;
+            }
+        }
+        return req.Take();
+    }
+
+    public void Play()
+    {
+        lock (gate)
+        {
+            if (disposed)
+                return;
+            if (state == VideoPlayerState.Playing || state == VideoPlayerState.Ended)
+                return;
+            state = VideoPlayerState.Playing;
+            Monitor.PulseAll(gate);
+        }
+    }
+
+    public void Pause()
+    {
+        lock (gate)
+        {
+            if (state == VideoPlayerState.Playing)
+            {
+                state = VideoPlayerState.Paused;
+                Monitor.PulseAll(gate);
+            }
+        }
+    }
+
+    public void Stop()
+    {
+        lock (gate)
+        {
+            if (disposed)
+                return;
+            state = VideoPlayerState.Stopped;
+            resetRequested = true;
+            seekRequest = null;
+            Interlocked.Exchange(ref positionTicks, 0);
+            Monitor.PulseAll(gate);
+        }
+    }
+
+    public void Reset() => Stop();
+
+    public int PrefetchBehind
+    {
+        get
+        {
+            lock (gate)
+                return prefetchBehind;
+        }
+        set
+        {
+            lock (gate)
+                prefetchBehind = Math.Max(0, value);
+            Monitor.PulseAll(gate);
+        }
+    }
+
+    public int PrefetchAhead
+    {
+        get
+        {
+            lock (gate)
+                return prefetchAhead;
+        }
+        set
+        {
+            lock (gate)
+                prefetchAhead = Math.Max(0, value);
+            Monitor.PulseAll(gate);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+        {
+            if (disposed)
+                return;
+            disposed = true;
+            stopRequested = true;
+            pendingGet?.Complete(null);
+            pendingGet = null;
+            Monitor.PulseAll(gate);
+        }
+        // 不阻塞：解码器在 worker 线程退出前由 ReleaseCore 释放
+        GC.SuppressFinalize(this);
+    }
+
+    // ------------------------------------------------------------------ worker
+
+    private void WorkerLoop()
+    {
+        try
+        {
+            // 打开就解出首帧（停在 Stopped 也有画面）
+            ResetCore();
+            eof = false;
+            DecodeIntoWindow();
+            if (windowCount > 0)
+                SetCurrent(window[0]);
+            PrefetchAheadFrames();
+            TrimWindow();
+            if (autoPlay)
+            {
+                lock (gate)
+                    state = VideoPlayerState.Playing;
+            }
+
+            while (true)
+            {
+                bool doReset = false;
+                bool doSeek = false;
+                TimeSpan seekTo = default;
+                PendingGet get;
+                bool playing;
+                lock (gate)
+                {
+                    if (stopRequested)
+                        break;
+                    if (resetRequested)
+                    {
+                        resetRequested = false;
+                        doReset = true;
+                    }
+                    if (seekRequest.HasValue)
+                    {
+                        seekTo = seekRequest.Value;
+                        seekRequest = null;
+                        doSeek = true;
+                    }
+                    get = pendingGet;
+                    pendingGet = null;
+                    playing = state == VideoPlayerState.Playing;
+                }
+
+                if (doReset)
+                {
+                    SeekAndPublish(TimeSpan.Zero, forceRestart: true);
+                    continue;
+                }
+                if (doSeek)
+                {
+                    SeekAndPublish(seekTo, forceRestart: false);
+                    continue;
+                }
+                if (get != null)
+                {
+                    HandleGet(get);
+                    continue;
+                }
+                if (playing)
+                {
+                    PlayStep();
+                }
+                else
+                {
+                    PrefetchAheadFrames();
+                    TrimWindow();
+                    WaitIdle();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[Video] worker failed: {ex.Message}", foldKey: "Video.Worker");
+            lock (gate)
+            {
+                state = VideoPlayerState.Stopped;
+                Monitor.PulseAll(gate);
+            }
+        }
+        finally
+        {
+            lock (gate)
+            {
+                ClearWindow();
+                pendingGet?.Complete(null);
+                pendingGet = null;
+                Monitor.PulseAll(gate);
+            }
+            try
+            {
+                ReleaseCore();
+            }
+            catch
+            {
+                // 退出路径：忽略释放异常
+            }
+        }
+    }
+
+    private void WaitIdle()
+    {
+        lock (gate)
+        {
+            if (
+                !stopRequested
+                && state != VideoPlayerState.Playing
+                && seekRequest == null
+                && !resetRequested
+                && pendingGet == null
+            )
+                Monitor.Wait(gate, 50);
+        }
+    }
+
+    // ------------------------------------------------------------------ 预取窗口（只在 worker 线程上动）
+
+    [Mutable]
+    private void WindowAdd([Mutable] PooledVideoFrame frame)
+    {
+        if (windowCount == window.Length)
+        {
+            var bigger = new PooledVideoFrame[window.Length * 2];
+            Array.Copy(window, bigger, windowCount);
+            window = bigger;
+        }
+        window[windowCount++] = frame;
+    }
+
+    /// <summary>丢掉窗口里最旧的一帧（返回被丢掉的那一帧；调用方负责 Dispose）。</summary>
+    [Mutable]
+    private PooledVideoFrame WindowRemoveFirst()
+    {
+        if (windowCount == 0)
+            return null;
+        var first = window[0];
+        for (int i = 1; i < windowCount; i++)
+            window[i - 1] = window[i];
+        window[--windowCount] = null;
+        return first;
+    }
+
+    [Mutable]
+    private void WindowClear()
+    {
+        for (int i = 0; i < windowCount; i++)
+            window[i].Dispose();
+        Array.Clear(window, 0, windowCount);
+        windowCount = 0;
+    }
+
+    [Mutable]
+    private int WindowIndexOf([Mutable] PooledVideoFrame frame)
+    {
+        for (int i = 0; i < windowCount; i++)
+        {
+            if (ReferenceEquals(window[i], frame))
+                return i;
+        }
+        return -1;
+    }
+
+    // ------------------------------------------------------------------ 取帧 / 预取
+
+    /// <summary>解一帧放进窗口（不改当前帧）。</summary>
+    [Mutable]
+    private void DecodeIntoWindow()
+    {
+        byte[] buf = pool.Rent();
+        if (!TryDecodeFrame(buf, out var time, out var index))
+        {
+            pool.Return(buf);
+            eof = true;
+            return;
+        }
+        var frame = new PooledVideoFrame(new FrameBuffer(pool, buf), format, bitrate, time, index, owns: true);
+        WindowAdd(frame);
+    }
+
+    [Mutable]
+    private void SetCurrent([Mutable] PooledVideoFrame frame)
+    {
+        currentOwned = frame;
+        currentBorrow = frame.AsBorrow();
+        Interlocked.Exchange(ref positionTicks, frame.Position.Ticks);
+        Interlocked.Increment(ref version);
+    }
+
+    /// <summary>补满「当前帧之后」的预取帧数。</summary>
+    [Mutable]
+    private void PrefetchAheadFrames()
+    {
+        if (currentOwned == null)
+            return;
+        int ahead = CountAhead();
+        int want;
+        lock (gate)
+            want = prefetchAhead;
+        while (!eof && ahead < want)
+        {
+            int before = windowCount;
+            DecodeIntoWindow();
+            if (windowCount == before)
+                break;
+            if (window[windowCount - 1].Index > currentOwned.Index)
+                ahead++;
+        }
+    }
+
+    [Mutable]
+    private int CountAhead()
+    {
+        int ahead = 0;
+        for (int i = 0; i < windowCount; i++)
+        {
+            if (window[i].Index > currentOwned.Index)
+                ahead++;
+        }
+        return ahead;
+    }
+
+    /// <summary>丢掉离当前帧太远的旧帧（保留当前帧之前 <see cref="PrefetchBehind"/> 帧）。</summary>
+    [Mutable]
+    private void TrimWindow()
+    {
+        if (currentOwned == null)
+            return;
+        int ci = WindowIndexOf(currentOwned);
+        if (ci < 0)
+            return;
+        int keep;
+        lock (gate)
+            keep = prefetchBehind;
+        while (ci > keep)
+        {
+            var first = WindowRemoveFirst();
+            first?.Dispose();
+            ci--;
+        }
+    }
+
+    [Mutable]
+    private void ClearWindow()
+    {
+        WindowClear();
+        currentOwned = null;
+        currentBorrow = null;
+    }
+
+    // ------------------------------------------------------------------ 定位
+
+    /// <summary>
+    /// 定位并按需发布：命中窗口 → 不碰解码器；向前小范围 → 丢帧前进；
+    /// 其余 → 重启解码器。
+    /// </summary>
+    [Mutable]
+    private void SeekAndPublish(TimeSpan target, bool forceRestart)
+    {
+        if (target < TimeSpan.Zero)
+            target = TimeSpan.Zero;
+        if (info.HasKnownDuration && target > info.Duration)
+            target = info.Duration;
+
+        if (!forceRestart)
+        {
+            // 1) 目标在窗口覆盖范围内：直接换当前帧
+            if (TrySelectFromWindow(target))
+                return;
+
+            // 2) 向前小范围：丢帧前进，不重启解码器
+            if (!eof && windowCount > 0)
+            {
+                var last = window[windowCount - 1];
+                if (
+                    target >= last.Position
+                    && target - last.Position <= forwardReuseThreshold
+                    && SkipForwardTo(target)
+                )
+                    return;
+            }
+        }
+
+        // 3) 重启解码器
+        ClearWindow();
+        SeekCore(target);
+        eof = false;
+        DecodeIntoWindow();
+        if (windowCount > 0)
+            SetCurrent(window[0]);
+        PrefetchAheadFrames();
+        TrimWindow();
+    }
+
+    [Mutable]
+    private bool TrySelectFromWindow(TimeSpan target)
+    {
+        if (windowCount == 0)
+            return false;
+        if (target < window[0].Position)
+            return false;
+        if (target > window[windowCount - 1].Position + format.FrameDuration)
+            return false;
+
+        var pick = window[0];
+        for (int i = 0; i < windowCount; i++)
+        {
+            if (window[i].Position <= target)
+                pick = window[i];
+            else
+                break;
+        }
+        SetCurrent(pick);
+        PrefetchAheadFrames();
+        TrimWindow();
+        return true;
+    }
+
+    /// <summary>从「已解出的最后一帧」继续丢帧解码，直到覆盖 <paramref name="target"/>。</summary>
+    [Mutable]
+    private bool SkipForwardTo(TimeSpan target)
+    {
+        while (!eof)
+        {
+            var last = window[windowCount - 1];
+            if (last.Position >= target)
+            {
+                SetCurrent(last);
+                PrefetchAheadFrames();
+                TrimWindow();
+                return true;
+            }
+
+            long prevIndex = last.Index;
+            DecodeIntoWindow();
+            if (eof || windowCount == 0 || window[windowCount - 1].Index == prevIndex)
+                break;
+
+            // 丢帧过程中不要让窗口无限长：只留最近两帧（当前帧随后会换成最后一帧）
+            while (windowCount > 2 && !ReferenceEquals(window[0], currentOwned))
+            {
+                var first = WindowRemoveFirst();
+                first?.Dispose();
+            }
+        }
+
+        if (windowCount > 0 && window[windowCount - 1].Position >= target)
+        {
+            SetCurrent(window[windowCount - 1]);
+            PrefetchAheadFrames();
+            TrimWindow();
+            return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------ 播放推进
+
+    [Mutable]
+    private void PlayStep()
+    {
+        if (currentOwned == null)
+        {
+            SeekAndPublish(TimeSpan.Zero, forceRestart: true);
+            return;
+        }
+
+        // 下一帧：优先用预取好的
+        PooledVideoFrame next = null;
+        for (int i = 0; i < windowCount; i++)
+        {
+            if (window[i].Index > currentOwned.Index)
+            {
+                next = window[i];
+                break;
+            }
+        }
+        if (next == null && !eof)
+        {
+            int before = windowCount;
+            DecodeIntoWindow();
+            if (windowCount > before && window[windowCount - 1].Index > currentOwned.Index)
+                next = window[windowCount - 1];
+        }
+
+        if (next == null)
+        {
+            if (eof)
+            {
+                bool shouldLoop;
+                lock (gate)
+                {
+                    shouldLoop = loop;
+                    if (!shouldLoop && state == VideoPlayerState.Playing)
+                        state = VideoPlayerState.Ended;
+                }
+                if (shouldLoop)
+                    SeekAndPublish(TimeSpan.Zero, forceRestart: true);
+            }
+            return;
+        }
+
+        SetCurrent(next);
+        PrefetchAheadFrames();
+        TrimWindow();
+
+        double sp;
+        lock (gate)
+            sp = speed;
+        int sleep = (int)(format.FrameDuration.TotalMilliseconds / sp) - 1;
+        if (sleep > 0)
+        {
+            lock (gate)
+            {
+                if (
+                    !stopRequested
+                    && state == VideoPlayerState.Playing
+                    && seekRequest == null
+                    && !resetRequested
+                    && pendingGet == null
+                )
+                    Monitor.Wait(gate, sleep);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ GetFrame
+
+    [Mutable]
+    private void HandleGet(PendingGet req)
+    {
+        try
+        {
+            SeekAndPublish(req.Time, forceRestart: false);
+            PooledVideoFrame pick = null;
+            for (int i = 0; i < windowCount; i++)
+            {
+                if (window[i].Position <= req.Time)
+                    pick = window[i];
+                else
+                    break;
+            }
+            if (pick == null && windowCount > 0)
+                pick = window[0];
+            req.Complete(pick?.Share());
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[Video] GetFrame failed: {ex.Message}", foldKey: "Video.GetFrame");
+            req.Complete(null);
+        }
+    }
+
+    /// <summary>GetFrame 的一次请求（跨线程交付结果）。</summary>
+    private sealed class PendingGet
+    {
+        private readonly ManualResetEventSlim done = new(false);
+        private IVideoFrame result;
+        private int taken;
+
+        internal PendingGet(TimeSpan time)
+        {
+            Time = time;
+        }
+
+        internal TimeSpan Time { get; }
+
+        internal void Complete(IVideoFrame frame)
+        {
+            result = frame;
+            done.Set();
+        }
+
+        internal bool Wait(TimeSpan timeout) => done.Wait(timeout);
+
+        /// <summary>取走结果（所有权转交给调用方；重复调用返回 null）。</summary>
+        internal IVideoFrame Take()
+        {
+            if (Interlocked.Exchange(ref taken, 1) != 0)
+                return null;
+            return result;
+        }
+    }
+}

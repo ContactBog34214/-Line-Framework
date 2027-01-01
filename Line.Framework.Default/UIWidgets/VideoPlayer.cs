@@ -2,24 +2,24 @@ using System.Numerics;
 using Line.Framework.Graphics;
 using Line.Framework.Resource;
 using Line.Framework.Resource.Graphic;
-using Line.Framework.Resource.Video;
+using Line.Framework.Video;
 using Line.Framework.Types;
 using Line.Framework.UI;
 
 namespace Line.Framework.Default.UIWidgets;
 
 /// <summary>
-/// 基础视频控件：从资源管理器（或显式注入）取 <see cref="VideoHandle"/>，
-/// 每换一帧把 RGBA 像素上载进自建的 <see cref="ITexture"/> 并铺满控件。
+/// 基础视频控件：从资源管理器（或显式注入）取视频通道，创建 <see cref="IVideo"/> 播放实例，
+/// 每换一帧用 <see cref="VideoGraphicsExtensions"/>（<c>ToTexture</c>）把帧上载进自建纹理并铺满控件。
 /// <para>
-/// 生命周期：<see cref="VideoId"/> 指向资源管理器里的 <c>RVideo</c>；控件持有租约
-/// （防止自动回收），内容缓存按 <see cref="VideoHandle.FrameVersion"/> 变化重建——
-/// 每换一帧重画顶点并上传像素；帧不变走缓存，开销为零。
+/// 生命周期：<see cref="VideoId"/> 指向资源管理器里的 <c>RVideo</c>（句柄是 <see cref="IVideoChannel"/>）；
+/// 控件持有租约（防止自动回收），内容缓存按 <see cref="IVideo.Version"/> 变化重建 ——
+/// 每换一帧重画顶点并上载像素；帧不变走缓存，开销为零。
 /// </para>
 /// <para>
-/// 纹理是控件<b>自建</b>的（构造时传入设备与 UI 资源布局）：创建与上载都在渲染线程
-/// 的 <see cref="BuildContent"/> 里完成（SDL3 要求 GPU 调用与设备同线程）。
-/// 解码由 <see cref="VideoHandle"/> 的后台线程负责，控件只消费已发布的帧。
+/// 纹理是控件<b>自建</b>的（构造时传入设备与 UI 资源布局）：创建与上载都在渲染线程的
+/// <see cref="BuildContent"/> 里完成（SDL3 要求 GPU 调用与设备同线程）。
+/// 解码由 <see cref="IVideo"/> 的后台线程负责，控件只消费已发布的当前帧。
 /// </para>
 /// </summary>
 public class VideoPlayer : UIContainer
@@ -51,7 +51,7 @@ public class VideoPlayer : UIContainer
 
     private string _videoId = "";
 
-    /// <summary>视频资源 ID（资源管理器里的 "Video" 类型）。改动会重置租约与缓存。</summary>
+    /// <summary>视频资源 ID（资源管理器里的 "Video" 类型）。改动会重置租约与实例。</summary>
     public string VideoId
     {
         get => _videoId;
@@ -61,10 +61,9 @@ public class VideoPlayer : UIContainer
                 return;
             _videoId = value ?? "";
             ReleaseLease();
+            ReleaseInstance();
             DisposeTexture();
-            _handle = null;
             _lastFrameVersion = -1;
-            autoPlayed = false;
             InvalidateContent();
         }
     }
@@ -77,8 +76,10 @@ public class VideoPlayer : UIContainer
 
     private IResourceLease _lease;
     private IResourceProvider _leaseProvider;
-    private VideoHandle _handle;
+    private IVideo _video;
+    private IVideoChannel _channel;
     private long _lastFrameVersion = -1;
+    private long _seenVersion = -1;
 
     // 自建纹理与资源集（首帧解出后按帧尺寸创建；换分辨率时重建）
     private ITexture texture;
@@ -87,33 +88,43 @@ public class VideoPlayer : UIContainer
     private int texHeight;
 
     /// <summary>诊断日志去重。</summary>
-    private bool _reportedFirstFrame;
     private bool _reportedError;
-    private bool _reportedNoHandle;
+    private bool _reportedFirstFrame;
     private bool _reportedTexError;
 
-    /// <summary>当前视频句柄（<see cref="VideoId"/> 有效且已装载后非空）；播放控制用它。</summary>
-    public VideoHandle Handle => _handle;
+    /// <summary>当前播放实例（通道就绪后非空）。</summary>
+    public IVideo Video => _video;
 
     /// <summary>
-    /// 句柄首次就绪时自动开始播放（默认 false）。
-    /// <para>Init 时立即 <c>Play()</c> 是无效的（句柄尚未生成），用它实现「装载完就播」。</para>
+    /// 实例首次就绪时自动开始播放（默认 false）。
+    /// <para>Init 时立即 <c>Play()</c> 是无效的（实例尚未创建），用它实现「装载完就播」。</para>
     /// </summary>
     public bool AutoPlay { get; set; }
 
-    private bool autoPlayed;
+    /// <summary>循环播放（建实例时生效）。</summary>
+    public bool Loop { get; set; }
 
-    /// <summary>便捷播放控制（句柄未就绪时是 no-op）。</summary>
-    public void Play() => _handle?.Play();
+    /// <summary>当前帧之后预解码几帧（建实例时生效）。</summary>
+    public int PrefetchAhead { get; set; } = 2;
+
+    /// <summary>当前帧之前保留几帧（建实例时生效）。</summary>
+    public int PrefetchBehind { get; set; } = 1;
+
+    /// <summary>便捷播放控制（实例未就绪时是 no-op）。</summary>
+    public void Play() => _video?.Play();
 
     /// <summary>便捷暂停。</summary>
-    public void Pause() => _handle?.Pause();
+    public void Pause() => _video?.Pause();
 
     /// <summary>便捷停止（回到第 0 帧）。</summary>
-    public void Stop() => _handle?.Stop();
+    public void Stop() => _video?.Stop();
 
-    /// <summary>便捷定位（返回是否成功；句柄未就绪时 false）。</summary>
-    public bool Seek(TimeSpan position) => _handle?.Seek(position) ?? false;
+    /// <summary>便捷定位（立即返回；真正的定位在解码线程上做）。</summary>
+    public void Seek(TimeSpan position)
+    {
+        if (_video != null)
+            _video.Position = position;
+    }
 
     /// <inheritdoc/>
     /// <remarks>视频帧铺到控件矩形，重画即矢量缩放。</remarks>
@@ -125,6 +136,7 @@ public class VideoPlayer : UIContainer
         if (string.IsNullOrEmpty(_videoId))
         {
             ReleaseLease();
+            ReleaseInstance();
             DisposeTexture();
             writer.Quad(Vector2.Zero, size, BackgroundColor.Value);
             return;
@@ -141,93 +153,81 @@ public class VideoPlayer : UIContainer
 
         writer.Quad(Vector2.Zero, size, BackgroundColor.Value);
 
-        VideoHandle handle;
-        try
+        if (_video == null)
         {
-            // 不阻塞渲染线程：任务未完成（资源还在装载）时本帧跳过、下一帧重试
-            var task = provider.GetResource<VideoHandle>(_videoId);
-            if (!task.IsCompleted)
+            IVideoChannel channel;
+            try
             {
+                // 不阻塞渲染线程：任务未完成（资源还在装载）时本帧跳过、下一帧重试
+                var task = provider.GetResource<IVideoChannel>(_videoId);
+                if (!task.IsCompleted)
+                {
+                    ContentIncomplete = true;
+                    return;
+                }
+                // 通道归资源管理器所有（控件持有租约保活），不是从 Task 那里转移所有权；
+                // 分析器会把 Task.Result 当成「借用自 task」，所以下面的保存/使用都关掉 TAL009。
+#pragma warning disable TAL009
+                channel = task.Result;
+            }
+            catch (Exception ex)
+            {
+                if (!_reportedError)
+                {
+                    _reportedError = true;
+                    Log.Error($"[VideoPlayer] '{Name}' failed to get resource '{_videoId}': {ex.Message}");
+                }
                 ContentIncomplete = true;
                 return;
             }
-            handle = task.Result;
-        }
-        catch (Exception ex)
-        {
-            if (!_reportedError)
+
+            if (channel == null)
             {
-                _reportedError = true;
-                Log.Error($"[VideoPlayer] '{Name}' failed to get resource '{_videoId}': {ex.Message}");
+                // 资源登记了但还没 Load（通道未打开）：下一帧重试
+                ContentIncomplete = true;
+                return;
             }
+
+            _channel = channel;
+            _video = channel.CreateVideo(
+                new VideoInstanceOptions
+                {
+                    AutoPlay = AutoPlay,
+                    Loop = Loop,
+                    PrefetchAhead = PrefetchAhead,
+                    PrefetchBehind = PrefetchBehind,
+                }
+            );
+#pragma warning restore TAL009
+        }
+
+        // 当前帧（借用：不要 Dispose）；尚未解出首帧时下一帧重试
+        var frame = _video.Current;
+        if (frame == null)
+        {
             ContentIncomplete = true;
             return;
         }
 
-        if (handle == null)
-        {
-            // 资源登记了但还没 Load（解码器未打开）：下一帧重试
-            ContentIncomplete = true;
-            return;
-        }
-
-        _reportedError = false;
-        _handle = handle;
-
-        // AutoPlay：句柄首次就绪且资源从未播过时自动开始（ Init 时立即 Play 是无效的，
-        // 那时句柄还是 null）
-        if (AutoPlay && !autoPlayed)
-        {
-            autoPlayed = true;
-            handle.Play();
-        }
-
-        // 一次原子读取「帧 + 版本号」快照（两者永远一致，不会出现新版本配旧帧）
-        var snap = handle.Snapshot;
-        if (snap?.Frame == null)
-        {
-            // 尚未解出首帧（后台线程正在打开解码器）：下一帧重试，不阻塞渲染线程
-            ContentIncomplete = true;
-            return;
-        }
-
-        var frame = snap.Frame;
-        long version = snap.Version;
+        long version = _video.Version;
         if (version != _lastFrameVersion)
         {
-            if (!EnsureTexture(frame.Width, frame.Height))
+            bool uploaded = UploadFrame(frame);
+            if (uploaded)
             {
-                // 纹理还没建起来（设备/布局未就绪、CreateTexture 抛异常）：
-                // 必须置 ContentIncomplete，否则这一帧的结果会被缓存住，
-                // 而 OnComposing 只在帧版本变化时才让缓存失效 ——
-                // 视频停在暂停/停止态（帧版本不变）时就再也不重试，画面一直黑屏。
-                ContentIncomplete = true;
+                _lastFrameVersion = version;
+                if (!_reportedFirstFrame)
+                {
+                    _reportedFirstFrame = true;
+                    Log.Info($"[VideoPlayer] '{Name}' 首帧已上载 {frame.Width}x{frame.Height}。");
+                }
             }
             else
             {
-                try
-                {
-                    texture.Update(frame.Pixels);
-                    // ITexture.Update 的契约是「只在调用期间读 source」（实现会先拷进自己的
-                    // 暂存/传输缓冲，两个后端都是同步 CPU 拷贝），所以返回后就能把像素缓冲
-                    // 还给解码线程复用，不存在 GPU 还没读就被新帧覆写的风险。
-                    handle.ReleaseFrame(snap);
-                    _lastFrameVersion = version; // 成功上载后才记版本：失败/未就绪时下一帧会重试
-                    if (!_reportedFirstFrame)
-                    {
-                        _reportedFirstFrame = true;
-                        Log.Info($"[VideoPlayer] '{Name}' 首帧已上载 {frame.Width}x{frame.Height}。");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    if (!_reportedTexError)
-                    {
-                        _reportedTexError = true;
-                        Log.Error($"[VideoPlayer] '{Name}' texture update failed: {ex.Message}");
-                    }
-                    ContentIncomplete = true;
-                }
+                // 纹理没建起来/上传失败：必须置 ContentIncomplete，否则这一帧的结果会被缓存住，
+                // 而 OnComposing 只在帧版本变化时才让缓存失效 —— 视频停在暂停/停止态
+                //（帧版本不变）时就再也不重试，画面一直黑屏。
+                ContentIncomplete = true;
             }
         }
 
@@ -235,11 +235,8 @@ public class VideoPlayer : UIContainer
             writer.Quad(Vector2.Zero, size, Color.Value, resourceSet);
     }
 
-    /// <summary>
-    /// 确保自建纹理与资源集与帧尺寸匹配（尺寸变化时重建；创建/释放都在渲染线程）。
-    /// 返回纹理是否可用。
-    /// </summary>
-    private bool EnsureTexture(int width, int height)
+    /// <summary>把帧上载进自建纹理（必要时重建纹理/资源集）。失败返回 false。</summary>
+    private bool UploadFrame(IVideoFrame frame)
     {
         var dev = device ?? GraphicsDevice;
         var lay = layout ?? GraphicsLayout;
@@ -250,39 +247,40 @@ public class VideoPlayer : UIContainer
                 _reportedTexError = true;
                 Log.Error(
                     "[VideoPlayer] no GPU device/layout for video texture "
-                    + "(pass them to the constructor or set VideoPlayer.GraphicsDevice/GraphicsLayout)."
+                        + "(pass them to the constructor or set VideoPlayer.GraphicsDevice/GraphicsLayout)."
                 );
             }
             return false;
         }
-        if (texture != null && texWidth == width && texHeight == height)
-            return true;
 
-        DisposeTexture();
         try
         {
-            texWidth = width;
-            texHeight = height;
-            texture = dev.ResourceFactory.CreateTexture(
-                new TextureCreateInfo
-                {
-                    Width = (uint)width,
-                    Height = (uint)height,
-                    Format = PixelFormat.R8G8B8A8UNorm,
-                    Usage = TextureUsage.Sampled,
-                    MipLevels = 1,
-                    ArrayLayers = 1,
-                }
-            );
-            resourceSet = dev.ResourceFactory.CreateResourceSet(
-                new() { Layout = lay, Texture = texture }
-            );
+            bool needNewSet = texture == null || texWidth != frame.Width || texHeight != frame.Height;
+            var old = texture;
+            // reuse：尺寸/格式匹配时直接在原纹理上更新（不重建）
+            texture = frame.ToTexture(dev, texture);
+            if (needNewSet)
+            {
+                if (resourceSet != null)
+                    dev.DisposeWhenIdle(resourceSet);
+                resourceSet = dev.ResourceFactory.CreateResourceSet(
+                    new() { Layout = lay, Texture = texture }
+                );
+                texWidth = frame.Width;
+                texHeight = frame.Height;
+                if (old != null && !ReferenceEquals(old, texture))
+                    dev.DisposeWhenIdle(old);
+            }
             _reportedTexError = false;
             return true;
         }
         catch (Exception ex)
         {
-            Log.Error($"[VideoPlayer] '{Name}' failed to create video texture {width}x{height}: {ex.Message}");
+            if (!_reportedTexError)
+            {
+                _reportedTexError = true;
+                Log.Error($"[VideoPlayer] '{Name}' texture upload failed: {ex.Message}");
+            }
             DisposeTexture();
             return false;
         }
@@ -343,23 +341,30 @@ public class VideoPlayer : UIContainer
         _leaseProvider = null;
     }
 
-    /// <summary>上一帧见到的视频帧版本（用于每帧比较：新帧到来时让内容缓存失效、重画并上传）。</summary>
-    private long _seenVersion = -1;
+    private void ReleaseInstance()
+    {
+        _video?.Dispose();
+        _video = null;
+        _channel = null;
+        _lastFrameVersion = -1;
+        _seenVersion = -1;
+        _reportedFirstFrame = false;
+    }
 
     /// <summary>
     /// 每帧 Compose 前调用（UIContainer.OnComposing）：检查是否有新帧。
     /// <para>
-    /// <b>关键</b>：UIWidget 的内容是按 <see cref="UIWidget.ContentVersion"/> 缓存的，
+    /// <b>关键</b>：内容是按 <see cref="UIWidget.ContentVersion"/> 缓存的，
     /// 只在版本变化时才调用 <see cref="BuildContent"/>。视频帧由后台线程不断更新，
     /// 所以必须在这里「发现新帧 → <c>InvalidateContent()</c>」，否则画面会停在第一帧。
     /// </para>
     /// </summary>
     protected override void OnComposing(Vector2 size, float scale)
     {
-        var handle = _handle;
-        if (handle == null)
+        var video = _video;
+        if (video == null)
             return;
-        long version = handle.FrameVersion;
+        long version = video.Version;
         if (version != _seenVersion)
         {
             _seenVersion = version;
@@ -371,13 +376,8 @@ public class VideoPlayer : UIContainer
     protected override void OnDetached()
     {
         ReleaseLease();
+        ReleaseInstance();
         DisposeTexture();
-        // 重新附加后要能重画首帧：清掉帧版本与句柄缓存，并让 AutoPlay 重新生效
-        _handle = null;
-        _lastFrameVersion = -1;
-        _seenVersion = -1;
-        autoPlayed = false;
-        _reportedFirstFrame = false;
         base.OnDetached();
     }
 }

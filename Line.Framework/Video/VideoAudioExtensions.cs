@@ -1,0 +1,50 @@
+using Line.Framework.Audio;
+
+namespace Line.Framework.Video;
+
+/// <summary>
+/// 视频 → 音频的桥接扩展（依赖方向：<b>Video 认识 Audio</b>，Audio 不认识 Video）。
+/// <para>
+/// 视频通道里的音频轨已经是解码好的 PCM（float32 交错），直接交给音频系统即可，
+/// 不需要再解一次码。
+/// </para>
+/// </summary>
+public static class VideoAudioExtensions
+{
+    /// <summary>
+    /// 用视频通道的音频轨创建音频 <see cref="IAudioChannel"/>（等价于
+    /// <c>system.CreateChannel(channel.OpenAudioStream(), AudioFormat, AudioChannelCount, AudioSampleRate)</c>）。
+    /// </summary>
+    /// <exception cref="InvalidOperationException">通道没有音频轨。</exception>
+    public static IAudioChannel CreateAudioChannel(this IVideoChannel channel, IAudioSystem system)
+    {
+        ArgumentNullException.ThrowIfNull(channel);
+        ArgumentNullException.ThrowIfNull(system);
+        if (!channel.HasAudio)
+            throw new InvalidOperationException("该视频没有音频轨（HasAudio = false）。");
+
+        Stream pcm = channel.OpenAudioStream();
+        try
+        {
+            return system.CreateChannel(
+                pcm,
+                channel.AudioFormat,
+                channel.AudioChannelCount,
+                channel.AudioSampleRate
+            );
+        }
+        catch
+        {
+            // 创建失败：流的所有权还没交接出去，自己收尾
+            pcm.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>用视频实例所在通道的音频轨创建音频 <see cref="IAudioChannel"/>。</summary>
+    public static IAudioChannel CreateAudioChannel(this IVideo video, IAudioSystem system)
+    {
+        ArgumentNullException.ThrowIfNull(video);
+        return video.Channel.CreateAudioChannel(system);
+    }
+}

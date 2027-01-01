@@ -1,0 +1,78 @@
+using TedToolkit.Annotations.Lifetime;
+
+namespace Line.Framework.Video;
+
+/// <summary>
+/// 视频播放实例：时间轴 + 当前帧 + 预取 + 播放控制（相当于音频的 <c>IAudio</c>）。
+/// <para>
+/// <b>线程模型</b>：解码只发生在实例内部的后台解码线程上；
+/// <see cref="Play"/> / <see cref="Pause"/> / <see cref="Stop"/> /
+/// <see cref="Position"/> 的 setter 都只是投递命令 + 唤醒，<b>立即返回</b>（不卡渲染线程）。
+/// <see cref="GetFrame"/> 是唯一会阻塞的 API（它明确要结果）。
+/// </para>
+/// <para>
+/// <b>预取</b>：解码线程会在 <see cref="Position"/> 前后各保留若干帧
+/// （<see cref="PrefetchBehind"/> / <see cref="PrefetchAhead"/>），
+/// 播放推进与读取 <see cref="Current"/> 都直接命中缓存。
+/// </para>
+/// </summary>
+public interface IVideo : IDisposable
+{
+    /// <summary>所属通道。</summary>
+    IVideoChannel Channel { get; }
+
+    /// <summary>元数据。</summary>
+    VideoInfo Info { get; }
+
+    /// <summary>总时长；未知为负值。</summary>
+    TimeSpan Duration { get; }
+
+    /// <summary>
+    /// 当前时间轴位置。setter 只是<b>请求</b>定位（立即返回，由解码线程完成，
+    /// 完成后 <see cref="Current"/> 才会换成目标帧）。
+    /// </summary>
+    TimeSpan Position { get; set; }
+
+    /// <summary>播放状态。</summary>
+    VideoPlayerState State { get; }
+
+    /// <summary>是否循环播放。</summary>
+    bool Loop { get; set; }
+
+    /// <summary>推进倍率（&gt;0，1 = 原速）。</summary>
+    double Speed { get; set; }
+
+    /// <summary>
+    /// 当前帧（<b>借用</b>：不要 Dispose；在当前帧还留在预取窗口里时有效）。
+    /// 尚未解出任何帧时为 <c>null</c>。
+    /// </summary>
+    IVideoFrame Current { [return: Borrow] get; }
+
+    /// <summary>换帧序号：每换一帧 +1（控件用它判断「换帧了」，比比较像素便宜）。</summary>
+    long Version { get; }
+
+    /// <summary>
+    /// 取指定时间的帧（<b>自有</b>：用完 <c>Dispose()</c> 归还缓冲）。
+    /// <para>命中预取窗口时立即返回；否则先定位到该时间再解码。取不到返回 <c>null</c>。</para>
+    /// </summary>
+    [return: Owned]
+    IVideoFrame GetFrame(TimeSpan time);
+
+    /// <summary>开始播放（已在播/已播完时是 no-op：播完请先设 <see cref="Position"/>）。立即返回。</summary>
+    void Play();
+
+    /// <summary>暂停（保持当前帧）。立即返回。</summary>
+    void Pause();
+
+    /// <summary>停止：回到开头并停在 Stopped。立即返回。</summary>
+    void Stop();
+
+    /// <summary>回到开头（等效 <see cref="Stop"/>）。</summary>
+    void Reset();
+
+    /// <summary>当前帧之前保留几帧（热更新；越小越省内存）。</summary>
+    int PrefetchBehind { get; set; }
+
+    /// <summary>当前帧之后预解码几帧（热更新）。</summary>
+    int PrefetchAhead { get; set; }
+}

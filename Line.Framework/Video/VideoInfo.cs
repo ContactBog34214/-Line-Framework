@@ -1,16 +1,28 @@
+using TedToolkit.Annotations.Const;
+
 namespace Line.Framework.Video;
 
-/// <summary>视频流的基本信息（解码器打开后给出；未知量用负值或 0 表示）。</summary>
+/// <summary>
+/// 视频元数据（通道上可读；未知量用 0 / 负值表示）。
+/// <para>不可变值对象。</para>
+/// </summary>
+[Const(ConstDepth.DEPTH0_OR_GREATER)]
 public sealed class VideoInfo
 {
+    /// <summary>帧格式（宽高 / 像素格式 / 帧率）。</summary>
+    public VideoFormat Format { get; init; } = new();
+
     /// <summary>帧宽（像素）。</summary>
-    public int Width { get; init; }
+    public int Width => Format.Width;
 
     /// <summary>帧高（像素）。</summary>
-    public int Height { get; init; }
+    public int Height => Format.Height;
+
+    /// <summary>像素格式。</summary>
+    public VideoPixelFormat PixelFormat => Format.PixelFormat;
 
     /// <summary>帧率（帧/秒）；未知时为 0。</summary>
-    public double FrameRate { get; init; }
+    public double FrameRate => Format.FrameRate;
 
     /// <summary>总时长；未知时为负值。</summary>
     public TimeSpan Duration { get; init; } = TimeSpan.FromSeconds(-1);
@@ -18,12 +30,24 @@ public sealed class VideoInfo
     /// <summary>总帧数；未知时为 -1。</summary>
     public long FrameCount { get; init; } = -1;
 
-    /// <summary>输出像素格式（固定为交错 RGBA8，每像素 4 字节）。</summary>
-    public string PixelFormat => "RGBA32";
+    /// <summary>源码率（bps）；未知时为 0。</summary>
+    public long Bitrate { get; init; }
+
+    /// <summary>容器/封装名（如 <c>mp4</c> / <c>matroska,webm</c>）；未知时为 null。</summary>
+    public string Container { get; init; }
+
+    /// <summary>是否带音频轨。</summary>
+    public bool HasAudio { get; init; }
+
+    /// <summary>音频轨声道数（无音频为 0）。</summary>
+    public int AudioChannels { get; init; }
+
+    /// <summary>音频轨采样率（Hz；无音频为 0）。</summary>
+    public int AudioSampleRate { get; init; }
 
     /// <summary>时长是否已知。</summary>
     public bool HasKnownDuration => Duration >= TimeSpan.Zero;
 
-    /// <summary>每帧字节数（Width * Height * 4）。</summary>
-    public int FrameBytes => Width * Height * 4;
+    /// <summary>每帧字节数。</summary>
+    public int FrameBytes => Format.FrameBytes;
 }

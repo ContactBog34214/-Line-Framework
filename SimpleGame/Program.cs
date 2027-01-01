@@ -11,6 +11,7 @@ using Line.Framework.Default.App.Modules.Audio;
 using Line.Framework.Default.App.Modules.Video;
 using Line.Framework.Default.Audio;
 using Line.Framework.Resource.Video;
+using Line.Framework.Video;
 using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Default.App.Modules.IO;
 using Line.Framework.Default.App.Modules.Resource;
@@ -1719,23 +1720,23 @@ void main()
                 10,
                 () =>
                 {
-                    var h = videoPlayer.Handle;
-                    if (h == null)
+                    var v = videoPlayer.Video;
+                    if (v == null)
                         return;
-                    if (h.State == VideoPlayerState.Playing)
-                        h.Pause();
-                    else if (h.State == VideoPlayerState.Ended)
+                    if (v.State == VideoPlayerState.Playing)
+                        v.Pause();
+                    else if (v.State == VideoPlayerState.Ended)
                     {
-                        h.Reset();
-                        h.Play();
+                        v.Position = TimeSpan.Zero; // Ended 后要先定位（Play 会 no-op）
+                        v.Play();
                     }
                     else
-                        h.Play();
+                        v.Play();
                 }
             );
-            MakeVideoButton("停止", 102, () => videoPlayer.Handle?.Stop());
-            MakeVideoButton("回开头", 194, () => videoPlayer.Handle?.Seek(TimeSpan.Zero));
-            MakeVideoButton("跳到 1.5s", 286, () => videoPlayer.Handle?.Seek(TimeSpan.FromSeconds(1.5)));
+            MakeVideoButton("停止", 102, () => videoPlayer.Video?.Stop());
+            MakeVideoButton("回开头", 194, () => videoPlayer.Video?.Position = TimeSpan.Zero);
+            MakeVideoButton("跳到 1.5s", 286, () => videoPlayer.Video?.Position = TimeSpan.FromSeconds(1.5));
 
             // 每帧刷新状态文本（渲染线程 OnComposing 通道；只写字符串，安全）
             var videoTicker = new VideoStateTicker(videoStateText, videoPlayer);
@@ -2620,7 +2621,7 @@ void main()
 }
 
 /// <summary>
-/// 视频状态条：每帧从 <see cref="VideoHandle"/> 读状态并刷新文本（渲染线程 OnComposing）。
+/// 视频状态条：每帧从 <see cref="IVideo"/> 读状态并刷新文本（渲染线程 OnComposing）。
 /// </summary>
 internal sealed class VideoStateTicker : UIContainer
 {
@@ -2639,16 +2640,16 @@ internal sealed class VideoStateTicker : UIContainer
 
     protected override void OnComposing(Vector2 size, float scale)
     {
-        var h = player.Handle;
-        var info = h?.Info;
-        if (h == null || info == null)
+        var video = player.Video;
+        var info = video?.Info;
+        if (video == null || info == null)
         {
             text.Text = "（视频资源加载中…）";
             return;
         }
         text.Text =
-            $"状态 {h.State}  位置 {h.Position.TotalSeconds:0.00}s / "
+            $"状态 {video.State}  位置 {video.Position.TotalSeconds:0.00}s / "
             + $"{(info.HasKnownDuration ? $"{info.Duration.TotalSeconds:0.00}s" : "?")}  "
-            + $"帧率 {info.FrameRate:0.#}  尺寸 {info.Width}x{info.Height}";
+            + $"帧率 {info.FrameRate:0.#}  尺寸 {info.Width}x{info.Height}  码率 {info.Bitrate / 1000}k";
     }
 }
