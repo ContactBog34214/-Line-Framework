@@ -6,10 +6,15 @@ model = "deepseek/deepseek-flash"
 model_weak = "deepseek/deepseek-flash"
 fallback_models = []
 response_language = "zh-CN"
+# DeepSeek flash 默认 medium 推理强度 + 长 PR 上下文时容易把输出额度耗在推理上，
+# 导致空内容截断（Empty content, finish_reason: length）；调低推理强度
+reasoning_effort = "low"
 
 [pr_reviewer]
 # 每次评审最多给几条发现（默认 5，这里放宽一点）
 num_max_findings = 8
+# 历史发现状态只带少量上下文（默认 8000 字符），减小长 PR 复审的提示词体积
+max_previous_findings_chars = 2000
 # 仓库没有测试工程（测试基建不在本期路线图），不要求补充测试
 require_tests_review = false
 extra_instructions = """
