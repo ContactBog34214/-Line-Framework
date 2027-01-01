@@ -22,6 +22,7 @@ public sealed class MidiInputDevice : IDisposable
     private readonly Lock stateLock = new();
     private readonly Lock stopLock = new(); // 串行化 Stop/Dispose 的取消与释放流程
     private Thread cleanupDone; // 已执行过 取消/关流 清理流程的线程（避免并发 Stop 重复触发）
+    private int streamDisposed; // 0/1：自有流只释放一次（StopCore 与 Dispose 共用）
     private Thread thread;
     private readonly MidiStreamParser parser = new();
 
@@ -139,11 +140,7 @@ public sealed class MidiInputDevice : IDisposable
         // 流属于调用方，不能擅自 Dispose）；不拥有流时线程保持后台阻塞，等流自然有数据/EOF 退出。
         if (OwnsStream)
         {
-            try
-            {
-                stream.Dispose();
-            }
-            catch { }
+            DisposeOwnedStream();
             t.Join(500);
         }
         // 只有线程确实退出才清空 thread；仍在阻塞时保留引用，Start 会因 IsAlive 拒绝再起
@@ -159,8 +156,13 @@ public sealed class MidiInputDevice : IDisposable
     /// SDL 初始化/模块启动后由 InputModule 调用：把 MIDI 事件时间基准对齐到当前 SDL_GetTicks()，
     /// 使 MIDI 与 SDL 外设事件时间可比较（未调用时基准为 Environment.TickCount64）。
     /// </summary>
+    private static int timeBaseSynced;
+
     internal static void SyncTimeBaseToSdl()
     {
+        // 只同步一次：重复初始化/重新映射会让时间基准跳变甚至倒退
+        if (Interlocked.CompareExchange(ref timeBaseSynced, 1, 0) != 0)
+            return;
         try
         {
             ulong ticks = SDL3.SDL.GetTicks();
@@ -295,8 +297,20 @@ public sealed class MidiInputDevice : IDisposable
             return;
         Stop();
         if (OwnsStream)
+            DisposeOwnedStream();
+    }
+
+    /// <summary>只释放一次自有流（StopCore 与 Dispose 可能并发触发）。</summary>
+    private void DisposeOwnedStream()
+    {
+        if (!OwnsStream)
+            return;
+        if (Interlocked.Exchange(ref streamDisposed, 1) != 0)
+            return;
+        try
         {
-            try { stream.Dispose(); } catch { }
+            stream.Dispose();
         }
+        catch { }
     }
 }

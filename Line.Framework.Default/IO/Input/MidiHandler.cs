@@ -32,14 +32,20 @@ public sealed class MidiHandler : InputHandler
             return false;
         lock (FrameworkSync.Gate)
             last = m;
-        try
+        if (Received != null)
         {
-            Received?.Invoke(m);
-        }
-        catch (Exception ex)
-        {
-            // 订阅者异常隔离：不能让它把事件泵/后续处理器打断
-            Log.Error($"[m handler] subscriber failed: {ex.Message}", foldKey: "MidiHandler.Received");
+            // 逐订阅者隔离：一个订阅者抛异常不影响其余订阅者收到该事件
+            foreach (var handler in Received.GetInvocationList())
+            {
+                try
+                {
+                    ((Action<MidiEvent>)handler)(m);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"[m handler] subscriber failed: {ex.Message}", foldKey: "Received.Subscriber");
+                }
+            }
         }
         return true;
     }

@@ -17,11 +17,33 @@ internal static class SDL3DeviceTracker
     // 也不会在 CloseAll 清空字典后偷偷打开一个没人关闭的句柄（泄漏）。
     private static bool accepting = true;
 
-    /// <summary>模块重新初始化时恢复接受打开请求（配合 <see cref="CloseAll"/> 使用）。</summary>
+    /// <summary>
+    /// 模块重新初始化时恢复接受打开请求，并主动枚举当前已连接的设备重新打开句柄
+    /// （子系统已被其他模块初始化过时，SDL 不会重新发 Added 事件，不枚举会漏掉已连接设备）。
+    /// </summary>
     public static void Enable()
     {
         lock (Gate)
             accepting = true;
+        try
+        {
+            var joysticks = SDL.GetJoysticks(out int joystickCount);
+            if (joysticks != null)
+            {
+                for (int i = 0; i < joystickCount && i < joysticks.Length; i++)
+                    OpenJoystick(joysticks[i]);
+            }
+            var pads = SDL.GetGamepads(out int padCount);
+            if (pads != null)
+            {
+                for (int i = 0; i < padCount && i < pads.Length; i++)
+                    OpenGamepad(pads[i]);
+            }
+        }
+        catch
+        {
+            // 枚举失败不影响后续热插拔事件
+        }
     }
 
     public static bool OpenGamepad(uint which)

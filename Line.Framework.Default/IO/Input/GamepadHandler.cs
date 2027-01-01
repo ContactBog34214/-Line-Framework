@@ -65,14 +65,20 @@ public sealed class GamepadHandler : InputHandler
             }
         }
 
-        try
+        if (Changed != null)
         {
-            Changed?.Invoke(g);
-        }
-        catch (Exception ex)
-        {
-            // 订阅者异常隔离：不能让它把事件泵/后续处理器打断
-            Log.Error($"[g handler] subscriber failed: {ex.Message}", foldKey: "GamepadHandler.Changed");
+            // 逐订阅者隔离：一个订阅者抛异常不影响其余订阅者收到该事件
+            foreach (var handler in Changed.GetInvocationList())
+            {
+                try
+                {
+                    ((Action<GamepadEvent>)handler)(g);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"[g handler] subscriber failed: {ex.Message}", foldKey: "Changed.Subscriber");
+                }
+            }
         }
         return true;
     }
