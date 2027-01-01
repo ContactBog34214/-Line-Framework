@@ -338,6 +338,38 @@ public abstract class UIWidget : IDisposable
         local.X >= 0f && local.Y >= 0f && local.X < size.X && local.Y < size.Y;
 
     /// <summary>
+    /// 屏幕坐标处的<b>最上层命中控件是不是自己</b>（被别的控件盖住时为 false）。
+    /// <para>
+    /// <see cref="HitTestLocal"/> 只回答「点在不在我的矩形里」，不看遮挡 ——
+    /// 事件驱动的控件（按钮、输入框）如果只判它，被上层控件盖住时照样会响应点击。
+    /// 这里走容器的命中测试（逆层次顺序 → 最上层优先），跟焦点系统同一套规则。
+    /// </para>
+    /// <para>只用已有布局快照，不触发布局重建，可以在输入回调线程上调用。</para>
+    /// </summary>
+    public bool IsTopmostAt(Vector2 screenPoint)
+    {
+        lock (FrameworkSync.Gate)
+        {
+            var parent = ParentContainer;
+            if (parent == null)
+                return false;
+
+            var root = parent.FocusRoot ?? parent;
+            var hit = root.HitTestSnapshot(screenPoint, out _);
+            if (hit == null)
+                return false;
+
+            // 命中的是自己，或者是自己的子树里的控件 → 自己确实在最上层
+            for (UIWidget w = hit; w != null; w = w.ParentContainer)
+            {
+                if (ReferenceEquals(w, this))
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 用<b>本控件局部坐标</b>做命中判定。
     /// <para>输入处理器已经把坐标反解到局部空间时用这个，不要再绕回屏幕坐标。</para>
     /// </summary>

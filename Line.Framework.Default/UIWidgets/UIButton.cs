@@ -60,7 +60,8 @@ public class UIButton : UIBox
 
     private void HandleCursorDown(ICursor cursor)
     {
-        if (!Enabled || !HitTestLocal(cursor.Position))
+        // 必须判「最上层是不是我」：被上层控件（例如盖在上面的输入框）挡住时不能响应点击
+        if (!Enabled || !IsTopmostAt(cursor.Position))
             return;
 
         _pressing.Add(cursor);

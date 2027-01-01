@@ -651,8 +651,8 @@ public class UIInput : UIContainer
         }
     }
 
-    private bool HitScreen(Vector2 point) =>
-        ParentContainer?.FindView(this)?.HitTestScreen(point) ?? false;
+    // 被上层控件挡住时不该再接收点击/拖选（和按钮用同一套「最上层」判定）
+    private bool HitScreen(Vector2 point) => IsTopmostAt(point);
 
     private Vector2 ToLocal(Vector2 screenPoint)
     {
