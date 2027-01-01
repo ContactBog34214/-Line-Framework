@@ -24,12 +24,14 @@ internal static class SDL3DeviceTracker
             accepting = true;
     }
 
-    public static void OpenGamepad(uint which)
+    public static bool OpenGamepad(uint which)
     {
         lock (Gate)
         {
-            if (!accepting || Gamepads.ContainsKey(which))
-                return;
+            if (!accepting)
+                return false;
+            if (Gamepads.ContainsKey(which))
+                return true;
             nint handle = 0;
             try
             {
@@ -39,8 +41,10 @@ internal static class SDL3DeviceTracker
             {
                 handle = 0;
             }
-            if (handle != 0)
-                Gamepads[which] = handle;
+            if (handle == 0)
+                return false;
+            Gamepads[which] = handle;
+            return true;
         }
     }
 
@@ -60,12 +64,14 @@ internal static class SDL3DeviceTracker
         catch { }
     }
 
-    public static void OpenJoystick(uint which)
+    public static bool OpenJoystick(uint which)
     {
         lock (Gate)
         {
-            if (!accepting || Joysticks.ContainsKey(which))
-                return;
+            if (!accepting)
+                return false;
+            if (Joysticks.ContainsKey(which))
+                return true;
             nint handle = 0;
             try
             {
@@ -75,8 +81,10 @@ internal static class SDL3DeviceTracker
             {
                 handle = 0;
             }
-            if (handle != 0)
-                Joysticks[which] = handle;
+            if (handle == 0)
+                return false;
+            Joysticks[which] = handle;
+            return true;
         }
     }
 

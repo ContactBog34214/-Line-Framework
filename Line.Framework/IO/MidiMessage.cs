@@ -41,6 +41,9 @@ public readonly struct MidiMessage
 /// </summary>
 public sealed class MidiStreamParser
 {
+    /// <summary>SysEx 消息最大字节数：超限视为畸形流，丢弃当前 SysEx 并退出 SysEx 状态。</summary>
+    public const int MaxSysExBytes = 64 * 1024;
+
     private readonly List<byte> pending = new(64);
     private byte runningStatus;
     private bool inSysEx;
@@ -93,6 +96,12 @@ public sealed class MidiStreamParser
                     result.Add(
                         new MidiMessage(MidiMessageType.SysEx, -1, 0, 0, pending.ToArray())
                     );
+                    pending.Clear();
+                    inSysEx = false;
+                }
+                else if (pending.Count > MaxSysExBytes)
+                {
+                    // 畸形/恶意的未终止 SysEx：丢弃并退出，避免缓冲无限增长耗尽内存
                     pending.Clear();
                     inSysEx = false;
                 }

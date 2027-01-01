@@ -31,7 +31,12 @@ public sealed class MidiInputDevice : IDisposable
 
     /// <summary>
     /// 取消阻塞中的 <c>Read</c> 的回调（例如关闭管道写端、设置设备超时）。
-    /// 不提供时 <see cref="Stop"/> 在等待超时后会直接关闭流来解除阻塞。
+    /// <para>
+    /// <b>OwnsStream=false 时必须提供本回调</b>才能保证 <see cref="Stop"/>/<see cref="Dispose"/>
+    /// 立即释放读取线程：本类不能 Dispose 调用方的流，若 Read 永久阻塞且无取消手段，
+    /// 后台线程会保持存活（持有 <c>this</c>）直到流有数据或 EOF。
+    /// </para>
+    /// <para>OwnsStream=true 时可不提供：等待超时后本类会关闭自己拥有的流来解除阻塞。</para>
     /// </summary>
     public Action CancelRead { get; init; }
 

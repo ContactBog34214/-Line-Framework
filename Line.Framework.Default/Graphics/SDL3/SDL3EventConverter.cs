@@ -361,10 +361,13 @@ internal static class SDL3EventConverter
     }
 
     // 连接/断开时同时维护 SDL 设备句柄：没有打开过的设备不会产生按钮/轴事件。
-    private static GamepadEvent HandleGamepadAdded(IWindow window, TimeSpan time, SDL.Event evt)
+    private static IWindowEvent HandleGamepadAdded(IWindow window, TimeSpan time, SDL.Event evt)
     {
         uint which = evt.GDevice.Which;
-        SDL3DeviceTracker.OpenGamepad(which);
+        // 打开失败（权限/占用/驱动问题）时不报告 Connected，避免消费方误以为设备可用；
+        // 转成 UnknownEvent 保留原始事件不丢弃。
+        if (!SDL3DeviceTracker.OpenGamepad(which))
+            return new UnknownEvent(window, time, evt);
         return GamepadEvent.Connected(window, time, (int)which, SafeGamepadName(which));
     }
 
@@ -376,10 +379,11 @@ internal static class SDL3EventConverter
         return GamepadEvent.Disconnected(window, time, (int)which, name);
     }
 
-    private static JoystickEvent HandleJoystickAdded(IWindow window, TimeSpan time, SDL.Event evt)
+    private static IWindowEvent HandleJoystickAdded(IWindow window, TimeSpan time, SDL.Event evt)
     {
         uint which = evt.JDevice.Which;
-        SDL3DeviceTracker.OpenJoystick(which);
+        if (!SDL3DeviceTracker.OpenJoystick(which))
+            return new UnknownEvent(window, time, evt);
         return JoystickEvent.Connected(window, time, (int)which, SafeJoystickName(which));
     }
 
