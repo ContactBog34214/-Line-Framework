@@ -223,13 +223,7 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
         hopLen = l / 2;
         inputHop = hopLen / ratio;
         searchLen = Math.Max(16, (int)Math.Round(sampleRate * 0.005));
-        // 名义目标位置 stOutNext/ratio 与「上一粒度的自然延续」prevGrainStart + hopLen
-        // 相差 hopLen·(1 - 1/ratio)：搜索半径要覆盖这个偏移 + 常规搜索范围，
-        // 否则大跨度变调（如 ±24 半音）时对齐区间根本够不到相似相位。
-        int mismatch = (int)Math.Ceiling(Math.Abs(hopLen - hopLen / ratio));
-        // 偏移上界固定为 3*hopLen（ratio=4 时 |H - H/ratio| = 3H/4；ratio=0.25 时为 3H），
-        // 不设绝对上限，高采样率（96k/192k）下也能覆盖；搜索计算量用步长/比较长度控制。
-        alignRadius = searchLen + mismatch;
+        alignRadius = searchLen;
 
         // window 只依赖 frameLen（仅由采样率决定）：同流上只改半音时不必重建，避免音频线程分配
         if (window.Length != frameLen)
@@ -375,8 +369,7 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
 
     private long FindBestAlignment(long target, long refPos, int channels)
     {
-        int radius = Math.Max(searchLen, alignRadius);
-        int compareLen = Math.Min(hopLen, radius > 480 ? 128 : 256);
+        int compareLen = Math.Min(hopLen, searchLen > 480 ? 128 : 256);
         int coarseLen = Math.Min(compareLen, 64);
         int need = compareLen * channels;
         if (alignRef.Length < need)
@@ -419,14 +412,17 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
             return dot / Math.Sqrt(energy + 1e-9);
         }
 
-        // 只在「名义目标 target」到「自然延续 refPos」的有意义区间内搜索：
-        // 候选范围 = [min(target, refPos) - searchLen, max(target, refPos) + searchLen]，
-        // 而不是以 target 为中心对称展开（另一侧多出来的候选离两个关键点都更远，没有意义）。
-        long lo = Math.Max(0, Math.Min(target, refPos) - searchLen);
-        long hi = Math.Max(target, refPos) + searchLen;
+        // 搜索必须以「名义目标 target」为中心，且半径严格小于 target 到「自然延续 refPos」
+        // 的偏移：refPos 处与参考段完全相同（Score 取理论上界），一旦 refPos 落在搜索窗口内，
+        // 对齐搜索必然锁到 refPos 上，读速退化成 1:1、时间伸缩（变调）失效。
+        long offset = Math.Abs(refPos - target);
+        int radius = (int)Math.Min(searchLen, Math.Max(1, offset / 2));
+        long lo = Math.Max(0, target - radius);
+        long hi = target + radius;
+
 
         // 粗搜（步长自适应，最多约 64 个候选、短比较长度），再在粗搜最优点附近细搜，
-        // 把计算量压到手工对称搜索的几十分之一，避免音频回调线程上的 CPU 压力。
+        // 把计算量控制住，避免音频回调线程上的 CPU 压力。
         long span = hi - lo;
         int coarseStep = (int)Math.Max(2, (span + 63) / 64);
         long coarseBest = target;

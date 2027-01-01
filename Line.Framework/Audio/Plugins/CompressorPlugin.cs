@@ -22,7 +22,6 @@ public sealed class CompressorPlugin : AudioPlugin, IAudioResetPlugin
     // 音频线程写入、UI 线程读取：用 volatile 保证可见性
     private volatile float gainReductionDb;
     private float[] envelopes = [];
-    private float[] gainState = [];
     private int cachedChannels;
     private int cachedSampleRate = -1;
     private float cachedAttack = -1f;
@@ -107,8 +106,6 @@ public sealed class CompressorPlugin : AudioPlugin, IAudioResetPlugin
         {
             // 清空包络并把增益状态填回单位增益：避免定位/重播后按旧包络衰减或漏压
             Array.Clear(envelopes);
-            if (gainState.Length > 0)
-                Array.Fill(gainState, 1f);
             // 读数一并清零：停止/定位后不再 Process，否则 UI 表会停在旧值
             gainReductionDb = 0f;
         }
@@ -137,9 +134,6 @@ public sealed class CompressorPlugin : AudioPlugin, IAudioResetPlugin
         {
             cachedChannels = channels;
             envelopes = new float[channels];
-            gainState = new float[channels];
-            // 增益状态从 1（单位增益）开始：低于阈值的输入不应被「从 0 渐入」衰减。
-            Array.Fill(gainState, 1f);
         }
         if (cachedSampleRate != sampleRate || cachedAttack != attack || cachedRelease != release)
         {
@@ -197,13 +191,10 @@ public sealed class CompressorPlugin : AudioPlugin, IAudioResetPlugin
                     gain = MathF.Pow(10f, reductionDb / 20f);
                 }
 
-                // 增益平滑（避免增益突变造成的"抽吸"声）
-                float gs = gainState[c];
-                float target = gain;
-                gs = target < gs ? target + (gs - target) * attackCoef : target + (gs - target) * releaseCoef;
-                gainState[c] = gs;
-
-                float y = x * gs * makeupGain;
+                // 包络已经按 AttackMs/ReleaseMs 做过一阶平滑：增益直接取 gain。
+                // 若再用同一组系数对增益平滑一次，两个一阶环节级联会把实际启动/释放
+                // 时间拉长到参数值的约 2 倍。
+                float y = x * gain * makeupGain;
                 if (limit)
                     y = Math.Clamp(y, -1f, 1f);
                 samples[index] = y;
@@ -219,7 +210,6 @@ public sealed class CompressorPlugin : AudioPlugin, IAudioResetPlugin
         lock (_lock)
         {
             envelopes = [];
-            gainState = [];
             cachedChannels = 0;
             cachedSampleRate = -1;
         }
