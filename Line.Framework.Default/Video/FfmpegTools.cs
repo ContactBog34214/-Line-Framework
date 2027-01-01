@@ -64,8 +64,16 @@ internal static class FfmpegTools
             {
                 // 进程可能刚好退出
             }
-            ReadAwaited(outTask);
-            ReadAwaited(errTask);
+            // 不再无限等读任务：极端情况下（进程杀不掉 / 管道没关）会永久卡住调用线程。
+            // 给它们一点时间收尾，没结束就放弃（任务本身会在管道关闭后自行完成）。
+            try
+            {
+                Task.WaitAny([outTask, errTask], 500);
+            }
+            catch
+            {
+                // 读任务本身的异常与这里无关
+            }
             exitCode = -1;
             return $"'{tool}' 超时（>{CaptureTimeoutMs}ms）未返回，已终止。";
         }

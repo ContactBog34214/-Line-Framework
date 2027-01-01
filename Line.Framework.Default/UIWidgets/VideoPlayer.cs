@@ -116,6 +116,22 @@ public class VideoPlayer : UIContainer
     /// <summary>当前帧之前保留几帧（建实例时生效）。</summary>
     public int PrefetchBehind { get; set; } = 1;
 
+    /// <summary>
+    /// 重新加载：清掉「上次加载失败」的标记并重新取资源 / 建实例。
+    /// <para>
+    /// 加载失败后（FFmpeg 缺失、文件损坏、实例创建失败…）控件会停在只画背景的状态而不再每帧重试；
+    /// 资源修好后（或用户想再试一次）调它即可恢复。也可以在资源重新登记后由宿主调用。
+    /// </para>
+    /// </summary>
+    public void Reload()
+    {
+        ReleaseInstance();
+        DisposeTexture();
+        _loadFailed = false;
+        _reportedError = false;
+        InvalidateContent();
+    }
+
     /// <summary>便捷播放控制（实例未就绪时是 no-op）。</summary>
     public void Play() => _video?.Play();
 
