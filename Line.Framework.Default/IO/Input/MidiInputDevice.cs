@@ -30,6 +30,13 @@ public sealed class MidiInputDevice : IDisposable
     public bool OwnsStream { get; init; } = true;
 
     /// <summary>
+    /// 是否把 <c>Read</c> 返回 0 当作「暂无数据」而不是 EOF（默认 false）。
+    /// 非阻塞设备节点/自定义流在无数据时会返回 0，此时应置 true，读取线程会短暂让出后继续轮询。
+    /// 可定位流（CanSeek）即使为 false，也会在 Position &lt; Length 时按暂无数据处理。
+    /// </summary>
+    public bool ZeroReadMeansNoData { get; init; }
+
+    /// <summary>
     /// 取消阻塞中的 <c>Read</c> 的回调（例如关闭管道写端、设置设备超时）。
     /// <para>
     /// <b>OwnsStream=false 时必须提供本回调</b>才能保证 <see cref="Stop"/>/<see cref="Dispose"/>
@@ -152,9 +159,23 @@ public sealed class MidiInputDevice : IDisposable
                     break;
                 }
 
-                // 读取返回 0：按 Stream 契约即 EOF（管道/网络流关闭后也会返回 0）。
+                // 读取返回 0：可定位流还有剩余数据、或 ZeroReadMeansNoData（非阻塞设备节点）时
+                // 只是「暂无数据」，短暂让出后继续轮询；否则按 Stream 契约视为 EOF。
+                if (read == 0)
+                {
+                    bool noData =
+                        !disposed
+                        && running
+                        && (ZeroReadMeansNoData || (stream.CanSeek && stream.Position < stream.Length));
+                    if (noData)
+                    {
+                        Thread.Sleep(1);
+                        continue;
+                    }
+                    break;
+                }
                 // 在派发前再检查一次 running，避免 Stop 之后仍投递旧数据。
-                if (!running || disposed || read <= 0)
+                if (!running || disposed || read < 0)
                     break;
 
                 List<MidiMessage> messages;
