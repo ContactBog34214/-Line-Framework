@@ -290,7 +290,7 @@ public sealed class DefaultTextLayout : ITextLayout
 
         // 与 Layout 对齐：基础方向按「插入点所在段落」（显式换行分隔）解析，而不是按当前行各自猜
         int paraStart = lineStartInBefore;
-        int paraEnd = index;
+        int paraEnd = text.Length;
         for (int k = lineStartInBefore - 1; k >= 0; k--)
             if (before[k] == '\n') { paraStart = k + 1; break; }
         for (int k = index; k < text.Length; k++)
