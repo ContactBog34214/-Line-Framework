@@ -37,6 +37,11 @@ public sealed class DefaultTextLayout : ITextLayout
     /// 解析段落级基础方向：Auto 时由段落首个强字符决定；之后的每一行都用同一个基础方向
     /// （UAX#9 的基础方向是段落级的，不能按行各自猜，否则纯数字/中性字符行会被判错）。
     /// </summary>
+    /// <summary>把 \r\n 与单独的 \r 统一成 \n（硬换行），后续按 '\n' 统一处理。</summary>
+    private static string NormalizeNewlines(string text) =>
+        string.IsNullOrEmpty(text) || (!text.Contains('\r')) ? text
+        : text.Replace("\r\n", "\n").Replace('\r', '\n');
+
     private static ParagraphDirection ResolveParagraphBase(string text, ParagraphDirection configured)
     {
         if (configured != ParagraphDirection.Auto)
@@ -202,6 +207,7 @@ public sealed class DefaultTextLayout : ITextLayout
         if (string.IsNullOrEmpty(text))
             return new Vector2(0, first.GetAscender(fs) - first.GetDescender(fs));
 
+        text = NormalizeNewlines(text);
         float maxWidth = 0f;
         int lineCount = 1;
 
@@ -243,6 +249,32 @@ public sealed class DefaultTextLayout : ITextLayout
         if (string.IsNullOrEmpty(text) || First(options) == null)
             return Vector2.Zero;
 
+        // 把 \r\n / \r 规范化成 \n，并把 index 映射到规范化后的坐标
+        if (text.Contains('\r'))
+        {
+            var normBuilder = new System.Text.StringBuilder(text.Length);
+            int mapped = index;
+            for (int k = 0; k < text.Length; k++)
+            {
+                char ch = text[k];
+                if (ch == '\r')
+                {
+                    if (k + 1 < text.Length && text[k + 1] == '\n')
+                    {
+                        // \r\n 合并成一个 \n：若 index 落在 \n 之后，坐标 -1
+                        if (k + 1 < index)
+                            mapped--;
+                        k++;
+                    }
+                    normBuilder.Append('\n');
+                }
+                else
+                    normBuilder.Append(ch);
+            }
+            string normText = normBuilder.ToString();
+            text = normText;
+            index = Math.Clamp(mapped, 0, text.Length);
+        }
         index = SnapIndex(text, index);
 
         string before = text[..index];
@@ -302,7 +334,7 @@ public sealed class DefaultTextLayout : ITextLayout
 
         // 插入点宽度必须与实际绘制一致：绘制是按「同字体 + 同级别」的 run 整体整形的
         // （含 kerning/连字/上下文替换），所以这里同样按 run 整形，再把每个字形的
-        // advance 归到它所属的簇上（glyph.Cluster 是相对 run 起点的 UTF-16 偏移）。
+        // advance 归到它所属的簇上（HarfBuzz 的 Cluster 是相对整条 text 的绝对 UTF-16 偏移）。
         {
             float fontSize = options.FontSize;
             float letterSpacing = options.LetterSpacing;
@@ -325,7 +357,7 @@ public sealed class DefaultTextLayout : ITextLayout
                     widths[ci] = 0f;
                 foreach (var g in runGlyphs)
                 {
-                    int absStart = runStart + g.Cluster;
+                    int absStart = g.Cluster;
                     // 找到不大于 absStart 的最近簇（组合簇的字形 Cluster 可能指向簇内）
                     int ci = clusterIndexAt.TryGetValue(absStart, out var idx) ? idx : -1;
                     if (ci < 0)
@@ -465,6 +497,7 @@ public sealed class DefaultTextLayout : ITextLayout
     {
         if (!options.AutoBreakLine || string.IsNullOrEmpty(source) || availableWidth <= 0f)
             return source;
+        source = NormalizeNewlines(source);
 
         var first = First(options);
         if (first == null)
@@ -609,7 +642,7 @@ public sealed class DefaultTextLayout : ITextLayout
 
         // 按显式换行拆成段落：每个段落独立解析基础方向（UAX#9 的基础方向是段落级的），
         // 再按该方向断行；自动断行插入的换行沿用所在段落的方向。
-        string rawText = options.Text ?? "";
+        string rawText = NormalizeNewlines(options.Text ?? "");
         var wrappedLines = new List<(string Line, ParagraphDirection Dir)>();
         {
             string[] paragraphs = rawText.Split('\n');

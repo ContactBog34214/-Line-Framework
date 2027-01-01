@@ -527,7 +527,12 @@ public sealed class UIRichText : UIWidget
             }
             current.Ascent = ascent;
             current.Height = height > 0 ? height : baseSize; // 总高/行推进处才乘 LineSpacing，这里不能重复乘
-            current.Width = MeasureTokens(current.Tokens, paragraphDirection);
+            // 行尾空格悬挂：不计入对齐宽度（否则居中/右对齐会整体左偏，甚至出现负 x）
+            int endIdx = current.Tokens.Count;
+            while (endIdx > 0 && !current.Tokens[endIdx - 1].Newline && LineBreak.IsSpace(current.Tokens[endIdx - 1].FirstCp))
+                endIdx--;
+            var widthTokens = endIdx == current.Tokens.Count ? current.Tokens : current.Tokens.GetRange(0, endIdx);
+            current.Width = MeasureTokens(widthTokens, paragraphDirection);
             lines.Add(current);
             current = new Line();
         }
