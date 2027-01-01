@@ -195,6 +195,45 @@ public abstract class VideoInstanceBase : IVideo
 
     public long Version => Interlocked.Read(ref version);
 
+    /// <summary>
+    /// 在「当前帧保证有效」的前提下使用它（给缓冲额外 AddRef，回调结束后归还）。
+    /// <para>
+    /// 这是给「不想直接读 <see cref="Current"/>（借用语义）」的调用方准备的：
+    /// 回调期间窗口不会回收这一帧，即使 worker 正在换帧。
+    /// </para>
+    /// </summary>
+    public void UseCurrent(Action<IVideoFrame> use)
+    {
+        if (use == null)
+            return;
+        UseCurrent(frame =>
+        {
+            use(frame);
+            return true;
+        });
+    }
+
+    /// <inheritdoc/>
+    public TResult UseCurrent<TResult>(Func<IVideoFrame, TResult> use)
+    {
+        if (use == null)
+            return default;
+        // currentOwned 由 worker 写；这里读到的引用本身一定有效（对象不会因为换帧被破坏），
+        // Share() 会给底层缓冲再 +1 个引用，回调期间它不会被还池。
+        var owned = currentOwned;
+        if (owned == null)
+            return default;
+        var pinned = owned.Share();
+        try
+        {
+            return use(pinned);
+        }
+        finally
+        {
+            pinned.Dispose();
+        }
+    }
+
     [return: Owned]
     public IVideoFrame GetFrame(TimeSpan time)
     {

@@ -52,6 +52,19 @@ public interface IVideo : IDisposable
     long Version { get; }
 
     /// <summary>
+    /// 在「当前帧保证有效」的前提下使用它：回调期间该帧的缓冲会被额外持有一份引用，
+    /// 预取窗口不会把它回收给新帧覆写。<paramref name="use"/> 为 null 或没有当前帧时不做任何事。
+    /// <para>
+    /// 要跨调用保留帧、或担心被换帧/texture 上传与 worker 竞争时用它，
+    /// 而不是直接读 <see cref="Current"/>。
+    /// </para>
+    /// </summary>
+    void UseCurrent(Action<IVideoFrame> use);
+
+    /// <summary><see cref="UseCurrent(Action{IVideoFrame})"/> 的带返回值版本；没有当前帧时返回 default。</summary>
+    TResult UseCurrent<TResult>(Func<IVideoFrame, TResult> use);
+
+    /// <summary>
     /// 取指定时间的帧（<b>自有</b>：用完 <c>Dispose()</c> 归还缓冲）。
     /// <para>命中预取窗口时立即返回；否则先定位到该时间再解码。取不到返回 <c>null</c>。</para>
     /// </summary>

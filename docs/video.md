@@ -35,7 +35,7 @@ IVideoFrame  ── ToTexture(device[, reuse]) / UpdateTexture(tex) ──► IT
 | `IVideoFrame.cs` | 一帧（不可变视图）：Pixels、Format、Width/Height/PixelFormat/FrameRate、Bitrate、FrameBytes、Position、Index |
 | `IVideoBackend.cs` | 后端：`CreateChannel(rawFrames, format)` / `FromEncodedStream` / `FromEncodedData` / `FromFile` |
 | `IVideoChannel.cs` | 通道：Info/Format/Duration/FrameCount + 音频轨（HasAudio/AudioFormat/AudioChannelCount/AudioSampleRate/`OpenAudioStream()`）+ `CreateVideo(options)` |
-| `IVideo.cs` | 实例：Position、State、Loop、Speed、`Current`、Version、`GetFrame(time)`、Play/Pause/Stop/Reset、PrefetchBehind/Ahead |
+| `IVideo.cs` | 实例：Position、State、Loop、Speed、`Current`、Version、`UseCurrent`、`GetFrame(time)`、Play/Pause/Stop/Reset、PrefetchBehind/Ahead |
 | `VideoInstanceOptions.cs` | Loop / AutoPlay / PrefetchBehind(1) / PrefetchAhead(2) / ForwardSeekReuseThreshold(2s) / Speed |
 | `VideoInstanceBase.cs` | 实例公共实现（时间轴、预取窗口、帧池、后台线程、命令投递） |
 | `VideoFramePool.cs` | 帧缓冲池 + 引用计数帧（`FrameBuffer`/`PooledVideoFrame`） |
@@ -49,6 +49,9 @@ IVideoFrame  ── ToTexture(device[, reuse]) / UpdateTexture(tex) ──► IT
 - `[Owned]` / `[Borrow]`：
   - `IVideo.Current` → `[return: Borrow]` 借用帧（**不要** Dispose，窗口持引用）。
   - `IVideo.GetFrame(TimeSpan)` → `[return: Owned]` 自有帧（用完 Dispose / using，归还缓冲）。
+  - `IVideo.UseCurrent(Action<IVideoFrame>)` / `UseCurrent<T>(Func<IVideoFrame,T>)`：
+    回调期间给当前帧的缓冲额外 AddRef（窗口回收不走它），怕竞争时用这个而不是直接读 `Current`
+    （控件 `VideoPlayer` 就是走这条）。窗口另外固定留 2 帧宽限（约 2 个帧周期）给借用视图。
 - 实现里可变的部分（窗口、引用计数）标 `[Mutable]`。
 - `.editorconfig`：`tedtoolkit_lifetime_mode = annotated_only`、`tedtoolkit_const_mode = annotated_only`，
   诊断（TAL*/TAC*）为 warning（既有代码库还没按所有权规则写；新视频代码零诊断）。

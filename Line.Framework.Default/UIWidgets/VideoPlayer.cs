@@ -210,28 +210,46 @@ public class VideoPlayer : UIContainer
 #pragma warning restore TAL009
         }
 
-        // 当前帧（借用：不要 Dispose）；尚未解出首帧时下一帧重试。
-        // 帧和版本号分两次读，所以要再校验一次：读到一半被 worker 换帧（帧是旧的、版本是新的）
-        // 会把 _lastFrameVersion 记成新版本，之后 OnComposing 就不再让缓存失效，画面卡在旧帧。
+        // 用 UseCurrent 拿帧：回调期间该帧的缓冲被额外持有，worker 换帧也回收不走它，
+        // 不会出现「正在上传这一帧、缓冲已经被下一帧覆写」的撕裂。
+        // 版本号前后各读一次做校验：读到一半被换帧（帧是旧的、版本是新的）就把这帧作废重来，
+        // 否则 _lastFrameVersion 会被记成新版本、OnComposing 之后不再让缓存失效，画面卡在旧帧。
         long versionBefore = _video.Version;
-        var frame = _video.Current;
-        long version = _video.Version;
-        if (frame == null || versionBefore != version)
+        bool sawFrame = false;
+        bool versionMatched = false;
+        bool uploaded = false;
+        int frameWidth = 0;
+        int frameHeight = 0;
+
+        _video.UseCurrent(frame =>
         {
+            sawFrame = true;
+            if (_video.Version != versionBefore)
+                return; // 换帧了：这帧作废，下一帧重来
+            versionMatched = true;
+            if (versionBefore == _lastFrameVersion)
+                return; // 没换帧：走内容缓存，不用重新上传
+            frameWidth = frame.Width;
+            frameHeight = frame.Height;
+            uploaded = UploadFrame(frame);
+        });
+
+        if (!sawFrame || !versionMatched)
+        {
+            // 还没解出首帧 / 换帧中途：下一帧重试
             ContentIncomplete = true;
             return;
         }
 
-        if (version != _lastFrameVersion)
+        if (versionBefore != _lastFrameVersion)
         {
-            bool uploaded = UploadFrame(frame);
             if (uploaded)
             {
-                _lastFrameVersion = version;
+                _lastFrameVersion = versionBefore;
                 if (!_reportedFirstFrame)
                 {
                     _reportedFirstFrame = true;
-                    Log.Info($"[VideoPlayer] '{Name}' 首帧已上载 {frame.Width}x{frame.Height}。");
+                    Log.Info($"[VideoPlayer] '{Name}' 首帧已上载 {frameWidth}x{frameHeight}。");
                 }
             }
             else
