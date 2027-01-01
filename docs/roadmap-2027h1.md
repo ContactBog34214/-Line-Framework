@@ -26,7 +26,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - `BaseFrame`（绝对帧号，64 位 `long`，`data[0]` 对应它）与 `BufferedFrames`（已从流读入的
   总帧数，即绝对上界，`long`）。流式长时间运行会超过 `int` 帧范围（48k 下约 12.4 小时即溢出），
   所以绝对帧坐标统一用 64 位。**统一命名**：绝对上界一律叫 `BufferedFrames`（不再使用
-  `TotalFrames` 这个名字），窗口基址一律叫 `BaseFrame`。
+  `TotalFrames` 这个名字），窗口基址一律叫 `BaseFrame`。这两个字段跨线程读写，统一用
+  `Volatile.Read`/`Volatile.Write`（或 `Interlocked`）原子发布，避免 32 位平台（Android arm32）
+  上非对齐 long 读撕裂。
 - 读取窗口：`[BaseFrame, BufferedFrames]`。
 - `GetSample(frame, ch)`：`frame < BaseFrame` 或 `>= BufferedFrames` 返回 0（已被卸载的历史帧）。
 - `EnsureFrame(frame)`：`frame < BaseFrame` 直接返回 `false`（不再尝试补读历史）。
@@ -54,13 +56,18 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `MarginFrames = 1s` 采样帧（给插值/微小回退留余量）。
   **并发约定（与 `ReportPosition` 一致，无锁）**：
   - 每个 Audio 实例的位置是**自己的原子字段**（`Volatile.Write` 发布）；音频线程的 `ReportPosition`
-    只写自己这个字段并原子发布一个 `trim` 提示（O(1)、不复制表、不在音频线程分配）。
+    只写自己这个字段（O(1)、不复制表、不做 min 计算、不在音频线程分配），**不计算 trim**。
   - Channel 维护「存活 Audio 引用列表」：逻辑线程 CreateAudio 成功后 `RegisterAudio(audio)`、
     Audio Dispose 时 `UnregisterAudio(audio)`（**只有逻辑线程增删列表**，用 CAS/短锁保证
     与并发更新不丢失条目）；`IPcmChannelSource` 相应增加
     `void RegisterAudio(VirtualAudio audio)` / `void UnregisterAudio(VirtualAudio audio)` 契约。
-  - `min(存活 Audio 位置)` 由后台卸载线程计算：遍历引用列表读取各 Audio 的原子位置字段，
-    算出 `trim = min - MarginFrames` 后执行 `TrimBefore`；音频线程从不等待、不复制表、不做 min。
+  - `min(存活 Audio 位置)` 与 `trim` 全由后台卸载线程计算：它通过原子交换拿到的**不可变
+    Audio 引用数组快照**遍历（增删时构造新数组原子替换，后台遍历期间不受 Register/Unregister
+    影响、也不会漏读），读取各 Audio 的原子位置字段算出 `trim = min - MarginFrames`；
+    音频线程从不等待、不复制表、不做 min。
+  - `TrimBefore` 与音频线程读取的并发协议：Trim **不原地搬移正在被读的数组**，而是构造新的
+    窗口数组/视图后原子替换（音频线程通过原子读取当前窗口引用访问 `GetSample`/`EnsureFrame`，
+    切换瞬间旧视图仍完整可用），避免后台搬移/`Resize` 时音频线程读到错位帧或越界。
 - 没有存活 Audio 时保留基址不动（新 Audio 从 `BaseFrame` 开始播放，而不是从 0 ——
   卸载掉的历史帧不可回放，文档明确说明；这与「流式 Channel 只能定位到已缓冲位置」一致）。
 - 新 Audio 的初始位置 = 当前 `BaseFrame`（`VirtualAudio` 构造时读 `channel.BaseFrame`；
@@ -100,7 +107,8 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - `EqPlugin`：多段双二阶滤波器（Direct Form II Transposed），默认三段：
   LowShelf（低架，可调 `LowGainDb`，频率 `LowFreq`）、Peak（`MidGainDb`/`MidFreq`/`MidQ`）、
   HighShelf（`HighGainDb`/`HighFreq`）。也提供 `AddBand(EqBandType, freq, gainDb, q)`
-  任意段数；参数变化时重算系数（在 `Process` 中按脏标志原子切换）。
+  任意段数；参数变更时由**写侧一次性算好整套新系数**并随不可变参数对象原子发布
+  （`Volatile.Write` 引用），音频线程只读已发布的系数集，不在 `Process` 里重算/分配。
 - 所有插件共用：`Enabled` 旁路、线程安全：**参数用不可变参数对象 + 原子引用交换发布**
   （写入侧构造新的只读参数对象，用 `Volatile.Write` 一次替换引用；音频线程每块开头
   `Volatile.Read` 取一次引用并整块使用这份不可变对象），因此不会读到跨字段的半更新组合
@@ -319,8 +327,9 @@ PenMotion/PenDown 时合入。）
     取消阻塞的 `Read` 再等一会儿 → 仍阻塞时**且仅当 `OwnsStream=true`** 关闭自有流以打断
     `Read` → 等线程退出 → 最后做流/句柄的最终释放（`OwnsStream=false` 绝不关闭外部流）。
     每次读出字节后先检查停止标志再逐条派发，停止后不再投递旧消息；线程未退出时再次 `Start`
-    会显式抛 `InvalidOperationException`（不静默失效）；`OwnsStream=false` 时必须提供 `CancelRead`
-    才能保证 `Dispose` 立即回收线程。非阻塞流 `Read` 返回 0 视为「暂无数据」：可定位流仅在
+    会显式抛 `InvalidOperationException`（不静默失效）；`OwnsStream=false` 且未提供 `CancelRead`
+    时构造/`OpenStream` 直接抛 `InvalidOperationException`（不允许创建无法中断的读取线程），
+    保证 `Dispose` 不会无限等待。非阻塞流 `Read` 返回 0 视为「暂无数据」：可定位流仅在
     未到末尾时、或 `ZeroReadMeansNoData=true`、或不可定位设备节点 `FileStream`（Length==0）时
     短暂让出后继续轮询；普通文件到达末尾仍是 EOF 正常退出。
 - **WindowModule / InputModule 接线**：SDLK 设备事件经 `RawEvent` 流自动到达；
