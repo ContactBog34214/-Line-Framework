@@ -585,12 +585,19 @@ public sealed class UIRichText : UIWidget
                 if (LineBreak.IsSpace(t.FirstCp))
                 {
                     current.Tokens.Add(t);
+                    // 后面紧跟显式换行时交给换行 token 结束该行，避免多出一个空行
+                    if (i + 1 < tokens.Count && tokens[i + 1].Newline)
+                        continue;
                     FinishLine();
                     estWidth = 0f;
                     continue;
                 }
 
+                // 优先使用「行内最后一个 token 与当前溢出 token 之间」的断行机会
                 int breakAt = -1;
+                if (LineBreak.IsBreakAllowed(current.Tokens[^1].LastCp, t.FirstCp))
+                    breakAt = current.Tokens.Count;
+                else
                 for (int k = current.Tokens.Count - 1; k >= 1; k--)
                 {
                     if (LineBreak.IsBreakAllowed(current.Tokens[k - 1].LastCp, current.Tokens[k].FirstCp))
