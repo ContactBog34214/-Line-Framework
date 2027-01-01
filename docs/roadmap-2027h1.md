@@ -124,7 +124,8 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `TimeSpan Time`、`long Index`；`CopyTo(Span<byte>)`。
 - `IVideoDecoder : IDisposable`：`VideoInfo Info`、`VideoFrame ReadFrame()`（返回 null = 读完）、
   `bool Seek(TimeSpan position)`、`void Reset()`（不放 `Ended` 事件：`ReadFrame()` 返回 null 即表示读完）。
-- `IVideoDecoderFactory`：`bool CanDecode(Stream)` / `IVideoDecoder Open(Stream)`（与 `Open(string path)` 同名）；
+- `IVideoDecoderFactory`：`bool CanDecode(string path)` / `IVideoDecoder Open(string path)` 与
+  `bool CanDecode(Stream)` / `IVideoDecoder Open(Stream)`（路径与流两套，`VideoDecoders.Open` 都经工厂探测）；
   `VideoDecoders` 静态注册表（Core 提供 `Register` / `Open(string path)` / `Open(Stream)`，
   Default 模块初始化时注册 FFmpeg 工厂）。
 
@@ -313,13 +314,15 @@ PenMotion/PenDown 时合入。）
     `Line.Framework.Default/IO/Input/MidiInputDevice.cs`，以「文件/命名管道/任意 `Stream`」为
     输入源轮询原始 MIDI 字节并调用 Core 的 `MidiStreamParser.Feed` + `ToEvent` 产出 `MidiEvent`
     （契约见 §7）；提供 `OpenStream(Stream)` 公开入口，便于测试与第三方接入。
-  - **轮询生命周期**：`Start()` 启动一个后台读取线程循环 `stream.Read`（不是定时器）；
-    `Stop()`/`Dispose()` 置停止标志 → 等待线程退出（超时后调用 `CancelRead` 取消阻塞的 Read，
-    再超时且 `OwnsStream` 时关闭自己拥有的流）→ 线程退出后才会再关闭流/释放句柄；
+  - **轮询生命周期**：`Start()` 启动一个后台读取线程循环 `stream.Read`（不是定时器）。
+    `Stop()`/`Dispose()` 顺序：置停止标志 → 等待线程退出（约 300ms）→ 超时调用 `CancelRead`
+    取消阻塞的 `Read` 再等一会儿 → 仍阻塞时**且仅当 `OwnsStream=true`** 关闭自有流以打断
+    `Read` → 等线程退出 → 最后做流/句柄的最终释放（`OwnsStream=false` 绝不关闭外部流）。
     每次读出字节后先检查停止标志再逐条派发，停止后不再投递旧消息；线程未退出时再次 `Start`
     会显式抛 `InvalidOperationException`（不静默失效）；`OwnsStream=false` 时必须提供 `CancelRead`
-    才能保证 `Dispose` 立即回收线程。非阻塞流 `Read` 返回 0 视为「暂无数据」
-    （`ZeroReadMeansNoData` 或可定位流未到末尾），短暂让出后继续轮询而不是当 EOF。
+    才能保证 `Dispose` 立即回收线程。非阻塞流 `Read` 返回 0 视为「暂无数据」：可定位流仅在
+    未到末尾时、或 `ZeroReadMeansNoData=true`、或不可定位设备节点 `FileStream`（Length==0）时
+    短暂让出后继续轮询；普通文件到达末尾仍是 EOF 正常退出。
 - **WindowModule / InputModule 接线**：SDLK 设备事件经 `RawEvent` 流自动到达；
   `InputModule` 在 `SDL3Device` 初始化时启用 Gamepad/Joystick 子系统；
   事件转换器把连接/断开映射成相应事件并更新设备表。
@@ -349,8 +352,9 @@ PenMotion/PenDown 时合入。）
   Speed，纯粹做音高偏移，文档给出抵消公式；`Tempo` 能力位保持未实现）。
 - 实现：两阶段流式移调器（WSOLA 时间伸缩 + 线性重采样）：
   - 环形输入/伸缩缓冲；分析帧长按采样率定（约 30ms）、50% 重叠 Hann 窗；ratio = 2^(semitones/12)；
-  - 阶段 1（WSOLA 时间伸缩）：按步长 `hop / ratio` 读取输入（伸缩 ratio 倍），
-    在上一帧延续位置附近做归一化互相关搜索（覆盖伸缩偏移）选最相似分析位置并重叠相加，保持时长不变；
+  - 阶段 1（WSOLA 时间伸缩）：按步长 `hop / ratio` 读取输入，**保持音高**、把时长伸缩
+    ratio 倍（ratio>1 拉长、ratio<1 压缩）；在上一帧延续位置附近做归一化互相关搜索
+    （覆盖伸缩偏移）选最相似分析位置并重叠相加；
   - 阶段 2（重采样）：对伸缩后的时间轴以步长 `ratio` 线性插值读取，恢复原时长、音高 × ratio；
     两阶段合成后即「时长不变、音高变」；
   - 支持多声道（以第一声道做相似度搜索，所有声道用同一位置）；
@@ -384,8 +388,9 @@ PenMotion/PenDown 时合入。）
     的峰值检波**不是同一度量**（`includeEffects=true` 不会与 `LevelsDb` 数值相等，
     同一正弦下 RMS 比峰值低约 3 dB），文档/测试都按 RMS 预期。
   - 静音或窗口无数：返回系统 `MinDb`（低于 MinDb 钳到 MinDb）。
-  - 实现：`VirtualAudio` 在 `MixInto` 里保存最近一块的原始样本与处理后样本（按声道），
-    读取时取最近 `SpectrumWindowFrames` 帧的 RMS；停止时清空分析窗口（静音）。
+  - 实现：`VirtualAudio` 在 `MixInto` 里把每块原始样本与处理后样本（按声道）**追加写入固定
+    大小（`SpectrumWindowFrames` = 2048 帧）的环形窗口**（经三缓冲快照发布，见下），
+    读取时取窗口内最近 `SpectrumWindowFrames` 帧做 RMS；停止时清空分析窗口（静音）。
 - `float GetFrequencyDb(float frequencyHz, bool includeEffects = false)` —— 实例在给定频率
   （Hz）上的 dB（单频点 DFT/Goertzel）：
   - 以最近 N 帧（默认 2048，按声道平均/或 `channel` 参数？约定多声道取最大，简单且安全）
@@ -395,12 +400,13 @@ PenMotion/PenDown 时合入。）
   - 默认不含插件/增益；`includeEffects=true` 用处理后缓冲。
 - 线程安全：采用**无锁快照读取（三缓冲 + 读端占用协议，零分配）**——三份缓冲各有占用标记：
   读取端用原子操作认领当前已发布的缓冲（置自身占用并交换读索引），在锁外做 RMS/Goertzel 计算，
-  算完清占用；写端每块只选一份**空闲**缓冲写入，写完原子轮换发布索引；若目标缓冲仍被读端占用
-  （计算超过两个音频块），写端跳过该槽位继续用下一份空闲缓冲（不会覆盖读端仍在使用的缓冲，
-  无需等待、不会数据竞争）。全程不持锁、不阻塞混音/音频线程。**多读者约定**：读取端之间用
-  一把读取互斥锁串行化（读操作不在音频线程上、耗时短，互斥可接受），保证任一时刻最多一个读者
-  占用槽位，因此每槽一个占用标记就够、无需引用计数。缓冲只保留最近
-  `SpectrumWindowFrames`（常量 2048）。
+  算完清占用。写端每块**只能选择「不是当前已发布索引、且未被占用」的槽位**写入（写完再原子发布
+  新索引）；若没有可用槽位（读端占用/发布态占用），写端跳过本块的快照发布（保留上一次已发布的
+  完整快照），绝不原地覆盖已发布或已被认领的缓冲。三份缓冲保证
+  「写端正在写的一份、已发布供读的一份、读端可能还在用的一份」互不重叠；全程不持锁、
+  不阻塞混音/音频线程。**多读者约定**：读取端之间用一把读取互斥锁串行化（读操作不在音频线程上、
+  耗时短），保证任一时刻最多一个读者占用槽位，因此每槽一个占用标记就够、无需引用计数。
+  缓冲只保留最近 `SpectrumWindowFrames`（常量 2048）。
 - 记录最近样本的缓冲只在播放时更新；停止/暂停后保持最后一块（或清零？按「某一时刻」
   语义：停止时清为静音）。
 
