@@ -331,8 +331,17 @@ public sealed class VideoHandle : IDisposable
                     }
                     if (ok)
                     {
-                        Publish(dec.ReadFrame());
-                        Interlocked.Exchange(ref positionMs, (long)doSeek.Value.TotalMilliseconds);
+                        // 读定位后的那一帧同样可能抛（子进程刚死/临时文件没了），
+                        // 不能让它冒泡弄死解码线程
+                        try
+                        {
+                            Publish(dec.ReadFrame());
+                            Interlocked.Exchange(ref positionMs, (long)doSeek.Value.TotalMilliseconds);
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Error($"[VideoHandle] read after seek failed: {ex.Message}", foldKey: "VideoHandle.Seek");
+                        }
                     }
                     // 不在这里改状态：Seek() 已经在调用侧把 Playing/Ended 切成了 Paused，
                     // 解码线程再无条件改一次会吞掉「Seek 之后立刻 Play」——那时 state 已经是
@@ -362,6 +371,13 @@ public sealed class VideoHandle : IDisposable
                 catch (Exception ex)
                 {
                     Log.Error($"[VideoHandle] decode loop failed: {ex.Message}", foldKey: "VideoHandle.Decode");
+                    // 线程要退出了：先把状态归位，别让 State/IsPlaying 永远停在 Playing
+                    // （那样 Play() 会因「已在播放」直接返回，故障也看不出来）
+                    lock (gate)
+                    {
+                        state = VideoPlayerState.Stopped;
+                        Monitor.PulseAll(gate);
+                    }
                     break;
                 }
 
