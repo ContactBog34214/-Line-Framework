@@ -34,17 +34,29 @@ public interface IVideoChannel : IDisposable
     /// <summary>是否带音频轨。</summary>
     bool HasAudio { get; }
 
+    /// <summary>全部音轨（按 <see cref="VideoAudioTrackInfo.Index"/> 升序；可能为空）。</summary>
+    IReadOnlyList<VideoAudioTrackInfo> AudioTracks { get; }
+
+    /// <summary>音轨数量。</summary>
+    int AudioTrackCount { get; }
+
     /// <summary>音频样本格式（目前固定为 <see cref="AudioFormat.Float32"/>，交错）。</summary>
     AudioFormat AudioFormat { get; }
 
-    /// <summary>音频声道数（无音频为 0）。</summary>
+    /// <summary>默认音轨（第 0 条）的声道数（无音频为 0）。</summary>
     int AudioChannelCount { get; }
 
-    /// <summary>音频采样率（Hz；无音频为 0）。</summary>
+    /// <summary>默认音轨（第 0 条）的采样率（Hz；无音频为 0）。</summary>
     int AudioSampleRate { get; }
 
+    /// <summary>指定音轨的声道数。</summary>
+    int GetAudioChannelCount(int track);
+
+    /// <summary>指定音轨的采样率（Hz）。</summary>
+    int GetAudioSampleRate(int track);
+
     /// <summary>
-    /// 打开一条<b>新的</b> PCM 流（每次调用都得到独立的一条，互不影响）。
+    /// 打开<b>默认音轨（第 0 条）</b>的一条新 PCM 流（每次调用都得到独立的一条，互不影响）。
     /// <para>
     /// 流是<b>只读、不可定位</b>的（长度未知）；流的所有权交给调用方，用完 Dispose。
     /// 格式由 <see cref="AudioFormat"/> / <see cref="AudioChannelCount"/> /
@@ -54,11 +66,17 @@ public interface IVideoChannel : IDisposable
     Stream OpenAudioStream();
 
     /// <summary>
-    /// 打开一条<b>从 <paramref name="start"/> 开始</b>的 PCM 流（用于视频定位后重新对齐声音：
+    /// 打开默认音轨<b>从 <paramref name="start"/> 开始</b>的 PCM 流（用于视频定位后重新对齐声音：
     /// 流不可定位，只能重新开一条从目标时间开始的）。
     /// </summary>
     /// <param name="start">起始时间（负数按 0 处理）。</param>
     Stream OpenAudioStream(TimeSpan start);
+
+    /// <summary>
+    /// 打开<b>指定音轨</b>从 <paramref name="start"/> 开始的 PCM 流
+    /// （多音轨视频用：<paramref name="track"/> 是 <see cref="AudioTracks"/> 里的 <c>Index</c>）。
+    /// </summary>
+    Stream OpenAudioStream(int track, TimeSpan start);
 
     // ---------------- 播放实例 ----------------
 

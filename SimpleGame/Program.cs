@@ -1859,6 +1859,23 @@ void main()
 
             MakeVideoButton("跳转", 240, JumpToTypedTime, y: 318);
 
+            // 多音轨：点一下切到下一条音轨（只有一条音轨时无效果）
+            MakeVideoButton(
+                "音轨",
+                330,
+                () =>
+                {
+                    var v = videoPlayer.Video;
+                    if (v == null)
+                        return;
+                    int count = v.Channel.AudioTrackCount;
+                    if (count <= 1)
+                        return;
+                    videoPlayer.AudioTrack = (videoPlayer.AudioTrack + 1) % count;
+                },
+                y: 318
+            );
+
             // 每帧刷新状态文本（渲染线程 OnComposing 通道；只写字符串，安全）
             var videoTicker = new VideoStateTicker(videoStateText, videoPlayer);
             videoPanel.AddChild(videoTicker);
@@ -2776,9 +2793,12 @@ internal sealed class VideoStateTicker : UIContainer
             text.Text = "（视频资源加载中…）";
             return;
         }
+        string tracks =
+            info.AudioTrackCount > 1 ? $"  音轨 {player.AudioTrack + 1}/{info.AudioTrackCount}" : "";
         text.Text =
             $"状态 {video.State}  位置 {video.Position.Value.TotalSeconds:0.00}s / "
             + $"{(info.HasKnownDuration ? $"{info.Duration.TotalSeconds:0.00}s" : "?")}  "
-            + $"帧率 {info.FrameRate:0.#}  尺寸 {info.Width}x{info.Height}  码率 {info.Bitrate / 1000}k";
+            + $"帧率 {info.FrameRate:0.#}  尺寸 {info.Width}x{info.Height}  码率 {info.Bitrate / 1000}k"
+            + tracks;
     }
 }

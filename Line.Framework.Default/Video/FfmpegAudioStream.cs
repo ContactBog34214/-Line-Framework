@@ -17,13 +17,27 @@ public sealed class FfmpegAudioStream : Stream
     private readonly Stream stdout;
     private bool disposed;
 
-    internal FfmpegAudioStream(string path, int channels, int sampleRate, TimeSpan start = default)
+    /// <param name="path">源文件路径。</param>
+    /// <param name="channels">输出声道数。</param>
+    /// <param name="sampleRate">输出采样率。</param>
+    /// <param name="start">起始时间（>0 时加 <c>-ss</c>）。</param>
+    /// <param name="track">第几条音轨（对应 <c>-map 0:a:N</c>；0 = 第一条）。</param>
+    internal FfmpegAudioStream(
+        string path,
+        int channels,
+        int sampleRate,
+        TimeSpan start = default,
+        int track = 0
+    )
     {
         string exe = FfmpegTools.Require("ffmpeg");
         var args = "-hide_banner -nostats -loglevel error -nostdin -noautorotate ";
         if (start > TimeSpan.Zero)
             args += $"-ss {start.TotalSeconds.ToString("0.######", CultureInfo.InvariantCulture)} ";
-        args += $"-i {FfmpegTools.Quote(path)} -vn -f f32le -acodec pcm_f32le -ac {channels} -ar {sampleRate} -";
+        // -map 0:a:N 选第 N 条音轨（多音轨视频用）；不再需要 -vn，映射已经限定成音频了
+        args +=
+            $"-i {FfmpegTools.Quote(path)} -map 0:a:{Math.Max(0, track)} "
+            + $"-f f32le -acodec pcm_f32le -ac {channels} -ar {sampleRate} -";
         var psi = new ProcessStartInfo
         {
             FileName = exe,

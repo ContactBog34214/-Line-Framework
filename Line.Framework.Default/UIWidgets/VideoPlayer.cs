@@ -91,6 +91,7 @@ public class VideoPlayer : UIContainer
     private IAudioChannel _audioChannel;
     private IAudio _audio;
     private IAudioPlaybackContext _audioContext;
+    private int _audioTrackActive = -1; // 当前音频流是第几条音轨（-1 = 还没有）
     private TimeSpan _audioBase;
     private bool _audioStarting;
     private bool _audioWarned;
@@ -148,6 +149,24 @@ public class VideoPlayer : UIContainer
     /// </summary>
     public IAudioPlaybackContext AudioContext { get; set; }
 
+    private int _audioTrack;
+
+    /// <summary>
+    /// 选哪条音轨（多音轨视频用；0 = 第一条，对应 <see cref="IVideoChannel.AudioTracks"/> 的下标）。
+    /// 改了会按当前时间把音轨重新接上。
+    /// </summary>
+    public int AudioTrack
+    {
+        get => _audioTrack;
+        set
+        {
+            int v = Math.Max(0, value);
+            if (_audioTrack == v)
+                return;
+            _audioTrack = v;
+        }
+    }
+
     /// <summary>
     /// 重新加载：清掉「上次加载失败」的标记并重新取资源 / 建实例。
     /// <para>
@@ -203,7 +222,7 @@ public class VideoPlayer : UIContainer
         if (ctx != null && ctx.Available && ReferenceEquals(audioCtx, ctx))
         {
             // 挂着音频：按目标时间重开一条音频流（PCM 流不可定位），时钟由 StartAudio 挪过去
-            StartAudio(ctx, channel, position, audio, audioChannel);
+            StartAudio(ctx, channel, AudioTrack, position, audio, audioChannel);
         }
         else
         {
@@ -598,13 +617,21 @@ public class VideoPlayer : UIContainer
         if (audio != null && !ReferenceEquals(audioCtx, ctx))
         {
             // 音频环境换了（上层换了音频后端/设备）：旧的音频对象不能再用，按当前时间重挂
-            StartAudio(ctx, channel, _clock.Now(), audio, _audioChannel);
+            StartAudio(ctx, channel, AudioTrack, _clock.Now(), audio, _audioChannel);
+            return;
+        }
+
+        // 换了音轨：按当前时间把新音轨接上
+        int wantTrack = AudioTrack;
+        if (audio != null && _audioTrackActive != wantTrack)
+        {
+            StartAudio(ctx, channel, wantTrack, _clock.Now(), audio, _audioChannel);
             return;
         }
 
         if (audio == null)
         {
-            StartAudio(ctx, channel, _clock.Now(), null, null);
+            StartAudio(ctx, channel, wantTrack, _clock.Now(), null, null);
             return;
         }
 
@@ -627,6 +654,7 @@ public class VideoPlayer : UIContainer
     private void StartAudio(
         IAudioPlaybackContext ctx,
         IVideoChannel channel,
+        int track,
         TimeSpan start,
         IAudio oldAudio,
         IAudioChannel oldChannel
@@ -669,7 +697,7 @@ public class VideoPlayer : UIContainer
                 if (!ctx.Available || ctx.Output == null)
                     throw new InvalidOperationException("音频设备尚未就绪");
 
-                audioChannel = channel.CreateAudioChannel(ctx.System, start);
+                audioChannel = channel.CreateAudioChannel(ctx.System, track, start);
                 audio = audioChannel.CreateAudio(ctx.Output, ctx.Group);
             }
             catch (Exception ex)
@@ -696,6 +724,7 @@ public class VideoPlayer : UIContainer
                     _audio = audio;
                     _audioChannel = audioChannel;
                     _audioContext = ctx;
+                    _audioTrackActive = track;
                     _audioBase = start;
                 }
                 _audioStarting = false;
@@ -718,7 +747,7 @@ public class VideoPlayer : UIContainer
                     SyncAudioState(video, audio);
                     _audioWarned = false; // 挂好了：以后再出问题还能再记一次
                     Log.Debug(
-                        $"[VideoPlayer] '{Name}' audio attached at {start.TotalSeconds:0.00}s "
+                        $"[VideoPlayer] '{Name}' audio attached (track {track}) at {start.TotalSeconds:0.00}s "
                             + $"({audio.ChannelCount}ch/{audio.Channel.SampleRate}Hz, state={audio.State})."
                     );
                 }

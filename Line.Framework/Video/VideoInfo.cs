@@ -36,14 +36,20 @@ public sealed class VideoInfo
     /// <summary>容器/封装名（如 <c>mp4</c> / <c>matroska,webm</c>）；未知时为 null。</summary>
     public string Container { get; init; }
 
-    /// <summary>是否带音频轨。</summary>
+    /// <summary>是否带音频轨（至少一条）。</summary>
     public bool HasAudio { get; init; }
 
-    /// <summary>音频轨声道数（无音频为 0）。</summary>
+    /// <summary>默认音轨（第 0 条）的声道数（无音频为 0）。</summary>
     public int AudioChannels { get; init; }
 
-    /// <summary>音频轨采样率（Hz；无音频为 0）。</summary>
+    /// <summary>默认音轨（第 0 条）的采样率（Hz；无音频为 0）。</summary>
     public int AudioSampleRate { get; init; }
+
+    /// <summary>全部音轨（按 <see cref="VideoAudioTrackInfo.Index"/> 升序；没有音频时为空）。</summary>
+    public IReadOnlyList<VideoAudioTrackInfo> AudioTracks { get; init; } = [];
+
+    /// <summary>音轨数量。</summary>
+    public int AudioTrackCount => AudioTracks.Count;
 
     /// <summary>时长是否已知。</summary>
     public bool HasKnownDuration => Duration >= TimeSpan.Zero;

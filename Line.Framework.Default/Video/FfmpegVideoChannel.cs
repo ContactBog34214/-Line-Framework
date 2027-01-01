@@ -102,20 +102,41 @@ public sealed class FfmpegVideoChannel : IVideoChannel
 
     public bool HasAudio => info.HasAudio;
 
+    public IReadOnlyList<VideoAudioTrackInfo> AudioTracks => info.AudioTracks;
+
+    public int AudioTrackCount => info.AudioTrackCount;
+
     public AudioFormat AudioFormat => AudioFormat.Float32;
 
     public int AudioChannelCount => info.AudioChannels;
 
     public int AudioSampleRate => info.AudioSampleRate;
 
-    public Stream OpenAudioStream() => OpenAudioStream(TimeSpan.Zero);
+    public int GetAudioChannelCount(int track) => Track(track).Channels;
 
-    public Stream OpenAudioStream(TimeSpan start)
+    public int GetAudioSampleRate(int track) => Track(track).SampleRate;
+
+    public Stream OpenAudioStream() => OpenAudioStream(0, TimeSpan.Zero);
+
+    public Stream OpenAudioStream(TimeSpan start) => OpenAudioStream(0, start);
+
+    public Stream OpenAudioStream(int track, TimeSpan start)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
+        var t = Track(track);
+        return new FfmpegAudioStream(path, t.Channels, t.SampleRate, start, track);
+    }
+
+    private VideoAudioTrackInfo Track(int track)
+    {
         if (!info.HasAudio)
             throw new InvalidOperationException("该视频没有音频轨（HasAudio = false）。");
-        return new FfmpegAudioStream(path, info.AudioChannels, info.AudioSampleRate, start);
+        if (track < 0 || track >= info.AudioTracks.Count)
+            throw new ArgumentOutOfRangeException(
+                nameof(track),
+                $"音轨序号越界：{track}（共 {info.AudioTracks.Count} 条）。"
+            );
+        return info.AudioTracks[track];
     }
 
     public IVideo CreateVideo(VideoInstanceOptions options = null)
@@ -140,7 +161,8 @@ public sealed class FfmpegVideoChannel : IVideoChannel
         string json = FfmpegTools.RunCapture(
             "ffprobe",
             "-v error -show_entries "
-                + "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,bit_rate,channels,sample_rate"
+                + "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,bit_rate,channels,sample_rate"
+                + ":stream_tags=language,title:stream_disposition=default"
                 + ":format=duration,bit_rate,format_name -of json "
                 + FfmpegTools.Quote(path),
             out int code
@@ -149,14 +171,13 @@ public sealed class FfmpegVideoChannel : IVideoChannel
             throw new InvalidDataException($"ffprobe 无法解析视频：{json}");
 
         int width = 0,
-            height = 0,
-            audioChannels = 0,
-            audioSampleRate = 0;
+            height = 0;
         double frameRate = 0,
             duration = -1;
         long frameCount = -1,
             bitrate = 0;
         string container = null;
+        var audioTracks = new List<VideoAudioTrackInfo>();
 
         try
         {
@@ -187,13 +208,46 @@ public sealed class FfmpegVideoChannel : IVideoChannel
                         if (TryParseLong(GetString(s, "bit_rate"), out var br))
                             bitrate = br;
                     }
-                    else if (type == "audio" && audioChannels == 0)
+                    else if (type == "audio")
                     {
+                        // 每条音频流都是独立的一条音轨（序号按出现顺序，对应 ffmpeg 的 -map 0:a:N）
+                        int channels = 0,
+                            sampleRate = 0;
                         if (s.TryGetProperty("channels", out var ch))
-                            audioChannels = ch.GetInt32();
+                            channels = ch.GetInt32();
                         if (s.TryGetProperty("sample_rate", out var sr)
                             && int.TryParse(sr.GetString(), out var rate))
-                            audioSampleRate = rate;
+                            sampleRate = rate;
+
+                        string language = null,
+                            title = null;
+                        if (s.TryGetProperty("tags", out var tags))
+                        {
+                            language = GetString(tags, "language");
+                            title = GetString(tags, "title");
+                        }
+
+                        bool isDefault = false;
+                        if (s.TryGetProperty("disposition", out var disp) && disp.TryGetProperty("default", out var d))
+                            isDefault = d.ValueKind == JsonValueKind.Number ? d.GetInt32() != 0 : false;
+
+                        long trackBitrate = 0;
+                        if (TryParseLong(GetString(s, "bit_rate"), out var tbr))
+                            trackBitrate = tbr;
+
+                        audioTracks.Add(
+                            new VideoAudioTrackInfo
+                            {
+                                Index = audioTracks.Count,
+                                Codec = GetString(s, "codec_name"),
+                                Language = language,
+                                Title = title,
+                                Channels = channels,
+                                SampleRate = sampleRate,
+                                Bitrate = trackBitrate,
+                                IsDefault = isDefault,
+                            }
+                        );
                     }
                 }
             }
@@ -231,9 +285,10 @@ public sealed class FfmpegVideoChannel : IVideoChannel
             FrameCount = frameCount,
             Bitrate = bitrate,
             Container = container,
-            HasAudio = audioChannels > 0,
-            AudioChannels = audioChannels,
-            AudioSampleRate = audioSampleRate,
+            HasAudio = audioTracks.Count > 0,
+            AudioChannels = audioTracks.Count > 0 ? audioTracks[0].Channels : 0,
+            AudioSampleRate = audioTracks.Count > 0 ? audioTracks[0].SampleRate : 0,
+            AudioTracks = audioTracks,
         };
     }
 
