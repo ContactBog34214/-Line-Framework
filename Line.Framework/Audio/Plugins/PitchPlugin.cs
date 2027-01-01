@@ -423,7 +423,9 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
         // 的偏移：refPos 处与参考段完全相同（Score 取理论上界），一旦 refPos 落在搜索窗口内，
         // 对齐搜索必然锁到 refPos 上，读速退化成 1:1、时间伸缩（变调）失效。
         long offset = Math.Abs(refPos - target);
-        int radius = (int)Math.Min(searchLen, Math.Max(1, offset / 2));
+        int radius = (int)Math.Min(searchLen, offset / 2);
+        if (radius <= 0)
+            return target; // 偏移过小（ratio≈1）：refPos 必然落进窗口，不做对齐搜索
         long lo = Math.Max(0, target - radius);
         long hi = target + radius;
 
