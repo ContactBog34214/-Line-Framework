@@ -91,9 +91,10 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   LowShelf（低架，可调 `LowGainDb`，频率 `LowFreq`）、Peak（`MidGainDb`/`MidFreq`/`MidQ`）、
   HighShelf（`HighGainDb`/`HighFreq`）。也提供 `AddBand(EqBandType, freq, gainDb, q)`
   任意段数；参数变化时重算系数（在 `Process` 中按脏标志原子切换）。
-- 所有插件共用：`Enabled` 旁路、线程安全（单个参数用 volatile 保证可见性；块内需要
-  一致的多参数组合时在 `Process` 开头取一次局部快照，只在该块内使用，不要求跨参数原子）、
-  构造即用、`Dispose` 走 `AudioPlugin` 基类。
+- 所有插件共用：`Enabled` 旁路、线程安全：**每块开头把相关参数整组读成局部不可变快照**
+  （`Process` 只读这份块内快照，不再读共享字段；单参数属性用 volatile 保证可见性），
+  因此音频线程同一条消息/同一个块内看到的是自洽的一组参数，不会读到半更新组合；
+  更新在下一个块生效（跨块延迟 ≤ 一个混音块，可接受）。构造即用、`Dispose` 走 `AudioPlugin` 基类。
 
 ### 验收
 
@@ -114,8 +115,8 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - `IVideoDecoder : IDisposable`：`VideoInfo Info`、`VideoFrame ReadFrame()`（返回 null = 读完）、
   `bool Seek(TimeSpan position)`、`void Reset()`、`event Action<IVideoDecoder> Ended`?（不需要，
   ReadFrame 返回 null 即可）。
-- `IVideoDecoderFactory`：`bool CanDecode(Stream)` / `IVideoDecoder Create(Stream)`；
-  `VideoDecoders` 静态注册表（Core 提供 `RegisterFactory` / `Create(Stream)`，
+- `IVideoDecoderFactory`：`bool CanDecode(Stream)` / `IVideoDecoder Open(Stream)`（与 `Open(string path)` 同名）；
+  `VideoDecoders` 静态注册表（Core 提供 `Register` / `Open(string path)` / `Open(Stream)`，
   Default 模块初始化时注册 FFmpeg 工厂）。
 
 ### Default 实现（`Line.Framework.Default/Video/`）
@@ -147,7 +148,7 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 - 本机用 ffmpeg 生成测试 mp4（lavfi testsrc），`FfmpegVideoDecoder` 读出正确宽高/帧数，
   帧像素首帧非空、时间递增；`Seek(0.5s)` 后读帧时间接近目标；读完 `ReadFrame()==null`。
-- 无 ffmpeg 环境：`VideoDecoders.Create` 抛带提示的 `NotSupportedException`，
+- 无 ffmpeg 环境：`VideoDecoders.Open` 抛带提示的 `NotSupportedException`，
   不崩溃、不影响框架其它功能。
 
 ---
@@ -263,10 +264,14 @@ PenMotion/PenDown 时合入。）
   `int Value`（PitchBend 合并 14 位）、`ReadOnlyMemory<byte> Data`（原始消息字节）；
   解析器放 Core 的 `Line.Framework/IO/MidiMessage.cs`，供任意后端复用。
   **实现采用有状态流式解析器** `MidiStreamParser`（不是静态 `Parse` 方法；本文档统一用
-  这个类型名）：实例内部保存
-  running status、SysEx 累积与未完成消息字节，`Feed(ReadOnlySpan<byte>)` 可跨多次
-  读取调用（设备按轮询分块读到一半消息时能继续解析）；需要在多次 `Parse` 之间持续
-  状态时一律使用同一个 `MidiStreamParser` 实例。
+  这个类型名）。接口契约：
+  - `List<MidiMessage> Feed(ReadOnlySpan<byte> bytes)` —— 喂入一段原始字节，返回**本次**
+    解析出的完整消息列表（不完整消息留在实例内部缓冲，等后续 `Feed` 续上）；
+  - `static MidiEvent ToEvent(IWindow window, TimeSpan time, int deviceId, string name, MidiMessage message)`
+    —— 把一条解析结果转成可分发的事件；
+  - `void Reset()` —— 清空解析状态。
+  实例内部保存 running status、SysEx 累积与未完成消息字节，跨多次 `Feed` 调用保持状态
+  （设备按轮询分块读到一半消息时能继续解析）；需要跨读取保持状态时一律使用同一个实例。
 - `DeviceDescriptor`（Core，通用外设信息）：`int Id`、`string Name`、`DeviceType`（Gamepad/
   Joystick/Midi/Pen/Touch）、`bool IsConnected`。
 
@@ -291,7 +296,8 @@ PenMotion/PenDown 时合入。）
   - 后端 1（Linux，零依赖）：读取 `/dev/snd/midiC*D*`（O_RDONLY 非阻塞）不可靠 → 改用
     `ffmpeg`? no。实际可用路径：`Line.Framework.Default/IO/Midi/MidiInputDevice.cs`
     以「文件/命名管道/任意 `Stream`」为输入源轮询原始 MIDI 字节并调用 Core 的
-    `MidiStreamParser.Feed` + `MidiStreamParser.ToEvent` 产出 `MidiEvent`；同时在 Linux 上可选探测 ALSA seq
+    `MidiStreamParser.Feed` + `MidiStreamParser.ToEvent` 产出 `MidiEvent`（契约见 §7）；
+    同时在 Linux 上可选探测 ALSA seq
     （`/dev/snd/seq` 需要 ioctl，不做）；提供 `OpenStream(Stream)` 公开入口，便于测试与
     第三方接入。这条在文档中说明平台限制（无 OS MIDI API 依赖，不做原生驱动）。
 - **WindowModule / InputModule 接线**：SDLK 设备事件经 `RawEvent` 流自动到达；
@@ -330,9 +336,10 @@ PenMotion/PenDown 时合入。）
   - 支持多声道（以第一声道做相似度搜索，所有声道用同一位置）；
   - 参数仅暴露 `Semitones`（±24 半音）、`Mix`（干湿混合 0..1，默认 1=全变调；0=原声）与 `Enabled`；
   - `Process` 无托管分配（预分配环形数组）；`Reset()` 清状态；有约一个分析帧量级的算法延迟。
-- 采样率/声道数变化（`Process` 传入的 `sampleRate`/`channels` 与上次不同）时重建缓冲参数并分配；
-  这属于非稳态（通常只在设备切换/首次处理时发生一次），稳态 `Process` 不分配。
-  若要求严格硬实时，可在创建时按最大规格预分配（本期未做）。
+- 缓冲分配策略：首次处理（或采样率/声道数变化）时一次性预分配环形缓冲，之后稳态 `Process`
+  不再分配；同一流上改半音/参数只做原地重置（复用缓冲）。
+  采样率/声道变化属于配置切换（设备切换，非稳态），需要重建缓冲；如需在这条路径上也零分配，
+  可在设备初始化阶段按目标采样率/声道预热一次（本期未做，已知限制）。
 
 ### 验收
 
@@ -365,10 +372,10 @@ PenMotion/PenDown 时合入。）
     下限钳到 `MinDb`。
   - 频率 ≤ 0 或 ≥ 采样率/2（真实 Nyquist 频率）直接返回 `MinDb`（不抛）。
   - 默认不含插件/增益；`includeEffects=true` 用处理后缓冲。
-- 线程安全：逻辑线程读取时持系统锁（与混音互斥）；临界区只做最近 ≤2048 帧的 RMS 求和
-  或 Goertzel，耗时微秒级，不会死锁，但**不是严格无锁**（极端实时要求下逻辑线程持锁期间
-  音频线程短暂等待）。如需硬实时可后续改为双缓冲/原子发布快照（本期未做）。
-  缓冲只保留最近 `SpectrumWindowFrames`（常量 2048）。
+- 线程安全（设计取舍）：**不使用无锁双缓冲，明确采用系统锁互斥**——逻辑线程读取与音频线程
+  混音共享 `system.Sync`，临界区内只处理最近 ≤2048 帧的窗口（RMS 求和 / Goertzel），
+  不会死锁、不会出现无界等待；这是已知的有界互斥停顿，不满足硬实时要求时再改为双缓冲快照
+  （列为后续优化，本期不改）。缓冲只保留最近 `SpectrumWindowFrames`（常量 2048）。
 - 记录最近样本的缓冲只在播放时更新；停止/暂停后保持最后一块（或清零？按「某一时刻」
   语义：停止时清为静音）。
 
