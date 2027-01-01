@@ -1638,6 +1638,8 @@ void main()
                 }
             );
 
+            VideoPlayer.GraphicsDevice = gpuModule.Device;
+            VideoPlayer.GraphicsLayout = rendererModule.ResourceLayout;
             var videoPlayer = new VideoPlayer
             {
                 Name = "VideoPlayer",

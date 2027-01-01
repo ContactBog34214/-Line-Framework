@@ -9,16 +9,17 @@ using Line.Framework.UI;
 namespace Line.Framework.Default.UIWidgets;
 
 /// <summary>
-/// 基础视频控件：从资源管理器（或显式注入）取 <c>"Video"</c> 资源，
-/// 把当前解码帧渲染成一张纹理铺满控件。
+/// 基础视频控件：从资源管理器（或显式注入）取 <see cref="VideoHandle"/>，
+/// 每换一帧把 RGBA 像素上载进自建的 <see cref="ITexture"/> 并铺满控件。
 /// <para>
-/// 生命周期：<see cref="VideoId"/> 指向资源管理器里的 <see cref="RVideo"/>；
-/// 控件持有租约（防止自动回收），内容缓存按 <see cref="VideoHandle.FrameVersion"/>
-/// 变化重建 —— 每换一帧重画一次顶点（不换帧走缓存，开销为零）。
+/// 生命周期：<see cref="VideoId"/> 指向资源管理器里的 <c>RVideo</c>；控件持有租约
+/// （防止自动回收），内容缓存按 <see cref="VideoHandle.FrameVersion"/> 变化重建——
+/// 每换一帧重画顶点并上传像素；帧不变走缓存，开销为零。
 /// </para>
 /// <para>
-/// 播放控制：<see cref="Handle"/> 暴露 <c>Play/Pause/Stop/Seek</c>（也可以直接拿资源句柄自己控制）。
-/// 控件本身只负责「画当前帧」，播放逻辑都在 <see cref="VideoHandle"/> 里。
+/// 纹理是控件<b>自建</b>的（构造时传入设备与 UI 资源布局）：创建与上载都在渲染线程
+/// 的 <see cref="BuildContent"/> 里完成（SDL3 要求 GPU 调用与设备同线程）。
+/// 解码由 <see cref="VideoHandle"/> 的后台线程负责，控件只消费已发布的帧。
 /// </para>
 /// </summary>
 public class VideoPlayer : UIWidget
@@ -26,11 +27,27 @@ public class VideoPlayer : UIWidget
     /// <summary>显式指定的资源提供者（构造注入）；null 时从 Context 取。</summary>
     private readonly IResourceProvider _providerOverride;
 
+    private readonly IGraphicsDevice device;
+    private readonly IResourceLayout layout;
+
     /// <param name="manager">资源管理器；null（默认）= 从 Context 取。</param>
-    public VideoPlayer(ResourceManager manager = null)
+    /// <param name="device">
+    /// GPU 设备（用于创建视频帧纹理）。null（默认）= 用 <see cref="GraphicsDevice"/> 属性
+    /// 由宿主赋值（SimpleGame 在 BuildUI 里赋）。
+    /// </param>
+    /// <param name="layout">
+    /// UI 纹理资源布局（与 <c>UIImage</c>/渲染器一致）。null 时同上由宿主赋值。
+    /// </param>
+    public VideoPlayer(ResourceManager manager = null, IGraphicsDevice device = null, IResourceLayout layout = null)
     {
         _providerOverride = manager;
+        this.device = device;
+        this.layout = layout;
     }
+
+    /// <summary>宿主注入的设备/布局（构造未给时用；渲染线程只读）。</summary>
+    public static IGraphicsDevice GraphicsDevice { get; set; }
+    public static IResourceLayout GraphicsLayout { get; set; }
 
     private string _videoId = "";
 
@@ -44,6 +61,7 @@ public class VideoPlayer : UIWidget
                 return;
             _videoId = value ?? "";
             ReleaseLease();
+            DisposeTexture();
             _handle = null;
             _lastFrameVersion = -1;
             InvalidateContent();
@@ -61,13 +79,18 @@ public class VideoPlayer : UIWidget
     private VideoHandle _handle;
     private long _lastFrameVersion = -1;
 
+    // 自建纹理与资源集（首帧解出后按帧尺寸创建；换分辨率时重建）
+    private ITexture texture;
+    private IResourceSet resourceSet;
+    private int texWidth;
+    private int texHeight;
+
     /// <summary>诊断日志去重。</summary>
     private bool _reportedError;
     private bool _reportedNoHandle;
+    private bool _reportedTexError;
 
-    /// <summary>
-    /// 当前视频句柄（<see cref="VideoId"/> 有效且已装载后非空）；播放控制用它。
-    /// </summary>
+    /// <summary>当前视频句柄（<see cref="VideoId"/> 有效且已装载后非空）；播放控制用它。</summary>
     public VideoHandle Handle => _handle;
 
     /// <summary>便捷播放控制（句柄未就绪时是 no-op）。</summary>
@@ -92,6 +115,7 @@ public class VideoPlayer : UIWidget
         if (string.IsNullOrEmpty(_videoId))
         {
             ReleaseLease();
+            DisposeTexture();
             writer.Quad(Vector2.Zero, size, BackgroundColor.Value);
             return;
         }
@@ -107,12 +131,10 @@ public class VideoPlayer : UIWidget
 
         writer.Quad(Vector2.Zero, size, BackgroundColor.Value);
 
-        ResourceSetArg arg;
         VideoHandle handle;
         try
         {
             handle = provider.GetResource<VideoHandle>(_videoId).GetAwaiter().GetResult();
-            arg = provider.GetResource<ResourceSetArg>(_videoId).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
@@ -125,9 +147,9 @@ public class VideoPlayer : UIWidget
             return;
         }
 
-        if (arg?.ResourceSet == null)
+        if (handle == null)
         {
-            // 尚未装载完（解码器还在打开/首帧未解出）：下一帧重试
+            // 资源登记了但还没 Load（解码器未打开）：下一帧重试
             ContentIncomplete = true;
             return;
         }
@@ -135,32 +157,112 @@ public class VideoPlayer : UIWidget
         _reportedError = false;
         _handle = handle;
 
-        var frame = handle?.CurrentFrame;
-        long version = handle?.FrameVersion ?? -1;
+        var frame = handle.CurrentFrame;
+        long version = handle.FrameVersion;
         bool frameChanged = version != _lastFrameVersion;
         _lastFrameVersion = version;
 
-        // 每帧解出新帧时把像素上载进纹理（GPU Update 是廉价流上传）；
-        // 帧没变走缓存顶点，不重画也不上载。
-        if (frame != null && frameChanged)
+        if (frame == null)
+        {
+            // 尚未解出首帧：下一帧重试
+            ContentIncomplete = true;
+            return;
+        }
+
+        // 每帧解出新帧时把像素上载进纹理；帧没变走缓存顶点，不上载也不重画
+        if (frameChanged && EnsureTexture(frame.Width, frame.Height))
         {
             try
             {
-                arg.Texture.Update(frame.Pixels);
+                texture.Update(frame.Pixels);
             }
             catch (Exception ex)
             {
-                if (!_reportedNoHandle)
+                if (!_reportedTexError)
                 {
-                    _reportedNoHandle = true;
-                    Log.Error(
-                        $"[VideoPlayer] '{Name}' texture update failed ({arg.Texture.Width}x{arg.Texture.Height} vs frame {frame.Width}x{frame.Height}): {ex.Message}"
-                    );
+                    _reportedTexError = true;
+                    Log.Error($"[VideoPlayer] '{Name}' texture update failed: {ex.Message}");
                 }
             }
         }
 
-        writer.Quad(Vector2.Zero, size, Color.Value, arg.ResourceSet);
+        if (resourceSet != null)
+            writer.Quad(Vector2.Zero, size, Color.Value, resourceSet);
+    }
+
+    /// <summary>
+    /// 确保自建纹理与资源集与帧尺寸匹配（尺寸变化时重建；创建/释放都在渲染线程）。
+    /// 返回纹理是否可用。
+    /// </summary>
+    private bool EnsureTexture(int width, int height)
+    {
+        var dev = device ?? GraphicsDevice;
+        var lay = layout ?? GraphicsLayout;
+        if (dev == null || lay == null)
+        {
+            if (!_reportedTexError)
+            {
+                _reportedTexError = true;
+                Log.Error(
+                    "[VideoPlayer] no GPU device/layout for video texture "
+                    + "(pass them to the constructor or set VideoPlayer.GraphicsDevice/GraphicsLayout)."
+                );
+            }
+            return false;
+        }
+        if (texture != null && texWidth == width && texHeight == height)
+            return true;
+
+        DisposeTexture();
+        try
+        {
+            texWidth = width;
+            texHeight = height;
+            texture = dev.ResourceFactory.CreateTexture(
+                new TextureCreateInfo
+                {
+                    Width = (uint)width,
+                    Height = (uint)height,
+                    Format = PixelFormat.R8G8B8A8UNorm,
+                    Usage = TextureUsage.Sampled,
+                    MipLevels = 1,
+                    ArrayLayers = 1,
+                }
+            );
+            resourceSet = dev.ResourceFactory.CreateResourceSet(
+                new() { Layout = lay, Texture = texture }
+            );
+            _reportedTexError = false;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"[VideoPlayer] '{Name}' failed to create video texture {width}x{height}: {ex.Message}");
+            DisposeTexture();
+            return false;
+        }
+    }
+
+    private void DisposeTexture()
+    {
+        var dev = device ?? GraphicsDevice;
+        if (dev != null)
+        {
+            // 交给设备的延迟释放：资源可能仍被在途命令引用（SDL3 延迟回收）。
+            if (resourceSet != null)
+                dev.DisposeWhenIdle(resourceSet);
+            if (texture != null)
+                dev.DisposeWhenIdle(texture);
+        }
+        else
+        {
+            resourceSet?.Dispose();
+            texture?.Dispose();
+        }
+        resourceSet = null;
+        texture = null;
+        texWidth = 0;
+        texHeight = 0;
     }
 
     /// <summary>
@@ -200,6 +302,7 @@ public class VideoPlayer : UIWidget
     protected override void OnDetached()
     {
         ReleaseLease();
+        DisposeTexture();
         base.OnDetached();
     }
 }

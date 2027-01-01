@@ -6,7 +6,6 @@ using Line.Framework.Default.App.Modules.UI;
 using Line.Framework.Default.UIWidgets;
 using Line.Framework.Resource;
 using Line.Framework.Resource.Video;
-using Line.Framework.Resource.Video;
 using Line.Framework.Types;
 using Line.Framework.UI;
 
