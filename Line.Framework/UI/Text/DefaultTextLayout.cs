@@ -244,11 +244,78 @@ public sealed class DefaultTextLayout : ITextLayout
 
         float[] widths = new float[count];
         int[] clusterLevels = new int[count];
+        var clusterIndexAt = new Dictionary<int, int>(count);
         for (int i = 0; i < count; i++)
         {
             var c = clusters[i];
-            widths[i] = ClusterAdvance(line, c, options);
             clusterLevels[i] = levels[Math.Clamp(c.Start, 0, levels.Length - 1)];
+            clusterIndexAt[c.Start] = i;
+        }
+
+        // 插入点宽度必须与实际绘制一致：绘制是按「同字体 + 同级别」的 run 整体整形的
+        // （含 kerning/连字/上下文替换），所以这里同样按 run 整形，再把每个字形的
+        // advance 归到它所属的簇上（glyph.Cluster 是相对 run 起点的 UTF-16 偏移）。
+        {
+            float fontSize = options.FontSize;
+            float letterSpacing = options.LetterSpacing;
+            int runStart = -1;
+            int runEnd = -1;
+            int runLevel = 0;
+            ITextFont runFont = null;
+            var runGlyphs = new List<ShapedGlyph>(16);
+
+            void FlushRun()
+            {
+                if (runFont == null || runEnd <= runStart)
+                    return;
+                runGlyphs.Clear();
+                runFont.Shape(line, runStart, runEnd - runStart, fontSize, (runLevel & 1) == 1, runGlyphs);
+                // 把 run 的每个簇宽度归零后，按字形 Cluster 累加 advance
+                int firstIdx = clusterIndexAt[runStart];
+                int endIdx = clusterIndexAt.TryGetValue(runEnd, out var e) ? e : count;
+                for (int ci = firstIdx; ci < endIdx; ci++)
+                    widths[ci] = 0f;
+                foreach (var g in runGlyphs)
+                {
+                    int absStart = runStart + g.Cluster;
+                    // 找到不大于 absStart 的最近簇（组合簇的字形 Cluster 可能指向簇内）
+                    int ci = clusterIndexAt.TryGetValue(absStart, out var idx) ? idx : -1;
+                    if (ci < 0)
+                    {
+                        ci = firstIdx;
+                        for (int k = firstIdx; k < endIdx; k++)
+                        {
+                            if (clusters[k].Start <= absStart)
+                                ci = k;
+                            else
+                                break;
+                        }
+                    }
+                    widths[ci] += g.Advance * letterSpacing;
+                }
+            }
+
+            foreach (var c in clusters)
+            {
+                if (c.Length <= 0)
+                    continue;
+                var font = options.Fonts.SelectFont(line, c.Start, c.Length);
+                int level = levels[Math.Clamp(c.Start, 0, levels.Length - 1)];
+                int end = c.Start + c.Length;
+                if (runFont != null && ReferenceEquals(font, runFont) && level == runLevel)
+                {
+                    runEnd = end;
+                    continue;
+                }
+                if (runFont != null)
+                    FlushRun();
+                runFont = font;
+                runStart = c.Start;
+                runEnd = end;
+                runLevel = level;
+            }
+            if (runFont != null)
+                FlushRun();
         }
 
         // 视觉顺序（L2）
@@ -406,8 +473,10 @@ public sealed class DefaultTextLayout : ITextLayout
             if (current > 0f && current + w > availableWidth && LineBreak.IsSpace(firstCp[k]))
             {
                 // 行尾空格：挂在上一行行尾后立即断行，不要把它挤到下一行开头。
+                // 但空格本身是文本末尾、或后面紧跟显式换行时，不再额外插换行（否则多出一个空行）。
                 AppendRange(lineStart, k + 1);
-                sb.Append('\n');
+                if (k + 1 < count && !isNewline[k + 1])
+                    sb.Append('\n');
                 lineStart = k + 1;
                 current = 0f;
                 lastBreak = -1;

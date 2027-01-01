@@ -24,7 +24,7 @@ public sealed class UIRichText : UIWidget
     private readonly Dictionary<string, Font> _fontCache = [];
     private readonly HashSet<string> _reportedIds = [];
     private IResourceProvider cacheProvider;
-    private bool _reportedNoFont;
+    private bool _fontPending;
 
     private DynamicValue<string> _text = new(string.Empty);
     private DynamicValue<RgbaFloat> _color = new(new RgbaFloat(1f, 1f, 1f, 1f));
@@ -116,7 +116,15 @@ public sealed class UIRichText : UIWidget
             return null;
         try
         {
-            var f = provider.GetResource<Font>(id).GetAwaiter().GetResult();
+            // 不阻塞渲染线程：资源尚未加载完成时返回 null，并置 _fontPending 让下一帧重试
+            // （调用方会因 ContentIncomplete 触发重建；死锁/每帧卡顿风险都随之避免）。
+            var task = provider.GetResource<Font>(id);
+            if (!task.IsCompleted)
+            {
+                _fontPending = true;
+                return null;
+            }
+            var f = task.Result;
             if (f != null)
                 _fontCache[id] = f;
             return f;
@@ -127,17 +135,6 @@ public sealed class UIRichText : UIWidget
                 Log.Error($"[UIRichText] failed to get font '{id}': {ex.Message}");
             return null;
         }
-    }
-
-    private Font FirstFont()
-    {
-        foreach (var id in _fontId)
-        {
-            var f = TryGetFont(id);
-            if (f != null)
-                return f;
-        }
-        return null;
     }
 
     private Font PickFont(RichTextSpan span, string cluster)
@@ -159,7 +156,7 @@ public sealed class UIRichText : UIWidget
                 continue;
             // 彩色呈现的序列（©️、1️⃣、ZWJ/国旗/肤色）优先交给带彩色表的字体，
             // 即使前面的文字字体也有 base 字形。
-            if (emojiPresentation && candidate.HasColorGlyphs)
+            if (emojiPresentation && candidate.HasGlyph(cp) && candidate.HasColorGlyphs)
                 return candidate;
             if (candidate.HasGlyph(cp))
             {
@@ -232,6 +229,7 @@ public sealed class UIRichText : UIWidget
         public int FirstCp;
         public int LastCp;
         public bool Newline;
+        public float ApproxWidth; // 单簇独立整形的宽度（断行估算用，避免每 token 重整行）
     }
 
     private sealed class VisualRun
@@ -441,21 +439,7 @@ public sealed class UIRichText : UIWidget
         if (_fontId.Count == 0 && string.IsNullOrEmpty(_text.Value))
             return;
 
-        var first = FirstFont();
-        if (first == null)
-        {
-            ContentIncomplete = true;
-            if (!_reportedNoFont)
-            {
-                _reportedNoFont = true;
-                Log.Debug(
-                    $"[UIRichText] '{Name}' has no usable font (ids=[{string.Join(",", _fontId)}]); will retry every frame.",
-                    foldKey: "UIRichText.NoFont"
-                );
-            }
-            return;
-        }
-        _reportedNoFont = false;
+        _fontPending = false;
 
         float scale = MathF.Max(RenderScale, 0.01f);
         float baseSize = MathF.Max(_fontSize.Value, 1f) * scale;
@@ -492,6 +476,13 @@ public sealed class UIRichText : UIWidget
                 }
                 int firstCp = FirstCodePoint(cluster);
                 int lastCp = LastCodePoint(cluster);
+                // 单簇宽度（独立整形一次，仅用于断行时的快速估算）
+                float approxWidth = 0f;
+                var single = new List<ShapedGlyph>(2);
+                font.Shape(cluster, 0, cluster.Length, spanSize, false, single);
+                foreach (var g in single)
+                    approxWidth += g.Advance * LetterSpacing;
+
                 tokens.Add(
                     new Token
                     {
@@ -503,6 +494,7 @@ public sealed class UIRichText : UIWidget
                         Text = cluster,
                         FirstCp = firstCp,
                         LastCp = lastCp,
+                        ApproxWidth = approxWidth,
                     }
                 );
                 i = next;
@@ -529,17 +521,22 @@ public sealed class UIRichText : UIWidget
             current = new Line();
         }
 
+        // 当前行各 token 的单簇估算宽度和：只在接近行宽时做一次精确整形测量，
+        // 避免每加入一个 token 就把整行重新整形一遍（长行/长单词的 O(n²) 开销）。
+        float estWidth = 0f;
+
         for (int i = 0; i < tokens.Count; i++)
         {
             var t = tokens[i];
             if (t.Newline)
             {
                 FinishLine();
+                estWidth = 0f;
                 continue;
             }
 
             bool overflow = false;
-            if (AutoBreakLine && current.Tokens.Count > 0)
+            if (AutoBreakLine && current.Tokens.Count > 0 && estWidth + t.ApproxWidth > size.X * 0.85f)
             {
                 var prospective = new List<Token>(current.Tokens.Count + 1);
                 prospective.AddRange(current.Tokens);
@@ -553,6 +550,7 @@ public sealed class UIRichText : UIWidget
                 {
                     current.Tokens.Add(t);
                     FinishLine();
+                    estWidth = 0f;
                     continue;
                 }
 
@@ -575,14 +573,19 @@ public sealed class UIRichText : UIWidget
                     current.Tokens.RemoveRange(breakAt, current.Tokens.Count - breakAt);
                     FinishLine();
                     current.Tokens.AddRange(carry);
+                    estWidth = 0f;
+                    foreach (var c in carry)
+                        estWidth += c.ApproxWidth;
                 }
                 else
                 {
                     FinishLine();
+                    estWidth = 0f;
                 }
             }
 
             current.Tokens.Add(t);
+            estWidth += t.ApproxWidth;
         }
         if (current.Tokens.Count > 0 || lines.Count == 0)
             FinishLine();
@@ -630,7 +633,7 @@ public sealed class UIRichText : UIWidget
                         {
                             float glyphScale = run.Size / MathF.Max(texture.FontSize, 1f);
                             var position = new Vector2(
-                                MathF.Round(x + runX + texture.BearingX * glyphScale),
+                                MathF.Round(x + runX + glyph.OffsetX + texture.BearingX * glyphScale),
                                 MathF.Round(baseline + glyph.OffsetY + texture.BearingY * glyphScale)
                             );
                             var glyphSize = new Vector2(
@@ -660,7 +663,12 @@ public sealed class UIRichText : UIWidget
             y += line.Height * LineSpacing;
         }
 
-        if (!anyGlyph && !string.IsNullOrWhiteSpace(source) && resourceMissing)
+        if (_fontPending)
+            ContentIncomplete = true;
+        else if (!anyGlyph && !string.IsNullOrWhiteSpace(source) && resourceMissing)
+            ContentIncomplete = true;
+        // 字体尚未就绪（或全部缺字）时没有任何 token：标记未完成以触发重试
+        if (_fontPending || (tokens.Count == 0 && !string.IsNullOrWhiteSpace(source)))
             ContentIncomplete = true;
     }
 

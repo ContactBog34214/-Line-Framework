@@ -247,17 +247,18 @@ public static class Bidi
 
     private static BidiType Classify(int cp)
     {
+        // 数字要先于阿拉伯字母范围判断：阿拉伯-印度数字（U+0660-0669 / U+06F0-06F9）
+        // 落在 IsArabic 的 0x0600-0x08FF 里，但按 UAX#9 应归为 AN 而不是 AL。
+        if (cp >= '0' && cp <= '9')
+            return BidiType.EN;
+        if ((cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06F0 && cp <= 0x06F9))
+            return BidiType.AN;
+
         // 强类型
         if (IsHebrew(cp) || cp is 0x200F or 0x202B or 0x202E or 0x2067)
             return BidiType.R;
         if (IsArabic(cp))
             return BidiType.AL;
-
-        // 数字
-        if ((cp >= '0' && cp <= '9'))
-            return BidiType.EN;
-        if ((cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06F0 && cp <= 0x06F9))
-            return BidiType.AN;
 
         // 空白/分隔/格式
         if (cp == '\t')
