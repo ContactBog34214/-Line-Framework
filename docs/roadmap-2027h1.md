@@ -39,9 +39,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - `long BaseFrame { get; }` —— 当前窗口基址（可定位/全量载入的 Channel 恒为 0；
   与 64 位帧号一致，长时间运行的流式 Channel 不会溢出）。
 - `void ReportPosition(VirtualAudio audio, double positionFrames)` —— 混音步之后由
-  `VirtualAudio` 上报自己的当前播放位置（绝对时间轴，double）；流式 Channel 据此在内部
-  计算 `trim = min(存活 Audio 位置) - MarginFrames` 并卸载已消费历史（可定位 Channel 无操作）；
-  调用方必须持有系统锁。
+  `VirtualAudio` 上报自己的当前播放位置（绝对时间轴，double，**可在音频线程调用、无需持锁**）；
+  流式 Channel 内部以原子/无锁方式登记位置并计算 `trim = min(存活 Audio 位置) - MarginFrames`，
+  把 trim 结果原子发布给卸载方；可定位 Channel 无操作。
 
 `VirtualAudioChannel` / `MiniaudioChannel`（非可定位、非 `allowSeek` 的流式模式）：
 
@@ -50,10 +50,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 列表（`livePositions`），
   在混音步之后请求「已消费帧卸载」：`trim = min(存活 Audio 位置) - MarginFrames`，
   `MarginFrames = 1s` 采样帧（给插值/微小回退留余量）。
-  **并发约定（与 `ReportPosition` 一致）**：存活表由系统锁（`system.Sync`）保护；
-  `ReportPosition` 由音频混音线程在混音步之后调用（调用方必须持有系统锁，即混音本来就在该锁内运行）；
-  逻辑线程的 CreateAudio / Dispose 也持同一把锁，且只做 O(1) 的插入/删除/取最小值，不做耗时操作，
-  因此音频线程不会长时间等待逻辑线程。
+  **并发约定（与 `ReportPosition` 一致，无锁）**：存活位置表用不可变快照 + 原子引用替换维护；
+  音频线程的 `ReportPosition` 与逻辑线程的 CreateAudio / Dispose 都只做原子读/原子替换（O(1)、
+  不持锁、不互相等待），因此实时音频线程永远不会因为逻辑线程而被阻塞。
 - 没有存活 Audio 时保留基址不动（新 Audio 从 `BaseFrame` 开始播放，而不是从 0 ——
   卸载掉的历史帧不可回放，文档明确说明；这与「流式 Channel 只能定位到已缓冲位置」一致）。
 - 新 Audio 的初始位置 = 当前 `BaseFrame`（`VirtualAudio` 构造时读 `channel.BaseFrame`；
@@ -178,8 +177,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
     （首个强字符，缺省 LTR）、弱类型（W1–W7）、中性类型（N1/N2，括号对简化为 ON）、
     隐式级别（I1/I2）、行尾复位（L1）与重排（L2）；不含显式嵌入/覆盖控制符。
   - 输出每字符的 bidi level；`ParagraphDirection` 选项（自动/LTR/RTL）。
-  - 在 `DefaultTextLayout` 中对每行解析级别并按段落基础方向（Auto 时从行内首个强字符推断），
-    切出 level 相同的 run，按视觉顺序（L2）重排，run 内以 RTL/LTR 方向调用
+  - 在 `DefaultTextLayout` 中**先按显式换行拆段落、对每个段落用首个强字符解析段落基础方向**
+    （Auto 时；整段各行共用同一个基础方向，不按行各自猜），对每行解析级别并切出 level 相同的 run，
+    按视觉顺序（L2）重排，run 内以 RTL/LTR 方向调用
     `ITextFont.Shape`（HarfBuzz 显式设置 Direction）。
 - **UAX #14 断行机会（简化）** `LineBreak.cs`：按 Unicode 行类近似表（空格、连字符、
   CJK 表意字、标点、数字等）给出可断点；优先在断点处断行，超长单词再逐字素硬断；
@@ -380,11 +380,12 @@ PenMotion/PenDown 时合入。）
     下限钳到 `MinDb`。
   - 频率 ≤ 0 或 ≥ 采样率/2（真实 Nyquist 频率）直接返回 `MinDb`（不抛）。
   - 默认不含插件/增益；`includeEffects=true` 用处理后缓冲。
-- 线程安全：采用**无锁快照读取（三缓冲 + 原子索引轮换，零分配）**——混音线程每块写入当前
-  空闲缓冲，写完用原子操作轮换发布索引；读取端原子读取当前快照索引并在锁外做 RMS/Goertzel
-  计算，计算完成后再取下一次快照。三份缓冲保证任一时刻「写端正在写的一份、已发布供读的一份、
-  读端可能还在用的一份」互不重叠（不会出现双缓冲那样写端覆盖读端旧缓冲的数据竞争）；全程
-  不持锁、不阻塞混音/音频线程。缓冲只保留最近 `SpectrumWindowFrames`（常量 2048）。
+- 线程安全：采用**无锁快照读取（三缓冲 + 读端占用协议，零分配）**——三份缓冲各有占用标记：
+  读取端用原子操作认领当前已发布的缓冲（置自身占用并交换读索引），在锁外做 RMS/Goertzel 计算，
+  算完清占用；写端每块只选一份**空闲**缓冲写入，写完原子轮换发布索引；若目标缓冲仍被读端占用
+  （计算超过两个音频块），写端跳过该槽位继续用下一份空闲缓冲（不会覆盖读端仍在使用的缓冲，
+  无需等待、不会数据竞争）。全程不持锁、不阻塞混音/音频线程。缓冲只保留最近
+  `SpectrumWindowFrames`（常量 2048）。
 - 记录最近样本的缓冲只在播放时更新；停止/暂停后保持最后一块（或清零？按「某一时刻」
   语义：停止时清为静音）。
 
@@ -433,7 +434,9 @@ PenMotion/PenDown 时合入。）
 
 - 预置滤镜各自作用于已知像素得到预期值（灰度公式、反相 1-p、亮度/对比度钳制、
   模糊核归一化、阈值二值化）；管线顺序敏感（先灰度后色调 vs 反之）。
-- 大图（1920×1080）应用若干滤镜不产生额外托管分配（除结果本身）。
+- 大图（1920×1080）应用若干滤镜的**稳态不产生新的托管堆分配**：需要临时缓冲的滤镜
+  （盒式模糊/锐化等）从 `ArrayPool<float>.Shared` 租借并在 `finally` 归还（不是 `new` 数组、
+  也不用实例字段缓存以免并发调用互相踩踏），池化复用后不产生 GC 压力。
 
 ---
 
