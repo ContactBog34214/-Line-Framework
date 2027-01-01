@@ -21,6 +21,10 @@ public static class LineBreak
         if (prevLast < 0)
             return false;
 
+        // 不换行空格（U+00A0 / U+202F）两侧不允许断行
+        if (IsNoBreakSpace(prevLast) || IsNoBreakSpace(nextFirst))
+            return false;
+
         // 禁则：行尾不能是开始标点，行首不能是闭合标点
         if (IsOpening(prevLast) || IsClosing(nextFirst))
             return false;

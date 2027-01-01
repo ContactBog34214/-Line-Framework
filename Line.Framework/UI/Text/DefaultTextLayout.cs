@@ -206,12 +206,24 @@ public sealed class DefaultTextLayout : ITextLayout
         int lineCount = 1;
 
         int lineStart = 0;
+        var measureOptions = options;
         for (int i = 0; i <= text.Length; i++)
         {
             if (i != text.Length && text[i] != '\n')
                 continue;
 
-            maxWidth = MathF.Max(maxWidth, MeasureLine(text[lineStart..i], options));
+            // 行宽测量也按所在段落解析基础方向（与 Layout 一致），不能按行各自猜
+            int paraStart = lineStart;
+            int paraEnd = i;
+            for (int k = lineStart - 1; k >= 0; k--)
+                if (text[k] == '\n') { paraStart = k + 1; break; }
+            for (int k = i; k < text.Length; k++)
+                if (text[k] == '\n') { paraEnd = k; break; }
+            measureOptions.Direction = ResolveParagraphBase(
+                paraStart >= 0 && paraEnd >= paraStart ? text[paraStart..paraEnd] : "",
+                options.Direction
+            );
+            maxWidth = MathF.Max(maxWidth, MeasureLine(text[lineStart..i], measureOptions));
             if (i != text.Length)
                 lineCount++;
 
@@ -239,8 +251,15 @@ public sealed class DefaultTextLayout : ITextLayout
         int lineStartInBefore = before.Length - currentLine.Length;
         int caretInLine = Math.Clamp(index - lineStartInBefore, 0, currentLine.Length);
 
-        // 与 Layout 对齐：基础方向按段落（整段文本的强字符）解析，而不是按当前行各自猜
-        ParagraphDirection paraDir = ResolveParagraphBase(text, options.Direction);
+        // 与 Layout 对齐：基础方向按「插入点所在段落」（显式换行分隔）解析，而不是按当前行各自猜
+        int paraStart = lineStartInBefore;
+        int paraEnd = index;
+        for (int k = lineStartInBefore - 1; k >= 0; k--)
+            if (before[k] == '\n') { paraStart = k + 1; break; }
+        for (int k = index; k < text.Length; k++)
+            if (text[k] == '\n') { paraEnd = k; break; }
+        string paragraph = text[Math.Min(paraStart, text.Length)..Math.Min(paraEnd, text.Length)];
+        ParagraphDirection paraDir = ResolveParagraphBase(paragraph, options.Direction);
         float x = CaretX(currentLine, caretInLine, options, paraDir);
         float y = Math.Max(lines.Length - 1, 0) * LineStep(options);
         return new Vector2(x, y);
