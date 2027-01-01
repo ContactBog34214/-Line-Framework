@@ -536,6 +536,7 @@ public sealed class UIRichText : UIWidget
         // 避免每加入一个 token 就把整行重新整形一遍（长行/长单词的 O(n²) 开销）。
         float estWidth = 0f;
 
+        bool endedWithNewline = false;
         for (int i = 0; i < tokens.Count; i++)
         {
             var t = tokens[i];
@@ -543,8 +544,10 @@ public sealed class UIRichText : UIWidget
             {
                 FinishLine();
                 estWidth = 0f;
+                endedWithNewline = true;
                 continue;
             }
+            endedWithNewline = false;
 
             bool overflow = false;
             if (AutoBreakLine && current.Tokens.Count > 0 && estWidth + t.ApproxWidth > size.X * 0.85f)
@@ -598,7 +601,8 @@ public sealed class UIRichText : UIWidget
             current.Tokens.Add(t);
             estWidth += t.ApproxWidth;
         }
-        if (current.Tokens.Count > 0 || lines.Count == 0)
+        // 末尾换行要保留一个空行（"a\n" 是 2 行），与 DefaultTextLayout 的 Split('\n') 一致
+        if (current.Tokens.Count > 0 || lines.Count == 0 || endedWithNewline)
             FinishLine();
 
         // ---- 3) 垂直位置 ----

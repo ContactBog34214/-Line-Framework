@@ -247,8 +247,13 @@ public sealed class DefaultTextLayout : ITextLayout
 
         string before = text[..index];
         string[] lines = before.Split('\n');
-        string currentLine = lines.Length > 0 ? lines[^1] : "";
-        int lineStartInBefore = before.Length - currentLine.Length;
+        // 必须用「插入点所在的完整行」（行首到下一个 \n 或文本末尾）参与 L2 重排：
+        // 只拿插入点之前的前缀当整行，RTL/双向行的视觉位置会算错。
+        int lineStartInBefore = before.LastIndexOf('\n') + 1;
+        int lineEnd = text.IndexOf('\n', index);
+        if (lineEnd < 0)
+            lineEnd = text.Length;
+        string currentLine = text[lineStartInBefore..lineEnd];
         int caretInLine = Math.Clamp(index - lineStartInBefore, 0, currentLine.Length);
 
         // 与 Layout 对齐：基础方向按「插入点所在段落」（显式换行分隔）解析，而不是按当前行各自猜
