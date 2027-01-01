@@ -177,29 +177,11 @@ internal static class SDL3EventConverter
             ),
 
             // ---- 手柄 ----
-            SDL.EventType.GamepadButtonDown => GamepadEvent.ButtonChanged(
-                window,
-                time,
-                (int)evt.GButton.Which,
-                ToGamepadButton(evt.GButton.Button),
-                true
-            ),
+            SDL.EventType.GamepadButtonDown => HandleGamepadButton(window, time, evt, true),
 
-            SDL.EventType.GamepadButtonUp => GamepadEvent.ButtonChanged(
-                window,
-                time,
-                (int)evt.GButton.Which,
-                ToGamepadButton(evt.GButton.Button),
-                false
-            ),
+            SDL.EventType.GamepadButtonUp => HandleGamepadButton(window, time, evt, false),
 
-            SDL.EventType.GamepadAxisMotion => GamepadEvent.AxisChanged(
-                window,
-                time,
-                (int)evt.GAxis.Which,
-                ToGamepadAxis(evt.GAxis.Axis),
-                Math.Clamp(evt.GAxis.Value / 32768f, -1f, 1f)
-            ),
+            SDL.EventType.GamepadAxisMotion => HandleGamepadAxis(window, time, evt),
 
             SDL.EventType.GamepadAdded => HandleGamepadAdded(window, time, evt),
 
@@ -408,6 +390,75 @@ internal static class SDL3EventConverter
     {
         try { return SDL.GetJoystickNameForID(which); }
         catch { return null; }
+    }
+
+    private static IWindowEvent HandleGamepadButton(IWindow window, TimeSpan time, SDL.Event evt, bool isDown)
+    {
+        // 未覆盖的新按钮值不能伪装成 Misc1：转 UnknownEvent 保留原始事件，不产生假按键
+        if (!TryGamepadButton(evt.GButton.Button, out var button))
+            return new UnknownEvent(window, time, evt);
+        return GamepadEvent.ButtonChanged(window, time, (int)evt.GButton.Which, button, isDown);
+    }
+
+    private static IWindowEvent HandleGamepadAxis(IWindow window, TimeSpan time, SDL.Event evt)
+    {
+        if (!TryGamepadAxis(evt.GAxis.Axis, out var axis))
+            return new UnknownEvent(window, time, evt);
+        return GamepadEvent.AxisChanged(
+            window,
+            time,
+            (int)evt.GAxis.Which,
+            axis,
+            Math.Clamp(evt.GAxis.Value / 32768f, -1f, 1f)
+        );
+    }
+
+    private static bool TryGamepadButton(byte button, out GamepadButton result)
+    {
+        switch ((SDL.GamepadButton)button)
+        {
+            case SDL.GamepadButton.South: result = GamepadButton.South; return true;
+            case SDL.GamepadButton.East: result = GamepadButton.East; return true;
+            case SDL.GamepadButton.West: result = GamepadButton.West; return true;
+            case SDL.GamepadButton.North: result = GamepadButton.North; return true;
+            case SDL.GamepadButton.Back: result = GamepadButton.Back; return true;
+            case SDL.GamepadButton.Guide: result = GamepadButton.Guide; return true;
+            case SDL.GamepadButton.Start: result = GamepadButton.Start; return true;
+            case SDL.GamepadButton.LeftStick: result = GamepadButton.LeftStick; return true;
+            case SDL.GamepadButton.RightStick: result = GamepadButton.RightStick; return true;
+            case SDL.GamepadButton.LeftShoulder: result = GamepadButton.LeftShoulder; return true;
+            case SDL.GamepadButton.RightShoulder: result = GamepadButton.RightShoulder; return true;
+            case SDL.GamepadButton.DPadUp: result = GamepadButton.DpadUp; return true;
+            case SDL.GamepadButton.DPadDown: result = GamepadButton.DpadDown; return true;
+            case SDL.GamepadButton.DPadLeft: result = GamepadButton.DpadLeft; return true;
+            case SDL.GamepadButton.DPadRight: result = GamepadButton.DpadRight; return true;
+            case SDL.GamepadButton.Misc1: result = GamepadButton.Misc1; return true;
+            case SDL.GamepadButton.Misc2: result = GamepadButton.Misc2; return true;
+            case SDL.GamepadButton.Misc3: result = GamepadButton.Misc3; return true;
+            case SDL.GamepadButton.Misc4: result = GamepadButton.Misc4; return true;
+            case SDL.GamepadButton.Misc5: result = GamepadButton.Misc5; return true;
+            case SDL.GamepadButton.Misc6: result = GamepadButton.Misc6; return true;
+            case SDL.GamepadButton.LeftPaddle1: result = GamepadButton.Paddle1; return true;
+            case SDL.GamepadButton.RightPaddle1: result = GamepadButton.Paddle2; return true;
+            case SDL.GamepadButton.LeftPaddle2: result = GamepadButton.Paddle3; return true;
+            case SDL.GamepadButton.RightPaddle2: result = GamepadButton.Paddle4; return true;
+            case SDL.GamepadButton.Touchpad: result = GamepadButton.Touchpad; return true;
+            default: result = default; return false;
+        }
+    }
+
+    private static bool TryGamepadAxis(byte axis, out GamepadAxis result)
+    {
+        switch ((SDL.GamepadAxis)axis)
+        {
+            case SDL.GamepadAxis.LeftX: result = GamepadAxis.LeftX; return true;
+            case SDL.GamepadAxis.LeftY: result = GamepadAxis.LeftY; return true;
+            case SDL.GamepadAxis.RightX: result = GamepadAxis.RightX; return true;
+            case SDL.GamepadAxis.RightY: result = GamepadAxis.RightY; return true;
+            case SDL.GamepadAxis.LeftTrigger: result = GamepadAxis.LeftTrigger; return true;
+            case SDL.GamepadAxis.RightTrigger: result = GamepadAxis.RightTrigger; return true;
+            default: result = default; return false;
+        }
     }
 
     private static GamepadButton ToGamepadButton(byte button) =>

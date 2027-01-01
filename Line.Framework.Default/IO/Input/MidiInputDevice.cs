@@ -43,7 +43,10 @@ public sealed class MidiInputDevice : IDisposable
     /// 立即释放读取线程：本类不能 Dispose 调用方的流，若 Read 永久阻塞且无取消手段，
     /// 后台线程会保持存活（持有 <c>this</c>）直到流有数据或 EOF。
     /// </para>
-    /// <para>OwnsStream=true 时可不提供：等待超时后本类会关闭自己拥有的流来解除阻塞。</para>
+    /// <para>
+    /// OwnsStream=true 时关闭自有流是兜底手段，但**并非所有平台都能靠关闭流打断已阻塞的 Read**
+    /// （Linux 上关闭 fd 不会中断阻塞中的 read 系统调用）；阻塞型流/设备节点仍应提供本回调。
+    /// </para>
     /// </summary>
     public Action CancelRead { get; init; }
 
@@ -135,6 +138,25 @@ public sealed class MidiInputDevice : IDisposable
         ClearThread(t);
     }
 
+    /// <summary>
+    /// 事件时间：SDL_GetTicks（与 SDL 手柄事件同一基准：SDL 初始化后的毫秒数）。
+    /// 调用方未初始化 SDL 时退回 Environment.TickCount64，避免返回全 0 的时间。
+    /// </summary>
+    private static TimeSpan NowTime()
+    {
+        try
+        {
+            ulong ticks = SDL3.SDL.GetTicks();
+            if (ticks != 0)
+                return TimeSpan.FromMilliseconds((long)ticks);
+        }
+        catch
+        {
+            // SDL 未初始化/不可用：走兜底
+        }
+        return TimeSpan.FromMilliseconds(Environment.TickCount64);
+    }
+
     private void ClearThread(Thread t)
     {
         lock (stateLock)
@@ -222,7 +244,7 @@ public sealed class MidiInputDevice : IDisposable
                     {
                         var evt = MidiStreamParser.ToEvent(
                             window,
-                            TimeSpan.FromMilliseconds((long)SDL3.SDL.GetTicks()),
+                            NowTime(),
                             deviceId,
                             name,
                             m
