@@ -1638,7 +1638,8 @@ void main()
             var videoPanel = new UIContainer
             {
                 Name = "VideoPanel",
-                Position = new Coord2(new Vector2(-20, -20), new Vector2(1f, 1f)),
+                // Y 抬到输入框（底部 600x180）上面：命中测试尊重遮挡后，被输入框盖住的按钮就点不到了
+                Position = new Coord2(new Vector2(-20, -215), new Vector2(1f, 1f)),
                 Origin = new Vector2(1f, 1f),
                 Size = new Coord2(new Vector2(420, 380), Vector2.Zero),
                 // 注意：不要写 new DynamicValue<bool>(x)——T=bool 时会命中
