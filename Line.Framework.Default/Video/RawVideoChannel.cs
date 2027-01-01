@@ -17,6 +17,7 @@ public sealed class RawVideoChannel : IVideoChannel
     private readonly VideoFormat format;
     private readonly VideoInfo info;
     private readonly long frameCount;
+    private readonly long startOffset;
 
     public RawVideoChannel(Stream rawFrames, VideoFormat format)
     {
@@ -25,7 +26,10 @@ public sealed class RawVideoChannel : IVideoChannel
         if (format.Width <= 0 || format.Height <= 0)
             throw new ArgumentException("VideoFormat 的宽高必须为正。", nameof(format));
 
-        frameCount = frames.CanSeek ? Math.Max(0, (frames.Length - frames.Position) / format.FrameBytes) : -1;
+        // 起始偏移：数据可能不是从流位置 0 开始的（调用方先读过文件头再交进来），
+        // 帧数计算与所有定位都必须基于它，否则会读到错位的数据。
+        startOffset = frames.CanSeek ? frames.Position : 0;
+        frameCount = frames.CanSeek ? Math.Max(0, (frames.Length - startOffset) / format.FrameBytes) : -1;
         info = new VideoInfo
         {
             Format = format,
@@ -59,7 +63,7 @@ public sealed class RawVideoChannel : IVideoChannel
     public Stream OpenAudioStream() => throw new InvalidOperationException("原始帧通道没有音频轨。");
 
     public IVideo CreateVideo(VideoInstanceOptions options = null) =>
-        new RawVideoInstance(this, frames, options);
+        new RawVideoInstance(this, frames, format, startOffset, options);
 
     public void Dispose()
     {
@@ -72,13 +76,21 @@ internal sealed class RawVideoInstance : VideoInstanceBase
 {
     private readonly Stream stream;
     private readonly VideoFormat format;
+    private readonly long startOffset;
     private long nextIndex;
 
-    internal RawVideoInstance(IVideoChannel channel, Stream stream, VideoInstanceOptions options)
+    internal RawVideoInstance(
+        IVideoChannel channel,
+        Stream stream,
+        VideoFormat format,
+        long startOffset,
+        VideoInstanceOptions options
+    )
         : base(channel, options)
     {
         this.stream = stream;
-        format = channel.Format;
+        this.format = format;
+        this.startOffset = startOffset;
         StartWorker();
     }
 
@@ -106,15 +118,15 @@ internal sealed class RawVideoInstance : VideoInstanceBase
     {
         if (!stream.CanSeek)
             return; // 不可定位的流：定位请求忽略（继续顺序解码）
+
+        int frameBytes = Math.Max(1, format.FrameBytes);
+        long frames = Math.Max(0, (stream.Length - startOffset) / frameBytes);
         long index = Math.Max(0, format.TimeToIndex(position));
-        long offset = index * format.FrameBytes;
-        if (offset > stream.Length - (stream.Length % frameBytesSafe()))
-            offset = Math.Max(0, stream.Length - (stream.Length % frameBytesSafe()));
-        stream.Position = offset;
+        if (index >= frames)
+            index = Math.Max(0, frames - 1);
+        stream.Position = startOffset + index * frameBytes;
         nextIndex = index;
     }
-
-    private int frameBytesSafe() => Math.Max(1, format.FrameBytes);
 
     protected override void ResetCore() => SeekCore(TimeSpan.Zero);
 

@@ -265,8 +265,10 @@ public abstract class VideoInstanceBase : IVideo
         set
         {
             lock (gate)
+            {
                 prefetchBehind = Math.Max(0, value);
-            Monitor.PulseAll(gate);
+                Monitor.PulseAll(gate); // PulseAll 必须在锁内调用（否则抛 SynchronizationLockException）
+            }
         }
     }
 
@@ -280,8 +282,10 @@ public abstract class VideoInstanceBase : IVideo
         set
         {
             lock (gate)
+            {
                 prefetchAhead = Math.Max(0, value);
-            Monitor.PulseAll(gate);
+                Monitor.PulseAll(gate); // 同上：必须在锁内
+            }
         }
     }
 
@@ -298,12 +302,13 @@ public abstract class VideoInstanceBase : IVideo
             Monitor.PulseAll(gate);
         }
 
-        // 等 worker 退出（带超时）：它退出前会调 ReleaseCore 杀掉解码子进程。
-        // 不等的话进程快速退出时后台线程会被直接掐断，finally 不执行 → ffmpeg 子进程残留。
-        // 超时（比如 worker 正卡在一次 seek 里）也不阻塞调用方，它随后自己收尾。
+        // 等 worker 退出（带**短**超时）：它退出前会调 ReleaseCore 杀掉解码子进程。
+        // 不等的话进程快速退出时后台线程会被直接掐断，finally 不执行 → ffmpeg 子进程残留；
+        // 但等太久会拖住调用方（控件在渲染线程上释放实例），所以只等 200ms（正常收尾 < 1 帧），
+        // 剩下的情况 worker 会在做完手上的事之后自己退出并收尾。
         var w = worker;
         if (w != null && !ReferenceEquals(Thread.CurrentThread, w))
-            w.Join(1500);
+            w.Join(200);
 
         GC.SuppressFinalize(this);
     }

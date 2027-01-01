@@ -36,14 +36,24 @@ public sealed class RVideo : IResource
     public object GetHandle() => channel;
 
     /// <summary>
-    /// 装载：打开通道（探测封装 + 音频信息，可能是耗时操作，因此不要在渲染线程调）。
+    /// 装载：打开通道（拉起 ffprobe 探测封装 + 音频信息）。
+    /// <para>
+    /// <b>真正的探测放在后台线程</b>（返回未完成的 Task）：资源管理器在渲染线程上调
+    /// <c>GetResource</c> 时，正是靠「Task 还没完成 → 这一帧跳过、下一帧重试」来保持不卡顿的；
+    /// 同步探测会把渲染线程卡住几百毫秒。
+    /// </para>
     /// </summary>
     public Task Load()
     {
         if (channel != null)
             return Task.CompletedTask;
-        channel = open();
-        return Task.CompletedTask;
+        return Task.Run(() =>
+        {
+            // 并发 Load 只保留第一个结果
+            var c = open();
+            if (Interlocked.CompareExchange(ref channel, c, null) != null)
+                c.Dispose();
+        });
     }
 
     /// <summary>释放通道（保留输入数据，之后可以再次 Load）。</summary>

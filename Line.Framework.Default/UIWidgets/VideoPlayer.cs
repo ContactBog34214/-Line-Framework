@@ -60,8 +60,10 @@ public class VideoPlayer : UIContainer
             if (_videoId == value)
                 return;
             _videoId = value ?? "";
-            ReleaseLease();
+            // 先停实例再放租约：租约一放，资源管理器就可能回收通道（删临时文件），
+            // 而实例的解码子进程还在读它。
             ReleaseInstance();
+            ReleaseLease();
             DisposeTexture();
             _lastFrameVersion = -1;
             InvalidateContent();
@@ -375,8 +377,8 @@ public class VideoPlayer : UIContainer
     /// <inheritdoc/>
     protected override void OnDetached()
     {
-        ReleaseLease();
         ReleaseInstance();
+        ReleaseLease();
         DisposeTexture();
         base.OnDetached();
     }
