@@ -1,4 +1,5 @@
 using System.Numerics;
+using Line.Framework.Audio;
 using Line.Framework.Graphics;
 using Line.Framework.Resource;
 using Line.Framework.Resource.Graphic;
@@ -78,6 +79,14 @@ public class VideoPlayer : UIContainer
     /// <summary>纹理着色（与视频帧相乘）。</summary>
     public DynamicValue<RgbaFloat> Color { get; set; } = new(new RgbaFloat(1f, 1f, 1f, 1f));
 
+    // 视频音轨：音频 Channel + 播放实例 + 这段音频流对应的视频起点时间（用于对齐判断）
+    private readonly object _audioGate = new();
+    private IAudioChannel _audioChannel;
+    private IAudio _audio;
+    private TimeSpan _audioBase;
+    private bool _audioStarting;
+    private bool _audioWarned;
+
     private IResourceLease _lease;
     private IResourceProvider _leaseProvider;
     private IVideo _video;
@@ -115,6 +124,21 @@ public class VideoPlayer : UIContainer
 
     /// <summary>当前帧之前保留几帧（建实例时生效）。</summary>
     public int PrefetchBehind { get; set; } = 1;
+
+    /// <summary>
+    /// 是否同时播放视频里的音轨（默认 true）。
+    /// <para>
+    /// 音频环境默认从 <see cref="UIContext"/> 取 <see cref="IAudioPlaybackContext"/>
+    /// （由 AudioModule 挂上去）；取不到或音频不可用时只是不放声音，不影响画面。
+    /// </para>
+    /// </summary>
+    public bool AudioEnabled { get; set; } = true;
+
+    /// <summary>
+    /// 显式指定的音频播放上下文；null（默认）= 从 <see cref="UIContext"/> 取
+    /// <see cref="IAudioPlaybackContext"/>。
+    /// </summary>
+    public IAudioPlaybackContext AudioContext { get; set; }
 
     /// <summary>
     /// 重新加载：清掉「上次加载失败」的标记并重新取资源 / 建实例。
@@ -437,8 +461,235 @@ public class VideoPlayer : UIContainer
         _leaseProvider = null;
     }
 
+    // ------------------------------------------------------------------ 音轨（与视频同步）
+
+    private IAudioPlaybackContext ResolveAudioContext()
+    {
+        if (AudioContext != null)
+            return AudioContext;
+        return TryGetContextCapability<IAudioPlaybackContext>(out var ctx) ? ctx : null;
+    }
+
+    /// <summary>
+    /// 每帧调用：音轨还没建就建（后台线程），已经在播就对齐状态与时间。
+    /// <para>
+    /// 音频流不可定位（是 ffmpeg 子进程吐的 PCM），所以「视频跳到别处」只能按目标时间
+    /// <b>重开一条</b>音频通道，这里用 <see cref="_audioBase"/> 记录当前这条流对应的视频起点，
+    /// 偏差超过阈值就重开。
+    /// </para>
+    /// </summary>
+    private void EnsureAudio()
+    {
+        if (!AudioEnabled)
+        {
+            StopAudio();
+            return;
+        }
+
+        var video = _video;
+        var channel = _channel;
+        if (video == null || channel == null || !channel.HasAudio)
+            return;
+
+        var ctx = ResolveAudioContext();
+        if (ctx == null || !ctx.Available)
+            return; // 没有音频环境（未装音频模块 / 没有音频设备）：只放画面
+
+        IAudio audio;
+        TimeSpan audioBase;
+        lock (_audioGate)
+        {
+            if (_audioStarting)
+                return;
+            audio = _audio;
+            audioBase = _audioBase;
+        }
+
+        if (audio == null)
+        {
+            StartAudio(ctx, channel, video.Position, null, null);
+            return;
+        }
+
+        // 视频时间 vs 音频时间。
+        // 大偏差（真的跳位置了）→ 按视频时间重开一条音频流；
+        // 小偏差（视频解码慢一点，会慢慢累积到几百毫秒）→ 用音频的播放速率微调把它拉回来，
+        // 不要把音频流反复重开（重开会有一次明显的断音）。
+        double drift = (audioBase + audio.Position - video.Position).TotalSeconds;
+        if (Math.Abs(drift) > ReseatDriftSeconds)
+        {
+            StartAudio(ctx, channel, video.Position, audio, _audioChannel);
+            return;
+        }
+
+        SyncAudioState(video, audio);
+        NudgeAudioSpeed(audio, drift);
+    }
+
+    /// <summary>后台线程上建音频（会拉起 ffmpeg + 建 miniaudio 通道，不能放渲染线程）。</summary>
+    private void StartAudio(
+        IAudioPlaybackContext ctx,
+        IVideoChannel channel,
+        TimeSpan start,
+        IAudio oldAudio,
+        IAudioChannel oldChannel
+    )
+    {
+        lock (_audioGate)
+        {
+            if (_audioStarting)
+                return;
+            _audioStarting = true;
+            _audio = null;
+            _audioChannel = null;
+        }
+
+        var video = _video;
+        Task.Run(() =>
+        {
+            // 旧的那条先停掉（在后台做，不占渲染线程）
+            try
+            {
+                oldAudio?.Stop();
+            }
+            catch
+            {
+                // 忽略
+            }
+            try { oldAudio?.Dispose(); } catch { }
+            try { oldChannel?.Dispose(); } catch { }
+
+            IAudioChannel audioChannel = null;
+            IAudio audio = null;
+            try
+            {
+                audioChannel = channel.CreateAudioChannel(ctx.System, start);
+                audio = audioChannel.CreateAudio(ctx.Output, ctx.Group);
+            }
+            catch (Exception ex)
+            {
+                if (!_audioWarned)
+                {
+                    _audioWarned = true;
+                    Log.Warning(
+                        $"[VideoPlayer] '{Name}' audio disabled: {ex.Message}",
+                        foldKey: "VideoPlayer.Audio"
+                    );
+                }
+                try { audioChannel?.Dispose(); } catch { }
+                audio = null;
+                audioChannel = null;
+            }
+
+            bool stale;
+            lock (_audioGate)
+            {
+                stale = !ReferenceEquals(_video, video) || _video == null;
+                if (!stale)
+                {
+                    _audio = audio;
+                    _audioChannel = audioChannel;
+                    _audioBase = start;
+                }
+                _audioStarting = false;
+            }
+
+            if (stale)
+            {
+                // 实例已经换了/释放了：刚建的直接用掉
+                try { audio?.Dispose(); } catch { }
+                try { audioChannel?.Dispose(); } catch { }
+                return;
+            }
+
+            if (audio != null && video != null)
+            {
+                try
+                {
+                    SyncAudioState(video, audio);
+                    Log.Debug(
+                        $"[VideoPlayer] '{Name}' audio attached at {start.TotalSeconds:0.00}s "
+                            + $"({audio.ChannelCount}ch/{audio.Channel.SampleRate}Hz, state={audio.State})."
+                    );
+                }
+                catch
+                {
+                    // 状态同步失败不影响画面
+                }
+            }
+        });
+    }
+
+    /// <summary>音频与视频差到这个秒数就认为「真的跳了位置」，重开音频流（否则用速率微调追）。</summary>
+    private const double ReseatDriftSeconds = 1.0;
+
+    /// <summary>用音频的播放速率把小的音画偏差拉回来（最多 ±3%，听不出来）。</summary>
+    private static void NudgeAudioSpeed(IAudio audio, double drift)
+    {
+        if (audio.State != PlayState.Playing)
+            return;
+
+        // drift > 0：音频比视频靠前 → 放慢；drift < 0：音频落后 → 加快
+        double adjust = Math.Clamp(-drift * 0.3, -0.03, 0.03);
+        float target = Math.Abs(adjust) < 0.002 ? 1f : (float)(1.0 + adjust);
+        if (Math.Abs(audio.Speed.Value - target) > 0.0005f)
+            audio.Speed.SetValue(target);
+    }
+
+    private static void SyncAudioState(IVideo video, IAudio audio)
+    {
+        switch (video.State)
+        {
+            case VideoPlayerState.Playing:
+                if (audio.State != PlayState.Playing)
+                    audio.Play();
+                break;
+            case VideoPlayerState.Paused:
+                if (audio.State == PlayState.Playing)
+                    audio.Pause();
+                break;
+            case VideoPlayerState.Stopped:
+                if (audio.State != PlayState.Stopped)
+                    audio.Stop();
+                break;
+            case VideoPlayerState.Ended:
+                if (audio.State == PlayState.Playing)
+                    audio.Pause();
+                break;
+        }
+    }
+
+    /// <summary>停掉并释放当前音轨（幂等）。</summary>
+    private void StopAudio()
+    {
+        IAudio audio;
+        IAudioChannel channel;
+        lock (_audioGate)
+        {
+            audio = _audio;
+            channel = _audioChannel;
+            _audio = null;
+            _audioChannel = null;
+            _audioBase = default;
+        }
+        if (audio == null && channel == null)
+            return;
+
+        try
+        {
+            audio?.Stop();
+        }
+        catch
+        {
+            // 忽略
+        }
+        try { audio?.Dispose(); } catch { }
+        try { channel?.Dispose(); } catch { }
+    }
+
     private void ReleaseInstance()
     {
+        StopAudio();
         _video?.Dispose();
         _video = null;
         _channel = null;
@@ -460,6 +711,10 @@ public class VideoPlayer : UIContainer
         var video = _video;
         if (video == null)
             return;
+
+        // 每帧对齐声音（懒创建；创建在后台线程上，不卡渲染线程）
+        EnsureAudio();
+
         long version = video.Version;
         if (version != _seenVersion)
         {

@@ -17,12 +17,13 @@ public sealed class FfmpegAudioStream : Stream
     private readonly Stream stdout;
     private bool disposed;
 
-    internal FfmpegAudioStream(string path, int channels, int sampleRate)
+    internal FfmpegAudioStream(string path, int channels, int sampleRate, TimeSpan start = default)
     {
         string exe = FfmpegTools.Require("ffmpeg");
-        var args =
-            "-hide_banner -nostats -loglevel error -nostdin -noautorotate "
-            + $"-i {FfmpegTools.Quote(path)} -vn -f f32le -acodec pcm_f32le -ac {channels} -ar {sampleRate} -";
+        var args = "-hide_banner -nostats -loglevel error -nostdin -noautorotate ";
+        if (start > TimeSpan.Zero)
+            args += $"-ss {start.TotalSeconds.ToString("0.######", CultureInfo.InvariantCulture)} ";
+        args += $"-i {FfmpegTools.Quote(path)} -vn -f f32le -acodec pcm_f32le -ac {channels} -ar {sampleRate} -";
         var psi = new ProcessStartInfo
         {
             FileName = exe,

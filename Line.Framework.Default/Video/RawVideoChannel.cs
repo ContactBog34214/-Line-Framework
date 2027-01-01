@@ -61,6 +61,8 @@ public sealed class RawVideoChannel : IVideoChannel
 
     public Stream OpenAudioStream() => throw new InvalidOperationException("原始帧通道没有音频轨。");
 
+    public Stream OpenAudioStream(TimeSpan start) => OpenAudioStream();
+
     public IVideo CreateVideo(VideoInstanceOptions options = null) => source.CreateInstance(this, options);
 
     public void Dispose()

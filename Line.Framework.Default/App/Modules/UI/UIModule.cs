@@ -254,6 +254,60 @@ namespace Line.Framework.Default.App.Modules.UI
                 && rm.Resource != null
             )
                 BindResourceProvider(rm.Resource);
+
+            // 音频播放上下文（IAudioPlaybackContext）：视频控件默认从 Context 取它来放视频里的音轨。
+            if (
+                TargetApplication.TryGetModule<
+                    Line.Framework.Default.App.Modules.Audio.AudioModule
+                >(out var am)
+                && am.Inited
+                && am.Playback != null
+            )
+                BindContextValue<Line.Framework.Audio.IAudioPlaybackContext>(am.Playback);
+        }
+
+        /// <summary>
+        /// 把一个上下文能力值挂到 <see cref="Root"/> 的 <see cref="UIContainer.Context"/>
+        /// （键就是 <typeparamref name="T"/>）。
+        /// <para>
+        /// <b>写入会排到渲染线程</b>（下一个 <see cref="RaiseRender"/> 开头执行）：
+        /// <see cref="UIContext"/> 是不加锁的渲染线程数据，而本方法常在模块 Init/Dispose 时
+        /// 被应用线程调用 —— 在那边直接写会与控件在渲染线程上的查找竞争。
+        /// </para>
+        /// </summary>
+        public void BindContextValue<T>(T value)
+            where T : class
+        {
+            if (Root == null || value == null)
+                return;
+
+            var root = Root;
+            pendingContextOps.Enqueue(() =>
+            {
+                if (root.Context.TryGet<T>(out var current) && ReferenceEquals(current, value))
+                    return;
+
+                root.Context.Set<T>(value);
+                InvalidateContextDependentContent(root);
+            });
+        }
+
+        /// <summary>摘掉之前用 <see cref="BindContextValue{T}"/> 挂的值（只在 Context 里仍指向它时）。</summary>
+        public void UnbindContextValue<T>(T expected)
+            where T : class
+        {
+            if (Root == null || expected == null)
+                return;
+
+            var root = Root;
+            pendingContextOps.Enqueue(() =>
+            {
+                if (!root.Context.TryGet<T>(out var bound) || !ReferenceEquals(bound, expected))
+                    return;
+
+                root.Context.Remove<T>();
+                InvalidateContextDependentContent(root);
+            });
         }
 
         /// <summary>
@@ -265,47 +319,15 @@ namespace Line.Framework.Default.App.Modules.UI
         /// 因为 <see cref="RaiseRender"/> 在每帧合成前跑，所以控件本帧就能看到新值。
         /// </para>
         /// </summary>
-        public void BindResourceProvider(IResourceProvider provider)
-        {
-            if (Root == null || provider == null)
-                return;
-
-            var root = Root;
-            pendingContextOps.Enqueue(() =>
-            {
-                if (
-                    root.Context.TryGet<IResourceProvider>(out var current)
-                    && ReferenceEquals(current, provider)
-                )
-                    return;
-
-                root.Context.Set<IResourceProvider>(provider);
-                InvalidateContextDependentContent(root);
-            });
-        }
+        public void BindResourceProvider(IResourceProvider provider) =>
+            BindContextValue<IResourceProvider>(provider);
 
         /// <summary>
         /// 摘掉之前用 <see cref="BindResourceProvider"/> 挂的提供者（只在 Context 里仍指向它时）。
         /// 同样排到渲染线程执行。
         /// </summary>
-        public void UnbindResourceProvider(IResourceProvider provider)
-        {
-            if (Root == null || provider == null)
-                return;
-
-            var root = Root;
-            pendingContextOps.Enqueue(() =>
-            {
-                if (
-                    !root.Context.TryGet<IResourceProvider>(out var bound)
-                    || !ReferenceEquals(bound, provider)
-                )
-                    return;
-
-                root.Context.Remove<IResourceProvider>();
-                InvalidateContextDependentContent(root);
-            });
-        }
+        public void UnbindResourceProvider(IResourceProvider provider) =>
+            UnbindContextValue<IResourceProvider>(provider);
 
         /// <summary>
         /// 环境能力变了 → 控件缓存的内容可能还引用旧提供者的资源（纹理 / 字体），

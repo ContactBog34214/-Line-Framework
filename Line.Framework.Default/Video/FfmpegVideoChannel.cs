@@ -108,12 +108,14 @@ public sealed class FfmpegVideoChannel : IVideoChannel
 
     public int AudioSampleRate => info.AudioSampleRate;
 
-    public Stream OpenAudioStream()
+    public Stream OpenAudioStream() => OpenAudioStream(TimeSpan.Zero);
+
+    public Stream OpenAudioStream(TimeSpan start)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (!info.HasAudio)
             throw new InvalidOperationException("该视频没有音频轨（HasAudio = false）。");
-        return new FfmpegAudioStream(path, info.AudioChannels, info.AudioSampleRate);
+        return new FfmpegAudioStream(path, info.AudioChannels, info.AudioSampleRate, start);
     }
 
     public IVideo CreateVideo(VideoInstanceOptions options = null)

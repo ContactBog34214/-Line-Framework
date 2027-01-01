@@ -18,9 +18,17 @@ namespace Line.Framework.Default.App.Modules.Audio
         public override Type Group => typeof(AudioModule);
 
         private IAudioSystem system;
+        private IAudioPlaybackContext playback;
 
         /// <summary>本模块的音频系统。</summary>
         public IAudioSystem System => system;
+
+        /// <summary>
+        /// 本模块挂进 UI 上下文的「默认音频播放环境」（懒创建默认设备 → Output → Group）。
+        /// 控件（例如 VideoPlayer）通过 <see cref="Line.Framework.Audio.IAudioPlaybackContext"/>
+        /// 从 UIContext 取它。
+        /// </summary>
+        public IAudioPlaybackContext Playback => playback;
 
         /// <summary>自定义音频系统工厂；为 null 时用内置的 miniaudio 后端。</summary>
         public Func<IAudioSystem> CreateSystem { get; init; }
@@ -28,7 +36,58 @@ namespace Line.Framework.Default.App.Modules.Audio
         protected override void Init()
         {
             system = CreateSystem?.Invoke() ?? new MiniaudioAudioSystem();
+            playback = new AudioPlaybackContext(system);
             TryRegisterResourceType();
+            TryBindToUi();
+        }
+
+        /// <summary>
+        /// 用新的系统/设备<b>重建</b>默认播放环境（换后端、换设备时用）：旧环境从
+        /// <see cref="UIContext"/> 摘掉并释放，新环境挂回去，并返回给调用方直接用。
+        /// <para>
+        /// 新环境是<b>懒创建</b>设备/输出的（第一次读 <see cref="IAudioPlaybackContext.Available"/>
+        /// 才真去开设备），所以这里不会因为环境没有音频设备而抛异常。
+        /// </para>
+        /// </summary>
+        /// <param name="createSystem">新的音频系统工厂；null = 用 <see cref="CreateSystem"/> 或默认后端。</param>
+        /// <param name="deviceId">设备 ID（逗号分隔多输出）；null = 默认设备。</param>
+        public IAudioPlaybackContext RebuildPlayback(Func<IAudioSystem> createSystem = null, string deviceId = null)
+        {
+            var ui = UiModule();
+            if (ui != null && playback != null)
+                ui.UnbindContextValue<IAudioPlaybackContext>(playback);
+
+            playback?.Dispose();
+            system?.Dispose();
+
+            system = (createSystem ?? CreateSystem)?.Invoke() ?? new MiniaudioAudioSystem();
+            playback = new AudioPlaybackContext(system, deviceId);
+
+            TryRegisterResourceType();
+
+            if (ui != null)
+                ui.BindContextValue<IAudioPlaybackContext>(playback);
+
+            return playback;
+        }
+
+        private Line.Framework.Default.App.Modules.UI.UIModule UiModule() =>
+            TargetApplication != null
+                && TargetApplication.TryGetModule<Line.Framework.Default.App.Modules.UI.UIModule>(out var ui)
+                && ui.Inited
+                ? ui
+                : null;
+
+        /// <summary>
+        /// 把 <see cref="Playback"/> 挂到 <see cref="UIModule.Root"/> 的 Context（幂等）。
+        /// <para>两个模块谁先 Init 都可能：UIModule 晚 Init 时它的 BindContextServices 会反过来取。</para>
+        /// </summary>
+        internal void TryBindToUi()
+        {
+            if (playback == null || TargetApplication == null)
+                return;
+
+            UiModule()?.BindContextValue<IAudioPlaybackContext>(playback);
         }
 
         /// <summary>
@@ -63,6 +122,10 @@ namespace Line.Framework.Default.App.Modules.Audio
                 res.Resource.DisposeType("Audio");
             }
 
+            UiModule()?.UnbindContextValue<IAudioPlaybackContext>(playback);
+
+            playback?.Dispose();
+            playback = null;
             system?.Dispose();
             system = null;
         }

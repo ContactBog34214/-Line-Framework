@@ -53,6 +53,13 @@ public interface IVideoChannel : IDisposable
     /// </summary>
     Stream OpenAudioStream();
 
+    /// <summary>
+    /// 打开一条<b>从 <paramref name="start"/> 开始</b>的 PCM 流（用于视频定位后重新对齐声音：
+    /// 流不可定位，只能重新开一条从目标时间开始的）。
+    /// </summary>
+    /// <param name="start">起始时间（负数按 0 处理）。</param>
+    Stream OpenAudioStream(TimeSpan start);
+
     // ---------------- 播放实例 ----------------
 
     /// <summary>

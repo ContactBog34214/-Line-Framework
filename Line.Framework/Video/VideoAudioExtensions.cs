@@ -41,6 +41,34 @@ public static class VideoAudioExtensions
         }
     }
 
+    /// <summary>
+    /// 用视频通道从 <paramref name="start"/> 开始的音频轨创建音频 <see cref="IAudioChannel"/>
+    /// （视频定位后重新对齐声音用：音频流不可定位，只能按目标时间重开一条）。
+    /// </summary>
+    public static IAudioChannel CreateAudioChannel(this IVideoChannel channel, IAudioSystem system, TimeSpan start)
+    {
+        ArgumentNullException.ThrowIfNull(channel);
+        ArgumentNullException.ThrowIfNull(system);
+        if (!channel.HasAudio)
+            throw new InvalidOperationException("该视频没有音频轨（HasAudio = false）。");
+
+        Stream pcm = channel.OpenAudioStream(start);
+        try
+        {
+            return system.CreateChannel(
+                pcm,
+                channel.AudioFormat,
+                channel.AudioChannelCount,
+                channel.AudioSampleRate
+            );
+        }
+        catch
+        {
+            pcm.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>用视频实例所在通道的音频轨创建音频 <see cref="IAudioChannel"/>。</summary>
     public static IAudioChannel CreateAudioChannel(this IVideo video, IAudioSystem system)
     {

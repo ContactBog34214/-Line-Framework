@@ -1128,7 +1128,8 @@ void main()
             audioBytes = audioBuffer.ToArray();
         }
 
-        var audioSession = CreateAudioSession(audioBytes, null, null, false, false, TimeSpan.Zero);
+        // 音频环境从 UIContext 来（AudioModule 挂的 IAudioPlaybackContext）
+        var audioSession = CreateAudioSession(audioBytes, GetAudioContext(ui), false, false, TimeSpan.Zero);
 
         // 左下角展开按钮 + 可折叠的音频测试面板（带背景）
         var audioPanel = new UIContainer
@@ -1327,7 +1328,11 @@ void main()
             TimeSpan position = old.Audio.Position;
 
             StopCaptureState();
-            var next = CreateAudioSession(audioBytes, backend, null, wasPlaying, loop, position);
+            // 换后端 = 让 AudioModule 重建音频环境（换系统并重新挂进 UIContext）
+            var ctx = audioModule.RebuildPlayback(
+                backend.HasValue ? () => new MiniaudioAudioSystem([backend.Value]) : null
+            );
+            var next = CreateAudioSession(audioBytes, ctx, wasPlaying, loop, position);
             currentBackend = backend;
             // 插件实例跟着会话走：旧 Audio Dispose 时已自动摘除，这里挂到新实例上。
             if (lowPass != null)
@@ -1403,11 +1408,11 @@ void main()
         };
 
         // ---- 设备列表（Log.Info 输出）与按设备 ID 切换 ----
-        Log.Info($"[SimpleGame] 音频设备列表（后端：{audioSession.System.BackendName}）：");
+        Log.Info($"[SimpleGame] 音频设备列表（后端：{(audioSession.System as MiniaudioAudioSystem)?.BackendName ?? "?"}）：");
         foreach (var info in audioModule.System.GetDevices())
             Log.Info($"[SimpleGame]   设备 ID = {info.Id}    名称 = {info.Name}    默认 = {info.IsDefault}");
 
-        Log.Info($"[SimpleGame] 音频输入设备列表（后端：{audioSession.System.BackendName}）：");
+        Log.Info($"[SimpleGame] 音频输入设备列表（后端：{(audioSession.System as MiniaudioAudioSystem)?.BackendName ?? "?"}）：");
         foreach (var info in audioSession.System.GetInputDevices())
             Log.Info($"[SimpleGame]   输入 ID = {info.Id}    名称 = {info.Name}    默认 = {info.IsDefault}");
 
@@ -1450,7 +1455,11 @@ void main()
             try
             {
                 StopCaptureState();
-                next = CreateAudioSession(audioBytes, currentBackend, deviceId, wasPlaying, loop, position);
+                var ctx = audioModule.RebuildPlayback(
+                    currentBackend.HasValue ? () => new MiniaudioAudioSystem([currentBackend.Value]) : null,
+                    deviceId
+                );
+                next = CreateAudioSession(audioBytes, ctx, wasPlaying, loop, position);
             }
             catch (Exception ex)
             {
@@ -2495,78 +2504,57 @@ void main()
     /// png → Image，ttf/otf → Font（登记「family name → 资源 id」别名），
     /// mp3/wav/ogg/flac → Audio。
     /// </summary>
-    /// <summary>音频演示会话：一套「系统 + 设备 + 输出 + 组 + 通道 + 播放实例」。</summary>
+    /// <summary>
+    /// 音频演示会话：<b>音频环境从 UIContext 来</b>（<see cref="IAudioPlaybackContext"/>，
+    /// 由 AudioModule 挂上：系统 + 输出 + 组都归它），这里只额外持有本次演示用的
+    /// 通道与播放实例。
+    /// </summary>
     private sealed class AudioDemoSession : IDisposable
     {
-        public MiniaudioAudioSystem System;
-        public List<IAudioDevice> Devices = new();
-        public IAudioOutput Output;
-        public IAudioGroup Group;
+        public IAudioPlaybackContext Context;
+        public IAudioSystem System => Context.System;
+        public IAudioOutput Output => Context.Output;
+        public IAudioGroup Group => Context.Group;
         public IAudioChannel Channel;
         public IAudio Audio;
 
         /// <summary>会话使用的设备 ID 串（多个以逗号分隔）。</summary>
-        public string DeviceKey => string.Join(",", Devices.Select(d => d.Info.Id));
+        public string DeviceKey => (Context as AudioPlaybackContext)?.DeviceKey ?? string.Empty;
 
         public void Dispose()
         {
             Audio?.Dispose();
-            Output?.Dispose();
-            foreach (var d in Devices)
-                d?.Dispose();
-            Devices.Clear();
-            if (Channel != null)
-                Channel.Dispose();
-            System?.Dispose();
+            Channel?.Dispose();
+            // Context（系统 / 设备 / 输出 / 组）归 AudioModule 所有，不在这里释放
         }
     }
 
     /// <summary>
-    /// 按指定后端（null = 自动）建一套会话。
-    /// <paramref name="backend"/> 为 null 时用默认顺序（PulseAudio -> ALSA -> JACK）。
+    /// 用 UIContext 里的音频环境（<see cref="IAudioPlaybackContext"/>）建一套演示会话：
+    /// 环境（系统 / 设备 / 输出 / 组）由 AudioModule 提供，这里只用它建通道与播放实例。
     /// </summary>
     private static AudioDemoSession CreateAudioSession(
         byte[] audioBytes,
-        MiniaudioBackend? backend,
-        string deviceIds,
+        IAudioPlaybackContext context,
         bool wasPlaying,
         bool loop,
         TimeSpan position
     )
     {
-        var system = backend.HasValue
-            ? new MiniaudioAudioSystem([backend.Value])
-            : new MiniaudioAudioSystem();
-        var session = new AudioDemoSession { System = system };
+        var session = new AudioDemoSession { Context = context };
         try
         {
-            // 设备 ID 可逗号分隔多个（多输出）；空 = 默认设备
-            var ids = (deviceIds ?? string.Empty)
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (ids.Length == 0)
-                ids = [null];
-
-            // 固定 48kHz 立体声：与采集输入一致（避免 192kHz 默认采样率下混音开销/重采样），
-            // 多输出要求所有设备同声道数/同采样率；miniaudio 会在设备端做采样率转换。
-            foreach (var id in ids)
+            if (!context.Available)
             {
-                session.Devices.Add(
-                    system.CreateDevice(
-                        new AudioDeviceCreateInfo
-                        {
-                            DeviceId = id,
-                            Channels = 2,
-                            SampleRate = 48000,
-                        }
-                    )
+                var reason = (context as AudioPlaybackContext)?.UnavailableReason;
+                throw new InvalidOperationException(
+                    "音频环境不可用" + (string.IsNullOrEmpty(reason) ? "。" : "：" + reason)
                 );
             }
 
-            var output = system.CreateOutput(session.Devices.ToArray());
-            output.Volume = 0.8d;
-            var group = output.CreateGroup();
+            var system = context.System;
             var channel = system.CreateChannel(new MemoryStream(audioBytes));
-            var audio = channel.CreateAudio(output, group);
+            var audio = channel.CreateAudio(context.Output, context.Group);
             audio.Loop.SetValue(loop);
             // 位置无条件恢复（暂停态切换会话时也要停在原位置），仅播放状态不同。
             audio.Position = position;
@@ -2574,12 +2562,10 @@ void main()
                 audio.Play();
 
             Log.Info(
-                $"[SimpleGame] 音频会话：后端={system.BackendName} 设备={string.Join(",", session.Devices.Select(d => d.Info.Id))} "
-                    + $"{session.Devices[0].Channels}ch/{session.Devices[0].SampleRate}Hz, 时长={channel.Length.TotalSeconds:0.00}s"
+                $"[SimpleGame] 音频会话（UIContext）：后端={(system as MiniaudioAudioSystem)?.BackendName ?? "?"} "
+                    + $"设备={session.DeviceKey} 时长={channel.Length.TotalSeconds:0.00}s"
             );
 
-            session.Output = output;
-            session.Group = group;
             session.Channel = channel;
             session.Audio = audio;
             return session;
@@ -2589,6 +2575,14 @@ void main()
             session.Dispose();
             throw;
         }
+    }
+
+    /// <summary>从 UI 根的 Context 取音频环境（取不到时退回 AudioModule 持有的那一份）。</summary>
+    private static IAudioPlaybackContext GetAudioContext(UIModule ui)
+    {
+        if (ui?.Root != null && ui.Root.Context.TryGet<IAudioPlaybackContext>(out var ctx) && ctx != null)
+            return ctx;
+        return audioModule.Playback;
     }
 
     private static void AutoLoadAssets(ResourceManager res, Assembly assembly)

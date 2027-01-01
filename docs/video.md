@@ -107,6 +107,10 @@ IVideoFrame  ── ToTexture(device[, reuse]) / UpdateTexture(tex) ──► IT
 
 - `RVideo`：`GetHandle()` 返回 `IVideoChannel`（与 `RAudio` 返回 `IAudioChannel` 一致）。
 - `TVideo(IVideoBackend)`：`Create(Stream)` / `Create(byte[])` / `CreateFromPath(path)`（不复制数据）。
+- `VideoPlayer` 的**音轨**：默认从 `UIContext` 取 `IAudioPlaybackContext`（AudioModule 挂上去的
+  「音频环境」抽象：`System` / `Output` / `Group`，懒创建默认设备）；`OpenAudioStream(TimeSpan start)`
+  按需从指定时间开 PCM 流；音画同步是「状态跟随 + 播放速率微调（±3%）」，
+  偏差 > 1s（真跳位置了）才按视频时间重开音频流。
 - `VideoPlayer`（控件）：`VideoId` → 拿 `IVideoChannel` → `CreateVideo(...)`；
   `Video` 属性是当前 `IVideo`；`AutoPlay`/`Loop`/`PrefetchAhead`/`PrefetchBehind` 可配；
   每换一帧用 `frame.ToTexture(device, reuse)` 更新自建纹理；`OnComposing` 比较 `IVideo.Version`
