@@ -266,7 +266,10 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
             ? (stConsumePos - hopLen) / oldRatio + hopLen
             : inputTotal;
         currentInputPos = Math.Clamp(currentInputPos, 0.0, inputTotal);
-        double stretchPos = currentInputPos * ratio;
+        // 同一映射的逆变换：输入位置 → 新的伸缩位置（同样含窗峰偏移 hopLen）
+        double stretchPos = (currentInputPos - hopLen) * ratio + hopLen;
+        if (stretchPos < 0.0)
+            stretchPos = 0.0;
         stConsumePos = stretchPos;
         long resumeOut = (long)Math.Floor(stretchPos);
         // 让改调后的第一颗粒度提前 hopLen 放置，使其 Hann 窗峰值正好落在 stConsumePos
