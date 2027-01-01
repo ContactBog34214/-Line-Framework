@@ -23,11 +23,12 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 `PcmStreamBuffer` 引入**窗口基址**：
 
-- `BaseFrame`（绝对帧号，64 位 `long`，`data[0]` 对应它）与 `TotalFrames`（已从流读入的总帧数，
-  即原先的 `BufferedFrames` 语义：绝对上界）。流式长时间运行会超过 `int` 帧范围
-  （48k 下约 12.4 小时即溢出），所以绝对帧坐标统一用 64 位。
-- `BufferedFrames` 保持「已读总帧数」不变；新增 `BaseFrame`。
-- `GetSample(frame, ch)`：`frame < BaseFrame` 或 `>= TotalFrames` 返回 0（已被卸载的历史帧）。
+- `BaseFrame`（绝对帧号，64 位 `long`，`data[0]` 对应它）与 `BufferedFrames`（已从流读入的
+  总帧数，即绝对上界，`long`）。流式长时间运行会超过 `int` 帧范围（48k 下约 12.4 小时即溢出），
+  所以绝对帧坐标统一用 64 位。**统一命名**：绝对上界一律叫 `BufferedFrames`（不再使用
+  `TotalFrames` 这个名字），窗口基址一律叫 `BaseFrame`。
+- 读取窗口：`[BaseFrame, BufferedFrames]`。
+- `GetSample(frame, ch)`：`frame < BaseFrame` 或 `>= BufferedFrames` 返回 0（已被卸载的历史帧）。
 - `EnsureFrame(frame)`：`frame < BaseFrame` 直接返回 `false`（不再尝试补读历史）。
 - `TrimBefore(long frame)`：把 `[BaseFrame, frame)` 从数组头部移到 `BaseFrame`，
   剩余帧数不够时丢弃全部；数组在空闲时压缩（`data` 只保留活动窗口，容量超过活动量 2 倍且
@@ -49,8 +50,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 列表（`livePositions`），
   在混音步之后请求「已消费帧卸载」：`trim = min(存活 Audio 位置) - MarginFrames`，
   `MarginFrames = 1s` 采样帧（给插值/微小回退留余量）。
-  **并发约定**：存活表由系统锁（`system.Sync`）保护——CreateAudio、Dispose、
-  ReportPosition 以及混音步都在系统锁内串行访问，音频线程与逻辑线程不会并发改表。
+  **并发约定**：存活表由系统锁（`system.Sync`）保护——混音步本来就在该锁内运行（既有引擎设计），
+  CreateAudio、Dispose、ReportPosition 也持同一把锁串行访问，音频线程与逻辑线程不会并发改表。
+  为避免持锁时间变长，逻辑线程在锁内只做 O(1) 的表更新（插入/删除/取最小值），不做耗时操作。
 - 没有存活 Audio 时保留基址不动（新 Audio 从 `BaseFrame` 开始播放，而不是从 0 ——
   卸载掉的历史帧不可回放，文档明确说明；这与「流式 Channel 只能定位到已缓冲位置」一致）。
 - 新 Audio 的初始位置 = 当前 `BaseFrame`（`VirtualAudio` 构造时读 `channel.BaseFrame`；
@@ -261,7 +263,9 @@ PenMotion/PenDown 时合入。）
   `HatDirection Direction`（枚举 U/R/D/L/RightUp…/Centered）、`string Name`。
 - `MidiEvent`：`MidiMessageType`（NoteOff/NoteOn/PolyPressure/ControlChange/ProgramChange/
   ChannelPressure/PitchBend/Sysex/Raw）、`int Channel`（0~15）、`int Data1`、`int Data2`、
-  `int Value`（PitchBend 合并 14 位）、`ReadOnlyMemory<byte> Data`（原始消息字节）；
+  `int Value`（PitchBend 合并 14 位）、`ReadOnlyMemory<byte> Data`（原始消息字节；
+  **生命周期**：每条消息的 Raw/Data 都是解析时复制出的独立数组，不引用解析器内部缓冲或
+  输入 `ReadOnlySpan` 的切片，后续 `Feed` 不会覆盖已分发事件的数据）；
   解析器放 Core 的 `Line.Framework/IO/MidiMessage.cs`，供任意后端复用。
   **实现采用有状态流式解析器** `MidiStreamParser`（不是静态 `Parse` 方法；本文档统一用
   这个类型名）。接口契约：
@@ -293,12 +297,11 @@ PenMotion/PenDown 时合入。）
     `JoystickState`、`IReadOnlyList<DeviceDescriptor> Gamepads/Joysticks/MidiDevices`。
   - Core 定义轻量 `GamepadState`/`JoystickState` 快照类（值数组/字典）。
 - **MIDI**：SDL3 没有 MIDI，Default 提供 `MidiInputManager`：
-  - 后端 1（Linux，零依赖）：读取 `/dev/snd/midiC*D*`（O_RDONLY 非阻塞）不可靠 → 改用
-    `ffmpeg`? no。实际可用路径：`Line.Framework.Default/IO/Midi/MidiInputDevice.cs`
+  - 零依赖输入源：不做 `/dev/snd/midiC*D*`（O_RDONLY 非阻塞不可靠）也不做 ALSA seq ioctl；
+    提供 `Line.Framework.Default/IO/Input/MidiInputDevice.cs`，
     以「文件/命名管道/任意 `Stream`」为输入源轮询原始 MIDI 字节并调用 Core 的
     `MidiStreamParser.Feed` + `MidiStreamParser.ToEvent` 产出 `MidiEvent`（契约见 §7）；
-    同时在 Linux 上可选探测 ALSA seq
-    （`/dev/snd/seq` 需要 ioctl，不做）；提供 `OpenStream(Stream)` 公开入口，便于测试与
+    （不碰 ALSA seq：`/dev/snd/seq` 需要 ioctl）；提供 `OpenStream(Stream)` 公开入口，便于测试与
     第三方接入。这条在文档中说明平台限制（无 OS MIDI API 依赖，不做原生驱动）。
 - **WindowModule / InputModule 接线**：SDLK 设备事件经 `RawEvent` 流自动到达；
   `InputModule` 在 `SDL3Device` 初始化时启用 Gamepad/Joystick 子系统；
@@ -336,10 +339,9 @@ PenMotion/PenDown 时合入。）
   - 支持多声道（以第一声道做相似度搜索，所有声道用同一位置）；
   - 参数仅暴露 `Semitones`（±24 半音）、`Mix`（干湿混合 0..1，默认 1=全变调；0=原声）与 `Enabled`；
   - `Process` 无托管分配（预分配环形数组）；`Reset()` 清状态；有约一个分析帧量级的算法延迟。
-- 缓冲分配策略：首次处理（或采样率/声道数变化）时一次性预分配环形缓冲，之后稳态 `Process`
-  不再分配；同一流上改半音/参数只做原地重置（复用缓冲）。
-  采样率/声道变化属于配置切换（设备切换，非稳态），需要重建缓冲；如需在这条路径上也零分配，
-  可在设备初始化阶段按目标采样率/声道预热一次（本期未做，已知限制）。
+- 缓冲预分配：构造/首次处理时按**最大支持规格**（如 192kHz、8 声道）一次性预分配环形缓冲；
+  采样率/声道数变化时只按新规格重置索引与状态、**原地复用同一批缓冲**，不重新分配；
+  稳态 `Process` 零分配。
 
 ### 验收
 
@@ -372,10 +374,9 @@ PenMotion/PenDown 时合入。）
     下限钳到 `MinDb`。
   - 频率 ≤ 0 或 ≥ 采样率/2（真实 Nyquist 频率）直接返回 `MinDb`（不抛）。
   - 默认不含插件/增益；`includeEffects=true` 用处理后缓冲。
-- 线程安全（设计取舍）：**不使用无锁双缓冲，明确采用系统锁互斥**——逻辑线程读取与音频线程
-  混音共享 `system.Sync`，临界区内只处理最近 ≤2048 帧的窗口（RMS 求和 / Goertzel），
-  不会死锁、不会出现无界等待；这是已知的有界互斥停顿，不满足硬实时要求时再改为双缓冲快照
-  （列为后续优化，本期不改）。缓冲只保留最近 `SpectrumWindowFrames`（常量 2048）。
+- 线程安全：读取端在系统锁内只**拷贝最近窗口快照**（≤2048 帧 × 声道），RMS 求和与
+  Goertzel 频谱计算都在**锁外**完成——音频线程不会被频谱计算阻塞（无锁计算）；逻辑线程锁内
+  只做一次小数组拷贝。缓冲只保留最近 `SpectrumWindowFrames`（常量 2048）。
 - 记录最近样本的缓冲只在播放时更新；停止/暂停后保持最后一块（或清零？按「某一时刻」
   语义：停止时清为静音）。
 
