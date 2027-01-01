@@ -675,7 +675,16 @@ public sealed class DefaultTextLayout : ITextLayout
         float lineStep = first.GetLineHeight(fs) * options.LineSpacing;
         float blockHeight = ascender - descender + (wrappedLines.Count - 1) * lineStep;
 
-        result.BlockSize = new Vector2(Measure(text, options).X, blockHeight);
+        // 块宽按 wrappedLines 记录的段落方向逐行测量（与绘制同一基准方向）；
+        // 不能对已自动换行的 text 再调 Measure（会按行重猜段落方向）。
+        float blockWidth = 0f;
+        var blockOptions = options;
+        foreach (var wl in wrappedLines)
+        {
+            blockOptions.Direction = wl.Dir;
+            blockWidth = MathF.Max(blockWidth, MeasureLine(wl.Line, blockOptions));
+        }
+        result.BlockSize = new Vector2(blockWidth, blockHeight);
 
         float baselineY =
             options.YAlignment == TextAlignment.Center
