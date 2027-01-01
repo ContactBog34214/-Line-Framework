@@ -91,7 +91,13 @@ public class VideoPlayer : UIContainer
     private IAudioChannel _audioChannel;
     private IAudio _audio;
     private IAudioPlaybackContext _audioContext;
-    private int _audioTrackActive = -1; // 当前音频流是第几条音轨（-1 = 还没有）
+    private int _audioTrackActive = -1; // 当前音频流是第几条音轨（-1 = 还没有；受 _audioGate 保护）
+
+    /// <summary>换音轨的去抖：连着点按钮时等选中项稳定这么久再真正切（毫秒）。</summary>
+    private const long TrackSwitchDebounceMs = 200;
+
+    private int _pendingTrack = -1;
+    private long _pendingTrackSinceMs;
     private TimeSpan _audioBase;
     private bool _audioStarting;
     private bool _audioWarned;
@@ -149,6 +155,7 @@ public class VideoPlayer : UIContainer
     /// </summary>
     public IAudioPlaybackContext AudioContext { get; set; }
 
+    /// <summary>选中的音轨（受 <see cref="_audioGate"/> 保护）。</summary>
     private int _audioTrack;
 
     /// <summary>
@@ -157,13 +164,20 @@ public class VideoPlayer : UIContainer
     /// </summary>
     public int AudioTrack
     {
-        get => _audioTrack;
+        get
+        {
+            lock (_audioGate)
+                return _audioTrack;
+        }
         set
         {
             int v = Math.Max(0, value);
-            if (_audioTrack == v)
-                return;
-            _audioTrack = v;
+            lock (_audioGate)
+            {
+                if (_audioTrack == v)
+                    return;
+                _audioTrack = v;
+            }
         }
     }
 
@@ -604,30 +618,52 @@ public class VideoPlayer : UIContainer
             return;
         }
 
+        // 这几个字段必须**在同一把锁里**一起读：
+        // 分开读（或读到别的线程正在改的值）会出现「以为音轨又变了」→ 每帧都重开音频，
+        // 表现就是音轨 0/1 来回跳（像 PWM）。
         IAudio audio;
         IAudioPlaybackContext audioCtx;
+        int wantTrack;
+        int activeTrack;
         lock (_audioGate)
         {
             if (_audioStarting)
                 return;
             audio = _audio;
             audioCtx = _audioContext;
+            wantTrack = _audioTrack;
+            activeTrack = _audioTrackActive;
         }
 
         if (audio != null && !ReferenceEquals(audioCtx, ctx))
         {
             // 音频环境换了（上层换了音频后端/设备）：旧的音频对象不能再用，按当前时间重挂
-            StartAudio(ctx, channel, AudioTrack, _clock.Now(), audio, _audioChannel);
-            return;
-        }
-
-        // 换了音轨：按当前时间把新音轨接上
-        int wantTrack = AudioTrack;
-        if (audio != null && _audioTrackActive != wantTrack)
-        {
             StartAudio(ctx, channel, wantTrack, _clock.Now(), audio, _audioChannel);
             return;
         }
+
+        // 换了音轨：等选中项稳定一小会儿再切（连着点「音轨」按钮时不要每点一次就重开一条音频流，
+        // 那样听起来就是 0 轨/1 轨交替的「PWM」；稳定后只切最后选中的那条）
+        if (audio != null && activeTrack != wantTrack)
+        {
+            if (_pendingTrack == wantTrack)
+            {
+                if (Environment.TickCount64 - _pendingTrackSinceMs < TrackSwitchDebounceMs)
+                    return; // 还在变：等一等
+            }
+            else
+            {
+                _pendingTrack = wantTrack;
+                _pendingTrackSinceMs = Environment.TickCount64;
+                return;
+            }
+
+            _pendingTrack = -1;
+            StartAudio(ctx, channel, wantTrack, _clock.Now(), audio, _audioChannel);
+            return;
+        }
+        if (activeTrack == wantTrack)
+            _pendingTrack = -1; // 选回的正是当前轨：取消待切
 
         if (audio == null)
         {
