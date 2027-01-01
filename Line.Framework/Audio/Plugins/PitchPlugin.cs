@@ -29,6 +29,8 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
     private int frameLen; // L
     private int hopLen; // H
     private int searchLen; // S
+    private int alignRadius; // 对齐搜索半径（至少覆盖名义目标与自然延续的偏移）
+    private float[] alignRef = []; // 对齐搜索的参考段缓存（整次搜索复用，避免每候选重复读取）
     private float[] window = [];
     private double ratio = 1.0;
     private double inputHop = 1.0; // 每个 WSOLA 帧推进的输入帧数 = H / ratio
@@ -219,6 +221,11 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
         hopLen = l / 2;
         inputHop = hopLen / ratio;
         searchLen = Math.Max(16, (int)Math.Round(sampleRate * 0.005));
+        // 名义目标位置 stOutNext/ratio 与「上一粒度的自然延续」prevGrainStart + hopLen
+        // 相差 hopLen·(1 - 1/ratio)：搜索半径要覆盖这个偏移 + 常规搜索范围，
+        // 否则大跨度变调（如 ±24 半音）时对齐区间根本够不到相似相位。
+        int mismatch = (int)Math.Ceiling(Math.Abs(hopLen - hopLen / ratio));
+        alignRadius = Math.Min(4096, searchLen + mismatch);
 
         // window 只依赖 frameLen（仅由采样率决定）：同流上只改半音时不必重建，避免音频线程分配
         if (window.Length != frameLen)
@@ -228,19 +235,17 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
                 window[i] = 0.5f * (1f - MathF.Cos(2f * MathF.PI * i / frameLen));
         }
 
-        // 预卷延迟：能凑出首批 WSOLA 粒度输入即可（分析帧 + 对齐搜索 + 伸缩比放大的步长），
-        // 留少许安全边际；过大（原 *2 与 +2048）会让每次定位/停止后静音 0.1~0.2 秒才出声。
-        primeFrames =
-            frameLen
-            + searchLen
-            + (int)Math.Ceiling(hopLen / Math.Min(ratio, 1.0))
-            + 256;
+        // 预卷延迟：能凑出首批 WSOLA 粒度输入即可（分析帧 + 对齐搜索半径），留少许安全边际；
+        // 过大会让每次定位/停止后静音过久才出声。
+        primeFrames = frameLen + alignRadius + 256;
 
         if (!sameStream)
         {
-            int maxInputSpan = frameLen + searchLen * 2 + (int)Math.Ceiling(hopLen * 4.0) + 4096;
+            int maxInputSpan = frameLen + alignRadius * 2 + (int)Math.Ceiling(hopLen * 4.0) + 4096;
             inRingFrames = NextPow2(maxInputSpan * 2);
             inRing = new float[inRingFrames * channels];
+
+            alignRef = new float[Math.Min(hopLen, 256) * channels];
 
             int maxStretchSpan =
                 frameLen + (int)Math.Ceiling(hopLen * Math.Max(ratio, 1.0)) * 4 + 256;
@@ -258,9 +263,17 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
         currentInputPos = Math.Clamp(currentInputPos, 0.0, inputTotal);
         double stretchPos = currentInputPos * ratio;
         stConsumePos = stretchPos;
-        stOutNext = (long)Math.Floor(stretchPos);
-        stProducedUntil = stOutNext;
-        stClearPos = stOutNext;
+        long resumeOut = (long)Math.Floor(stretchPos);
+        // 让改调后的第一颗粒度提前 hopLen 放置，使其 Hann 窗峰值正好落在 stConsumePos
+        // 处（否则从窗索引 0（增益 0）开始，会短暂淡入）；输入余量不够时退回原位。
+        long earlyInput = (long)Math.Floor((resumeOut - hopLen) / ratio);
+        if (earlyInput >= 0 && earlyInput + frameLen + alignRadius + 2 <= inputTotal)
+            resumeOut -= hopLen;
+        if (resumeOut < 0)
+            resumeOut = 0;
+        stOutNext = resumeOut;
+        stProducedUntil = resumeOut;
+        stClearPos = resumeOut;
         hasGrain = false;
         prevGrainStart = (long)Math.Round(currentInputPos);
     }
@@ -326,7 +339,7 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
             long target = (long)Math.Round(stOutNext / ratio);
 
             // 候选搜索范围里至少 target 本身要完整可读
-            if (!IsInputAvailable(target + frameLen + searchLen + 2))
+            if (!IsInputAvailable(target + frameLen + alignRadius + 2))
                 return;
 
             long start = target;
@@ -350,28 +363,49 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
     private long FindBestAlignment(long target, long refPos, int channels)
     {
         int compareLen = Math.Min(hopLen, 256);
+        int need = compareLen * channels;
+        if (alignRef.Length < need)
+            alignRef = new float[need];
+        if (!IsInputAvailable(refPos + compareLen + 2))
+            return target;
+
+        // 参考段（上一粒度的自然延续）在整次搜索中是常量：只读一次缓存起来，
+        // 避免每个候选偏移都重复读取（候选数 = 2*alignRadius/step）。
+        for (int i = 0; i < compareLen; i++)
+        {
+            int srcSlot = (int)((refPos + i) % inRingFrames) * channels;
+            int b = i * channels;
+            for (int c = 0; c < channels; c++)
+                alignRef[b + c] = inRing[srcSlot + c];
+        }
+
+        int radius = Math.Max(searchLen, alignRadius);
+        int step = radius > 480 ? 4 : 2; // 搜索范围大时放粗步长，控制 CPU
+        int ringLen = inRingFrames * channels;
         double bestScore = double.NegativeInfinity;
         long best = target;
-        for (int d = -searchLen; d <= searchLen; d += 2)
+        for (int d = -radius; d <= radius; d += step)
         {
             long cand = target + d;
             if (cand < 0 || !IsInputAvailable(cand + compareLen + 2))
                 continue;
-            if (!IsInputAvailable(refPos + compareLen + 2))
-                continue;
 
             // 所有声道一起算相似度：只对齐第 0 声道时，单声道静音/硬声像素材会失去参考。
+            int slot = (int)(cand % inRingFrames) * channels;
             double dot = 0,
                 energy = 0;
-            for (int i = 0; i < compareLen; i += 2)
+            for (int i = 0; i < compareLen; i++)
             {
-                for (int ch = 0; ch < channels; ch++)
+                int b = i * channels;
+                for (int c = 0; c < channels; c++)
                 {
-                    double r = ReadInput(refPos + i, ch, channels);
-                    double c = ReadInput(cand + i, ch, channels);
-                    dot += r * c;
-                    energy += c * c;
+                    double v = inRing[slot + c];
+                    dot += alignRef[b + c] * v;
+                    energy += v * v;
                 }
+                slot += channels;
+                if (slot >= ringLen)
+                    slot -= ringLen;
             }
             double score = dot / Math.Sqrt(energy + 1e-9);
             if (score > bestScore)
