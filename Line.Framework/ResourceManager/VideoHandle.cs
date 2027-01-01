@@ -179,7 +179,9 @@ public sealed class VideoHandle : IDisposable
                 return false;
             seekRequest = position;
             resetRequested = false;
-            if (state == VideoPlayerState.Playing)
+            // Playing 或 Ended 都切到 Paused：定位后停在暂停态（之后 Play 才能继续播）。
+            // Ended 必须一并切走，否则 Play() 会因为 Ended 直接 no-op，定位后再也播不起来。
+            if (state == VideoPlayerState.Playing || state == VideoPlayerState.Ended)
                 state = VideoPlayerState.Paused;
             Monitor.PulseAll(gate);
             return true;
@@ -351,19 +353,23 @@ public sealed class VideoHandle : IDisposable
         }
         finally
         {
-            // 释放 decoder（杀子进程/删临时文件）也在解码线程上做，调用方 Dispose 不阻塞
+            // 释放 decoder（杀子进程/删临时文件）也在解码线程上做，调用方 Dispose 不阻塞。
+            // 只在锁内交换引用 + 唤醒，真正的 Dispose 放到锁外：
+            // 它可能耗时（等子进程退出），持锁做会让 State/Play/Pause/Dispose 的调用方
+            // （包括每帧读状态的渲染线程）一起卡住。
+            IVideoDecoder dec;
             lock (gate)
             {
-                var dec = decoder;
+                dec = decoder;
                 decoder = null;
                 decoderOpened = false;
-                try
-                {
-                    dec?.Dispose();
-                }
-                catch { }
                 Monitor.PulseAll(gate);
             }
+            try
+            {
+                dec?.Dispose();
+            }
+            catch { }
         }
     }
 
