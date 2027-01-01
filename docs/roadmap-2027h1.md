@@ -393,7 +393,8 @@ PenMotion/PenDown 时合入。）
     读取时取窗口内最近 `SpectrumWindowFrames` 帧做 RMS；停止时清空分析窗口（静音）。
 - `float GetFrequencyDb(float frequencyHz, bool includeEffects = false)` —— 实例在给定频率
   （Hz）上的 dB（单频点 DFT/Goertzel）：
-  - 以最近 N 帧（默认 2048，按声道平均/或 `channel` 参数？约定多声道取最大，简单且安全）
+  - 以最近 N 帧（默认 2048）**每声道分别做 Goertzel，取各声道幅度最大值**（不提供 `channel`
+    参数；与 `GetInstantDb` 的「各声道合并 RMS」不同，这里是单频点幅度取最大）
     加 Hann 窗做 Goertzel，幅度归一化到满幅正弦 = 0dB（除以 N/2 与窗增益），
     下限钳到 `MinDb`。
   - 频率 ≤ 0 或 ≥ 采样率/2（真实 Nyquist 频率）直接返回 `MinDb`（不抛）。
