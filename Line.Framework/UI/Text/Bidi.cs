@@ -247,15 +247,34 @@ public static class Bidi
 
     private static BidiType Classify(int cp)
     {
-        // 数字要先于阿拉伯字母范围判断：阿拉伯-印度数字（U+0660-0669 / U+06F0-06F9）
-        // 落在 IsArabic 的 0x0600-0x08FF 里，但按 UAX#9 应归为 AN 而不是 AL。
+        // 显式嵌入/覆盖/隔离控制符与 LRM/RLM/ALM、行/段分隔符：按 BN 忽略
+        // （本期不实现 UAX#9 显式嵌入规则，统一当作 BN 不污染强字符与中性解析）。
+        if (cp is 0x200E or 0x200F or 0x061C
+            || (cp >= 0x202A && cp <= 0x202E)
+            || (cp >= 0x2066 && cp <= 0x2069)
+            || (cp >= 0x2028 && cp <= 0x2029))
+            return BidiType.BN;
+
+        // 数字要先于阿拉伯字母判断：阿拉伯-印度数字落在阿拉伯区块里，按 UAX#9 归 AN。
         if (cp >= '0' && cp <= '9')
             return BidiType.EN;
         if ((cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06F0 && cp <= 0x06F9))
             return BidiType.AN;
 
-        // 强类型
-        if (IsHebrew(cp) || cp is 0x200F or 0x202B or 0x202E or 0x2067)
+        // 组合附加符（NSM）必须先于区块强字符判断：阿拉伯/希伯来变音符号也落在这些区块里。
+        var cat = Rune.GetUnicodeCategory(new Rune(cp));
+        if (cat is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark)
+            return BidiType.NSM;
+
+        // 阿拉伯/希伯来区块里的标点（逗号、问号、分号、maqaf 等）不是强字符
+        if (
+            cp is 0x060C or 0x061B or 0x061F or 0x066A or 0x066B or 0x066C or 0x066D
+                or 0x06D4 or 0x05BE or 0x05C0 or 0x05C3 or 0x05C6
+        )
+            return BidiType.ON;
+
+        // 强类型（收窄到字母范围）
+        if (IsHebrew(cp))
             return BidiType.R;
         if (IsArabic(cp))
             return BidiType.AL;
@@ -265,8 +284,6 @@ public static class Bidi
             return BidiType.S;
         if (cp == ' ' || (cp >= 0x2000 && cp <= 0x200A) || cp == 0x00A0 || cp == 0x202F || cp == 0x205F || cp == 0x3000)
             return BidiType.WS;
-        if (cp is 0x200E or 0x202A or 0x202C or 0x202D or 0x2066 or 0x2068 or 0x2069 || (cp >= 0x2028 && cp <= 0x2029))
-            return BidiType.BN;
 
         // 弱类型
         if (cp is '+' or '-')
@@ -275,11 +292,6 @@ public static class Bidi
             return BidiType.ET;
         if (cp is ',' or '.' or ':' or '/')
             return BidiType.CS;
-
-        // 组合附加符（NSM）
-        var cat = Rune.GetUnicodeCategory(new Rune(cp));
-        if (cat is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark)
-            return BidiType.NSM;
 
         // 拉丁/大多数其他字母 → L
         if (cat is UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter
@@ -291,12 +303,23 @@ public static class Bidi
     }
 
     private static bool IsHebrew(int cp) =>
-        (cp >= 0x0590 && cp <= 0x05FF) // 希伯来
+        (cp >= 0x05D0 && cp <= 0x05EA) // 希伯来字母
+        || (cp >= 0x05EF && cp <= 0x05F4) // 意第绪语连字等
         || (cp >= 0xFB1D && cp <= 0xFB4F); // 希伯来表象
 
     private static bool IsArabic(int cp) =>
-        (cp >= 0x0600 && cp <= 0x08FF)
-        || (cp >= 0xFB50 && cp <= 0xFDFF)
-        || (cp >= 0xFE70 && cp <= 0xFEFF)
+        (cp >= 0x0620 && cp <= 0x063F) // 阿拉伯字母
+        || (cp >= 0x0641 && cp <= 0x064A)
+        || (cp >= 0x066E && cp <= 0x066F)
+        || (cp >= 0x0671 && cp <= 0x06D3)
+        || cp == 0x06D5
+        || (cp >= 0x06E5 && cp <= 0x06E6)
+        || (cp >= 0x06EE && cp <= 0x06EF)
+        || (cp >= 0x06FA && cp <= 0x06FC)
+        || cp == 0x06FF
+        || (cp >= 0x0750 && cp <= 0x077F)
+        || (cp >= 0x08A0 && cp <= 0x08FF)
+        || (cp >= 0xFB50 && cp <= 0xFDFF) // 阿拉伯表象 A
+        || (cp >= 0xFE70 && cp <= 0xFEFF) // 阿拉伯表象 B
         || (cp >= 0x1EE00 && cp <= 0x1EEFF);
 }

@@ -146,8 +146,13 @@ public sealed class Font : ITextFont, IDisposable
 
     public bool HasColorGlyphs => hasColorTables;
 
+    /// <summary>
+    /// 无方向整形重载：保留旧的自动方向行为（由 HarfBuzz GuessSegmentProperties 猜测），
+    /// 旧调用方（如 Wrap 的宽度估算）处理 RTL 文本时不会退化成按 LTR 整形。
+    /// 双向排版请使用带 <c>rightToLeft</c> 的重载显式指定方向。
+    /// </summary>
     public void Shape(string text, int start, int length, float pixelSize, List<ShapedGlyph> glyphs) =>
-        Shape(text, start, length, pixelSize, false, glyphs);
+        ShapeCore(text, start, length, pixelSize, null, glyphs);
 
     public void Shape(
         string text,
@@ -155,6 +160,15 @@ public sealed class Font : ITextFont, IDisposable
         int length,
         float pixelSize,
         bool rightToLeft,
+        List<ShapedGlyph> glyphs
+    ) => ShapeCore(text, start, length, pixelSize, rightToLeft, glyphs);
+
+    private void ShapeCore(
+        string text,
+        int start,
+        int length,
+        float pixelSize,
+        bool? rightToLeft,
         List<ShapedGlyph> glyphs
     )
     {
@@ -173,7 +187,9 @@ public sealed class Font : ITextFont, IDisposable
             hbBuffer.GuessSegmentProperties();
             // 显式方向：双向文本的每个 run 由排版器按 bidi 级别指定方向，
             // 不能只靠 GuessSegmentProperties（它按整段猜，混排时会把 run 猜反）。
-            hbBuffer.Direction = rightToLeft ? Direction.RightToLeft : Direction.LeftToRight;
+            // 无方向重载（rightToLeft == null）保持旧行为：沿用 GuessSegmentProperties 的自动方向。
+            if (rightToLeft.HasValue)
+                hbBuffer.Direction = rightToLeft.Value ? Direction.RightToLeft : Direction.LeftToRight;
             hbFont.SetScale(hbScale, hbScale);
             hbFont.Shape(hbBuffer);
 

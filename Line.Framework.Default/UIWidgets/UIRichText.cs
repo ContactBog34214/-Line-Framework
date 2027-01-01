@@ -515,7 +515,7 @@ public sealed class UIRichText : UIWidget
                 height = MathF.Max(height, t.Font.GetLineHeight(t.Size));
             }
             current.Ascent = ascent;
-            current.Height = height > 0 ? height : baseSize * LineSpacing;
+            current.Height = height > 0 ? height : baseSize; // 总高/行推进处才乘 LineSpacing，这里不能重复乘
             current.Width = MeasureTokens(current.Tokens);
             lines.Add(current);
             current = new Line();
@@ -663,11 +663,10 @@ public sealed class UIRichText : UIWidget
             y += line.Height * LineSpacing;
         }
 
-        // 只有确实有字体任务在加载（_fontPending）时才标记未完成触发下一帧重试；
-        // 字体都解析不到（无资源/未注入提供者）时不重试，避免每帧空转重建。
-        if (_fontPending)
-            ContentIncomplete = true;
-        else if (!anyGlyph && !string.IsNullOrWhiteSpace(source) && resourceMissing)
+        // _fontPending（字体任务未完成）或任一字形纹理暂缺时标记未完成，下一帧重试；
+        // 部分字形画出、部分纹理缺失也要重试（之前只看 !anyGlyph 会永久缺字）。
+        // 字体完全解析不到（无 pending）时不重试，避免每帧空转重建。
+        if (_fontPending || resourceMissing)
             ContentIncomplete = true;
     }
 
