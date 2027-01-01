@@ -1,4 +1,5 @@
 using Line.Framework.Default.App.Modules.Audio;
+using Line.Framework.Default.App.Modules.Video;
 using Line.Framework.Default.App.Modules.Graphics;
 using Line.Framework.Default.App.Modules.UI;
 using Line.Framework.Resource;
@@ -86,6 +87,10 @@ namespace Line.Framework.Default.App.Modules.Resource
             // 这里反过来补注册一次，使两模块的添加顺序不再影响 "Audio" 类型是否存在。
             if (TargetApplication.TryGetModule<AudioModule>(out var audio) && audio.Inited)
                 audio.TryRegisterResourceType();
+
+            // 视频类型同理归 VideoModule（不依赖 GPU/渲染器，可能先于本模块 Init）。
+            if (TargetApplication.TryGetModule<VideoModule>(out var video) && video.Inited)
+                video.TryRegisterResourceType();
 
             // 把资源管理器作为 Context 能力挂到 UI 根容器（控件从 Context 取，不再构造注入）。
             // ⚠️ 这里必须直接传 Resource：本模块此时还没被 AddModuleCore 注册进模块表，

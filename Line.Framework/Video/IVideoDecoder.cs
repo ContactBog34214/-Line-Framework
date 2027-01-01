@@ -13,7 +13,12 @@ public interface IVideoDecoder : IDisposable
 
     /// <summary>
     /// 解码下一帧；已到末尾返回 <c>null</c>。
-    /// <para>返回的 <see cref="VideoFrame.Pixels"/> 每次可以是新分配的缓冲，调用方可以保留。</para>
+    /// <para>
+    /// <b>缓冲生命周期</b>：实现可以复用 <see cref="VideoFrame.Pixels"/> 的底层缓冲
+    /// （避免每帧 8MB 的分配，例如 1080p@30fps 是 250MB/s 的 GC 压力）——
+    /// 该缓冲在<b>下次调用 <see cref="ReadFrame"/></b> 之前有效。
+    /// 需要跨帧保留像素的调用方应自行复制（<c>VideoHandle</c> 发布前会复制）。
+    /// </para>
     /// </summary>
     VideoFrame ReadFrame();
 

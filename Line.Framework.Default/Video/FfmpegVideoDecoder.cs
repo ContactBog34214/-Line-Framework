@@ -76,6 +76,60 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
         }
     }
 
+    /// <summary>
+    /// 打开内存中的视频数据（「格式 + 数据」形态）：数据落临时文件后交给 ffmpeg
+    /// （格式字符串只作临时文件扩展名提示，封装识别由 ffmpeg 自己完成）。
+    /// </summary>
+    public static FfmpegVideoDecoder Open(string format, byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        string ext = SafeExtension(format);
+        string temp = Path.Combine(Path.GetTempPath(), $"lf-video-{Guid.NewGuid():N}{ext}");
+        try
+        {
+            File.WriteAllBytes(temp, data);
+        }
+        catch
+        {
+            try { File.Delete(temp); } catch { }
+            throw;
+        }
+        try
+        {
+            return new FfmpegVideoDecoder(temp, temp);
+        }
+        catch
+        {
+            try { File.Delete(temp); } catch { }
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 把调用方给的格式字符串收成安全的临时文件扩展名（白名单：ASCII 字母/数字，1~16 位）。
+    /// <para>
+    /// 不能直接用 <paramref name="format"/> 拼路径：它是公开 API 传进来的，
+    /// 若含 <c>/</c>、<c>..</c>、<c>:</c> 等字符，<see cref="Path.Combine(string,string)"/>
+    /// 会拼出跳目录的非法路径（把数据写到预期之外的位置）。
+    /// 只作 ffmpeg 的封装提示用，认不出来就退回 <c>.bin</c>。
+    /// </para>
+    /// </summary>
+    private static string SafeExtension(string format)
+    {
+        if (string.IsNullOrWhiteSpace(format))
+            return ".bin";
+
+        string f = format.Trim().TrimStart('.').ToLowerInvariant();
+        if (f.Length == 0 || f.Length > 16)
+            return ".bin";
+        foreach (char c in f)
+        {
+            if (!char.IsAsciiLetterOrDigit(c))
+                return ".bin";
+        }
+        return "." + f;
+    }
+
     /// <summary>找不到 ffmpeg/ffprobe 等环境问题统一抛 <see cref="NotSupportedException"/>。</summary>
     private static NotSupportedException MissingTool(string tool, Exception inner = null) =>
         new($"视频解码需要外部工具 '{tool}'（FFmpeg）：请安装 FFmpeg 并确保它在 PATH 中。", inner);
@@ -317,13 +371,31 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
 
     public VideoInfo Info => info;
 
+    // 帧缓冲环形复用（3 份）：1080p 每帧 8MB，若每帧 new 一次，30fps 就是 250MB/s 的
+    // 托管分配，会带来持续 Gen2 GC 压力（播放卡顿）。调用方（VideoHandle）在发布前
+    // 会把像素拷进自己的快照缓冲，所以这里 3 份轮换足够安全。
+    private byte[][] frameRing;
+    private int frameRingIndex;
+
+    private byte[] RentFrameBuffer(int frameBytes)
+    {
+        if (frameRing == null || frameRing[0].Length != frameBytes)
+        {
+            frameRing = [new byte[frameBytes], new byte[frameBytes], new byte[frameBytes]];
+            frameRingIndex = 0;
+        }
+        byte[] buf = frameRing[frameRingIndex];
+        frameRingIndex = (frameRingIndex + 1) % frameRing.Length;
+        return buf;
+    }
+
     public VideoFrame ReadFrame()
     {
         if (process == null)
             return null;
 
         int frameBytes = info.FrameBytes;
-        byte[] buffer = new byte[frameBytes];
+        byte[] buffer = RentFrameBuffer(frameBytes);
         int total = 0;
         while (total < frameBytes)
         {
@@ -434,6 +506,9 @@ public sealed class FfmpegVideoDecoderFactory : IVideoDecoderFactory
     public bool CanDecode(string path) => !string.IsNullOrEmpty(path);
 
     public bool CanDecode(Stream stream) => stream != null && stream.CanRead;
+
+    /// <summary>「格式 + 数据」形态：数据落临时文件（扩展名取格式提示），交给 ffmpeg。</summary>
+    public IVideoDecoder Open(string format, byte[] data) => FfmpegVideoDecoder.Open(format, data);
 
     public IVideoDecoder Open(string path) => FfmpegVideoDecoder.Open(path);
 

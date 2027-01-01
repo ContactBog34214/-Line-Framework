@@ -53,6 +53,12 @@ public interface ITexture : IDisposable, IName
     /// <b>注意</b>：源数据必须是<b>紧密排列</b>的，没有 rowPitch 参数 ——
     /// 从一张大缓冲里上传子矩形时，需要先在 CPU 端拷成紧凑排布。
     /// </para>
+    /// <para>
+    /// <b>源数据的生命周期</b>：<paramref name="source"/> 只在<b>本次调用期间</b>需要有效。
+    /// 实现在返回前会先把数据拷进自己的暂存/传输缓冲（不在返回后引用它），
+    /// 所以调用方可以在 <c>Update</c> 一返回就复用或释放这块内存
+    /// （例如视频帧的缓冲池）。
+    /// </para>
     /// </summary>
     /// <param name="source">
     /// 源数据；长度必须恰好等于该区域的字节数
