@@ -45,7 +45,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 `VirtualAudioChannel` / `MiniaudioChannel`（非可定位、非 `allowSeek` 的流式模式）：
 
-- `ReportPosition` 里按上面公式算出 `trim` 后调用 `buffer.TrimBefore(trim)`（可定位 Channel 是 no-op）。
+- `ReportPosition` 只做 O(1) 的登记与 `trim` 计算/原子发布（**音频线程不搬数组、不 Trim**）；
+  真正的 `buffer.TrimBefore(trim)`（数组搬移、可能的 `Array.Resize`）由逻辑/后台卸载线程在下一次
+  取数据/维护时执行（可定位 Channel 是 no-op）。
 - 每个 `Audio` 实例记录自己当前的最小需要帧（`VirtualAudio.PositionFrames` 向下取整），
   `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 列表（`livePositions`），
   在混音步之后请求「已消费帧卸载」：`trim = min(存活 Audio 位置) - MarginFrames`，
@@ -301,12 +303,17 @@ PenMotion/PenDown 时合入。）
     `JoystickState`、`IReadOnlyList<DeviceDescriptor> Gamepads/Joysticks/MidiDevices`。
   - Core 定义轻量 `GamepadState`/`JoystickState` 快照类（值数组/字典）。
 - **MIDI**：SDL3 没有 MIDI，Default 提供 `MidiInputManager`：
-  - 零依赖输入源：不做 `/dev/snd/midiC*D*`（O_RDONLY 非阻塞不可靠）也不做 ALSA seq ioctl；
-    提供 `Line.Framework.Default/IO/Input/MidiInputDevice.cs`，
-    以「文件/命名管道/任意 `Stream`」为输入源轮询原始 MIDI 字节并调用 Core 的
-    `MidiStreamParser.Feed` + `MidiStreamParser.ToEvent` 产出 `MidiEvent`（契约见 §7）；
-    （不碰 ALSA seq：`/dev/snd/seq` 需要 ioctl）；提供 `OpenStream(Stream)` 公开入口，便于测试与
-    第三方接入。这条在文档中说明平台限制（无 OS MIDI API 依赖，不做原生驱动）。
+  - 零依赖输入源：不做 ALSA seq ioctl（`/dev/snd/seq` 需要 ioctl）；提供
+    `Line.Framework.Default/IO/Input/MidiInputDevice.cs`，以「文件/命名管道/任意 `Stream`」为
+    输入源轮询原始 MIDI 字节并调用 Core 的 `MidiStreamParser.Feed` + `ToEvent` 产出 `MidiEvent`
+    （契约见 §7）；提供 `OpenStream(Stream)` 公开入口，便于测试与第三方接入。
+  - **轮询生命周期**：`Start()` 启动一个后台读取线程循环 `stream.Read`（不是定时器）；
+    `Stop()`/`Dispose()` 置停止标志 → 等待线程退出（超时后调用 `CancelRead` 取消阻塞的 Read，
+    再超时且 `OwnsStream` 时关闭自己拥有的流）→ 线程退出后才会再关闭流/释放句柄；
+    每次读出字节后先检查停止标志再逐条派发，停止后不再投递旧消息；线程未退出时再次 `Start`
+    会显式抛 `InvalidOperationException`（不静默失效）；`OwnsStream=false` 时必须提供 `CancelRead`
+    才能保证 `Dispose` 立即回收线程。非阻塞流 `Read` 返回 0 视为「暂无数据」
+    （`ZeroReadMeansNoData` 或可定位流未到末尾），短暂让出后继续轮询而不是当 EOF。
 - **WindowModule / InputModule 接线**：SDLK 设备事件经 `RawEvent` 流自动到达；
   `InputModule` 在 `SDL3Device` 初始化时启用 Gamepad/Joystick 子系统；
   事件转换器把连接/断开映射成相应事件并更新设备表。
@@ -384,7 +391,9 @@ PenMotion/PenDown 时合入。）
   读取端用原子操作认领当前已发布的缓冲（置自身占用并交换读索引），在锁外做 RMS/Goertzel 计算，
   算完清占用；写端每块只选一份**空闲**缓冲写入，写完原子轮换发布索引；若目标缓冲仍被读端占用
   （计算超过两个音频块），写端跳过该槽位继续用下一份空闲缓冲（不会覆盖读端仍在使用的缓冲，
-  无需等待、不会数据竞争）。全程不持锁、不阻塞混音/音频线程。缓冲只保留最近
+  无需等待、不会数据竞争）。全程不持锁、不阻塞混音/音频线程。**多读者约定**：读取端之间用
+  一把读取互斥锁串行化（读操作不在音频线程上、耗时短，互斥可接受），保证任一时刻最多一个读者
+  占用槽位，因此每槽一个占用标记就够、无需引用计数。缓冲只保留最近
   `SpectrumWindowFrames`（常量 2048）。
 - 记录最近样本的缓冲只在播放时更新；停止/暂停后保持最后一块（或清零？按「某一时刻」
   语义：停止时清为静音）。
