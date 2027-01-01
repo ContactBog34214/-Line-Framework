@@ -72,13 +72,10 @@ public sealed class MidiInputDevice : IDisposable
         {
             if (IsDisposed)
                 throw new ObjectDisposedException(nameof(MidiInputDevice));
-            if (running)
-                return;
+            // 以线程是否存活为准（旧的 running 标志可能在线程即将退出的窗口里仍为 true）
             if (thread != null && thread.IsAlive)
-                throw new InvalidOperationException(
-                    "上一次读取线程尚未退出（流被阻塞且无法取消），无法重新 Start；"
-                    + "请提供 CancelRead 或等待线程退出。"
-                );
+                return;
+            thread = null;
             running = true;
             thread = new Thread(Loop)
             {
@@ -138,24 +135,26 @@ public sealed class MidiInputDevice : IDisposable
         ClearThread(t);
     }
 
-    /// <summary>
-    /// 事件时间：SDL_GetTicks（与 SDL 手柄事件同一基准：SDL 初始化后的毫秒数）。
-    /// 调用方未初始化 SDL 时退回 Environment.TickCount64，避免返回全 0 的时间。
-    /// </summary>
-    private static TimeSpan NowTime()
+    // 事件时间基准：进程内一次性确定（创建设备时记下 SDL 秒数对应的起点），
+    // 之后一律用 Environment.TickCount64 单调递增推算，避免中途在两种时间源之间跳变。
+    private static readonly long TimeBaseOffset = ComputeTimeBaseOffset();
+
+    private static long ComputeTimeBaseOffset()
     {
         try
         {
             ulong ticks = SDL3.SDL.GetTicks();
-            if (ticks != 0)
-                return TimeSpan.FromMilliseconds((long)ticks);
+            return ticks != 0 ? (long)ticks - Environment.TickCount64 : 0;
         }
         catch
         {
-            // SDL 未初始化/不可用：走兜底
+            return 0;
         }
-        return TimeSpan.FromMilliseconds(Environment.TickCount64);
     }
+
+    /// <summary>事件时间（毫秒）：与 SDL 手柄事件同一基准（SDL_GetTicks），且全程单调。</summary>
+    private static TimeSpan NowTime() =>
+        TimeSpan.FromMilliseconds(TimeBaseOffset + Environment.TickCount64);
 
     private void ClearThread(Thread t)
     {
@@ -194,21 +193,23 @@ public sealed class MidiInputDevice : IDisposable
                     bool noData = false;
                     if (!IsDisposed && running)
                     {
-                        if (ZeroReadMeansNoData)
-                            noData = true;
-                        else if (stream.CanSeek)
-                            noData = stream.Position < stream.Length;
-                        else if (stream is FileStream fs)
+                        try
                         {
-                            // 设备节点 Length 通常为 0；访问 Length 可能抛异常，兜底按暂无数据处理
-                            try
+                            if (ZeroReadMeansNoData)
+                                noData = true;
+                            else if (stream.CanSeek)
+                                noData = stream.Position < stream.Length;
+                            else if (stream is FileStream fs)
                             {
+                                // 不可定位 FileStream = 设备节点/管道：Length 为 0 表示暂无数据；
+                                // 访问 Length 可能抛异常，兜底按暂无数据处理
                                 noData = fs.Length == 0;
                             }
-                            catch
-                            {
-                                noData = true;
-                            }
+                        }
+                        catch
+                        {
+                            // 外部（OwnsStream=false）关闭流后访问 Position/Length 会抛异常：直接退出线程
+                            break;
                         }
                     }
                     if (noData)
