@@ -80,7 +80,7 @@ public class FilterContainer<TMaterial>
     private readonly List<GraphicsFilter<TMaterial>> filters = [];
 
     /// <summary>容器内部同步对象（派生类扩展自己的附加状态时共用同一把锁，保证多步操作原子）。</summary>
-    protected readonly object Gate = new();
+    protected internal readonly object Gate = new();
 
     /// <summary>滤镜数量。</summary>
     public int Count
@@ -146,9 +146,19 @@ public class FilterContainer<TMaterial>
     public virtual void AddRange(FilterContainer<TMaterial> other)
     {
         ArgumentNullException.ThrowIfNull(other);
-        GraphicsFilter<TMaterial>[] snapshot;
-        lock (other.Gate)
-            snapshot = other.filters.ToArray();
+        AddFilters(other.SnapshotFilters());
+    }
+
+    /// <summary>原子取当前滤镜列表快照（供派生类在需要时同步扫描）。</summary>
+    protected internal GraphicsFilter<TMaterial>[] SnapshotFilters()
+    {
+        lock (Gate)
+            return filters.ToArray();
+    }
+
+    /// <summary>把快照里的滤镜原子追加进管线（调用方已持有 Gate 时同样安全，Monitor 可重入）。</summary>
+    protected void AddFilters(GraphicsFilter<TMaterial>[] snapshot)
+    {
         lock (Gate)
             filters.AddRange(snapshot);
     }
@@ -220,21 +230,38 @@ public sealed class FilterContainer : FilterContainer<PixelMaterial>
     public override void AddRange(FilterContainer<PixelMaterial> other)
     {
         ArgumentNullException.ThrowIfNull(other);
-        // 先按基类逻辑复制委托列表（内部会锁 other.Gate 取快照），再同步包装器映射，
-        // 这样通过 AddRange 带过来的 IPixelFilter 也能在目标容器里按对象移除。
-        List<KeyValuePair<IPixelFilter, GraphicsFilter<PixelMaterial>>> copied = null;
-        if (other is FilterContainer pixelOther)
+
+        // 1) 在 other.Gate 下一次锁定里同时快照 filters 与 wrappers（保证两者一致）。
+        GraphicsFilter<PixelMaterial>[] filterSnapshot;
+        List<KeyValuePair<IPixelFilter, GraphicsFilter<PixelMaterial>>> wrapperSnapshot = null;
+        lock (other.Gate)
         {
-            lock (pixelOther.Gate)
-                copied = new(pixelOther.wrappers);
+            filterSnapshot = other.SnapshotFilters();
+            if (other is FilterContainer pixelOther)
+                wrapperSnapshot = new(pixelOther.wrappers);
         }
-        base.AddRange(other);
-        if (copied != null)
+
+        // 反查包装器 → IPixelFilter，便于跳过目标容器里已存在的同一滤镜（避免重复包装）
+        Dictionary<GraphicsFilter<PixelMaterial>, IPixelFilter> reverse = null;
+        if (wrapperSnapshot != null)
         {
-            lock (Gate)
+            reverse = new(wrapperSnapshot.Count);
+            foreach (var kv in wrapperSnapshot)
+                reverse[kv.Value] = kv.Key;
+        }
+
+        // 2) 在同一把目标锁内一次性更新 filters 与 wrappers（两步原子，无中间间隙）。
+        lock (Gate)
+        {
+            foreach (var f in filterSnapshot)
             {
-                foreach (var kv in copied)
-                    wrappers[kv.Key] = kv.Value;
+                if (reverse != null && reverse.TryGetValue(f, out var pf))
+                {
+                    if (wrappers.ContainsKey(pf))
+                        continue; // 目标里已经有同一 IPixelFilter：跳过，避免留下无法按对象移除的旧包装
+                    wrappers[pf] = f;
+                }
+                Add(f);
             }
         }
     }
