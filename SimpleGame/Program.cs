@@ -1617,7 +1617,7 @@ void main()
             string videoArg = videoPathArg;
             if (!string.IsNullOrEmpty(videoArg) && File.Exists(videoArg))
             {
-                Log.Info($"[SimpleGame] 视频测试用文件路径：{videoArg}（大小 {new FileInfo(videoArg).Length / 1024 / 1024}MB）");
+                Log.Debug($"[SimpleGame] video test uses file: {videoArg} ({new FileInfo(videoArg).Length / 1024 / 1024}MB)");
                 resourceModule.Resource.AddResource(
                     "test-video",
                     videoModule.VideoType.CreateFromPath(videoArg)

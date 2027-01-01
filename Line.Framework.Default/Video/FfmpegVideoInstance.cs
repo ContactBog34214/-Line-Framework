@@ -77,7 +77,7 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
                 }
                 KillProcess();
                 if (code != 0)
-                    Log.Warning($"[FfmpegVideoInstance] ffmpeg 解码结束（exit={code}），已到末尾或源无法继续解码。");
+                    Log.Warning($"[FfmpegVideoInstance] ffmpeg exited (exit={code}): end of stream or decode failed.");
                 return false;
             }
             total += read;
@@ -145,8 +145,9 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
             waited += sliceMs;
             if (waited >= totalMs)
             {
-                // 清掉残留，保证后面的帧不会错位（这一帧退回按帧率推算）
-                while (queue.TryTake(out _)) { }
+                // 只丢掉「这一帧」对应的那一条（队列里可能已经排着后面帧的 PTS，不能全清空）：
+                // 这一帧退回按帧率推算，后面的帧仍能各就各位不错位。
+                queue.TryTake(out _);
                 pts = 0;
                 return false;
             }

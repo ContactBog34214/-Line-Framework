@@ -62,8 +62,13 @@ public sealed class RVideo : IResource
             }
             // 探测期间被 Dispose/Release 了：后台任务不能把通道又写回一个已释放的资源，
             // 否则 IsLoaded 会变回 true 且这个通道再也没人释放。
+            // 注意只清「自己写进去的那个」通道（CompareExchange 按值交换）：
+            // 直接 Release() 会把另一个并发 Load 刚写好的有效通道也取走释放。
             if (disposed || Volatile.Read(ref generation) != startedAt)
-                Release().GetAwaiter().GetResult();
+            {
+                if (ReferenceEquals(Interlocked.CompareExchange(ref channel, null, c), c))
+                    c.Dispose();
+            }
         });
     }
 

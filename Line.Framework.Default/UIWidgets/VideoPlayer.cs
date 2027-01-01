@@ -281,7 +281,7 @@ public class VideoPlayer : UIContainer
                 if (!_reportedFirstFrame)
                 {
                     _reportedFirstFrame = true;
-                    Log.Info($"[VideoPlayer] '{Name}' 首帧已上载 {frameWidth}x{frameHeight}。");
+                    Log.Debug($"[VideoPlayer] '{Name}' first frame uploaded ({frameWidth}x{frameHeight}).");
                 }
             }
             else

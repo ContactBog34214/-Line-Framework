@@ -71,8 +71,10 @@ public sealed class FfmpegAudioStream : Stream
         {
             return stdout.Read(buffer, offset, count);
         }
-        catch (ObjectDisposedException)
+        catch (Exception ex) when (ex is ObjectDisposedException or IOException or InvalidOperationException)
         {
+            // 管道被关掉（子进程播完/被杀）：当作 EOF。
+            // Windows 上匿名管道断开抛的是 IOException（"管道已结束"），不是 ObjectDisposedException。
             return 0;
         }
     }
@@ -84,7 +86,7 @@ public sealed class FfmpegAudioStream : Stream
         {
             return stdout.Read(buffer);
         }
-        catch (ObjectDisposedException)
+        catch (Exception ex) when (ex is ObjectDisposedException or IOException or InvalidOperationException)
         {
             return 0;
         }
