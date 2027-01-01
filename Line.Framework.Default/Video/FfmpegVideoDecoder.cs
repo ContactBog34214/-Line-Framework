@@ -76,6 +76,35 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
         }
     }
 
+    /// <summary>
+    /// 打开内存中的视频数据（「格式 + 数据」形态）：数据落临时文件后交给 ffmpeg
+    /// （格式字符串只作临时文件扩展名提示，封装识别由 ffmpeg 自己完成）。
+    /// </summary>
+    public static FfmpegVideoDecoder Open(string format, byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        string ext = string.IsNullOrWhiteSpace(format) ? ".bin" : "." + format.TrimStart('.').ToLowerInvariant();
+        string temp = Path.Combine(Path.GetTempPath(), $"lf-video-{Guid.NewGuid():N}{ext}");
+        try
+        {
+            File.WriteAllBytes(temp, data);
+        }
+        catch
+        {
+            try { File.Delete(temp); } catch { }
+            throw;
+        }
+        try
+        {
+            return new FfmpegVideoDecoder(temp, temp);
+        }
+        catch
+        {
+            try { File.Delete(temp); } catch { }
+            throw;
+        }
+    }
+
     /// <summary>找不到 ffmpeg/ffprobe 等环境问题统一抛 <see cref="NotSupportedException"/>。</summary>
     private static NotSupportedException MissingTool(string tool, Exception inner = null) =>
         new($"视频解码需要外部工具 '{tool}'（FFmpeg）：请安装 FFmpeg 并确保它在 PATH 中。", inner);
@@ -434,6 +463,9 @@ public sealed class FfmpegVideoDecoderFactory : IVideoDecoderFactory
     public bool CanDecode(string path) => !string.IsNullOrEmpty(path);
 
     public bool CanDecode(Stream stream) => stream != null && stream.CanRead;
+
+    /// <summary>「格式 + 数据」形态：数据落临时文件（扩展名取格式提示），交给 ffmpeg。</summary>
+    public IVideoDecoder Open(string format, byte[] data) => FfmpegVideoDecoder.Open(format, data);
 
     public IVideoDecoder Open(string path) => FfmpegVideoDecoder.Open(path);
 
