@@ -190,14 +190,12 @@ namespace Line.Framework.Default.App.Modules.IO
             // 外设子系统：手柄/摇杆事件需要 SDL 的 Gamepad/Joystick 子系统已初始化
             // （引用计数，本模块退出时只回收自己拿的那一次）。MIDI 不依赖 SDL。
             var wantFlags = SDL3.SDL.InitFlags.Gamepad | SDL3.SDL.InitFlags.Joystick;
-            ownsPeripheralSubsystem = (SDL3.SDL.WasInit(wantFlags) & wantFlags) != wantFlags;
-            if (ownsPeripheralSubsystem && !SDL3.SDL.InitSubSystem(wantFlags))
-            {
-                // 初始化失败就不能算「拥有」：否则 OnDispose 的 QuitSubSystem 会把别人持有的
-                // 子系统引用计数减掉（提前销毁其他模块的外设子系统）。
-                ownsPeripheralSubsystem = false;
+            // 无论子系统此前是否已被其他模块初始化，都自己 InitSubSystem 拿一份引用
+            // （SDL 引用计数语义）：否则先初始化的一方退出时会销毁子系统，而本模块仍在依赖它。
+            // 失败时不算拥有，OnDispose 就不会去减别人持有的引用计数。
+            ownsPeripheralSubsystem = SDL3.SDL.InitSubSystem(wantFlags);
+            if (!ownsPeripheralSubsystem)
                 Log.Warning($"[InputModule] SDL_InitSubSystem(Gamepad|Joystick) failed: {SDL3.SDL.GetError()}");
-            }
             SDL3.SDL.SetGamepadEventsEnabled(true);
             SDL3.SDL.SetJoystickEventsEnabled(true);
             // 模块启动时允许跟踪器打开句柄（上次 CloseAll 会关闭接受开关）

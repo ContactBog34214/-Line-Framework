@@ -163,10 +163,17 @@ public sealed class MidiInputDevice : IDisposable
                 // 只是「暂无数据」，短暂让出后继续轮询；否则按 Stream 契约视为 EOF。
                 if (read == 0)
                 {
+                    // 非阻塞流（含不可定位的设备节点 FileStream）无数据时也返回 0：
+                    // 统一按「暂无数据」处理；可定位流仅在未到末尾时按暂无数据。
                     bool noData =
                         !disposed
                         && running
-                        && (ZeroReadMeansNoData || (stream.CanSeek && stream.Position < stream.Length));
+                        && (
+                            ZeroReadMeansNoData
+                            || (stream.CanSeek
+                                ? stream.Position < stream.Length
+                                : stream is FileStream)
+                        );
                     if (noData)
                     {
                         Thread.Sleep(1);
