@@ -108,7 +108,8 @@ IVideoFrame  ── ToTexture(device[, reuse]) / UpdateTexture(tex) ──► IT
 - `RVideo`：`GetHandle()` 返回 `IVideoChannel`（与 `RAudio` 返回 `IAudioChannel` 一致）。
 - `TVideo(IVideoBackend)`：`Create(Stream)` / `Create(byte[])` / `CreateFromPath(path)`（不复制数据）。
 - `VideoPlayer` 的**音轨与时间轴**：默认从 `UIContext` 取 `IAudioPlaybackContext`（AudioModule 挂上去的
-  「音频环境」抽象：`System` / `Output` / `Group`，懒创建默认设备）；`OpenAudioStream(TimeSpan start)`
+  「音频环境」抽象：`System` / `Output` / `Group`；设备在**后台线程**上开，`Available` 只是纯读取，
+  调用方按帧轮询 → 切设备不卡更新/渲染线程）；`OpenAudioStream(TimeSpan start)`
   按需从指定时间开 PCM 流（PCM 流不可定位，只有它的起点）。
   视频解码不需要效果器/插件，所以**时间轴整个交给时钟**：`IVideo.Position` 是
   `DynamicValue<TimeSpan>` —— 控件把它绑成 `() => 时钟.Now()`，时钟优先读「音频时间」

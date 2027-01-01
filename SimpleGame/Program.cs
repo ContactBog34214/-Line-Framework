@@ -1128,8 +1128,22 @@ void main()
             audioBytes = audioBuffer.ToArray();
         }
 
-        // 音频环境从 UIContext 来（AudioModule 挂的 IAudioPlaybackContext）
-        var audioSession = CreateAudioSession(audioBytes, GetAudioContext(ui), false, false, TimeSpan.Zero);
+        // 音频环境从 UIContext 来（AudioModule 挂的 IAudioPlaybackContext）。
+        // 设备是在后台线程上开的：会话也同样在后台建，建好再放进来（不卡 UI 初始化/第一帧）。
+        var audioSlot = new SessionSlot();
+        var initialAudioCtx = GetAudioContext(ui);
+        Task.Run(() =>
+        {
+            try
+            {
+                initialAudioCtx.EnsureStartedAsync().GetAwaiter().GetResult();
+                audioSlot.Current = CreateAudioSession(audioBytes, initialAudioCtx, false, false, TimeSpan.Zero);
+            }
+            catch (Exception ex)
+            {
+                Log.Error($"[SimpleGame] 音频会话创建失败：{ex.Message}");
+            }
+        });
 
         // 左下角展开按钮 + 可折叠的音频测试面板（带背景）
         var audioPanel = new UIContainer
@@ -1187,20 +1201,20 @@ void main()
             0,
             () =>
             {
-                if (audioSession.Audio.State == PlayState.Playing)
-                    audioSession.Audio.Pause();
+                if (audioSlot.Audio?.State == PlayState.Playing)
+                    audioSlot.Audio?.Pause();
                 else
-                    audioSession.Audio.Play();
+                    audioSlot.Audio?.Play();
             }
         );
-        MakeAudioButton("停止", 112, 0, () => audioSession.Audio.Stop());
+        MakeAudioButton("停止", 112, 0, () => audioSlot.Audio?.Stop());
         MakeAudioButton(
             "循环",
             224,
             0,
             () =>
             {
-                audioSession.Audio.Loop.SetValue(!audioSession.Audio.Loop.Value);
+                audioSlot.Audio?.Loop.SetValue(!(audioSlot.Audio?.Loop.Value ?? false));
             }
         );
 
@@ -1278,7 +1292,7 @@ void main()
         {
             if (captureInput == null)
             {
-                captureInput = audioSession.System.CreateInput();
+                captureInput = audioSlot.System?.CreateInput();
                 // 输入也能挂输出侧那套效果器（IPcmAudioPlugin）：当前已开启的直接挂上
                 if (inputLowPass != null)
                     captureInput.AddPlugin(inputLowPass);
@@ -1299,13 +1313,16 @@ void main()
             // 先丢弃开采集以来积压在环缓冲里的旧数据，回环从「现在」开始（降低延迟）
             var drain = new float[input.ChannelCount * 48000];
             while (input.FramesAvailable > 0 && input.Read(drain) > 0) { }
-            var ch = audioSession.System.CreateChannel(
+            var sys = audioSlot.System;
+            if (sys == null)
+                return;
+            var ch = sys.CreateChannel(
                 input.OpenStream(),
                 AudioFormat.Float32,
                 input.ChannelCount,
                 input.SampleRate
             );
-            var a = ch.CreateAudio(audioSession.Output, audioSession.Group);
+            var a = ch.CreateAudio(audioSlot.Output, audioSlot.Group);
             a.Volume = 0.6d;
             a.Play();
             loopbackChannel = ch;
@@ -1319,31 +1336,70 @@ void main()
         DelayPlugin delayPlugin = null;
         MiniaudioBackend? currentBackend = null;
 
-        void SwitchBackend(MiniaudioBackend? backend)
+        /// <summary>
+        /// 切音频环境（后端 / 设备）的公共流程：<b>全在后台线程干</b>
+        /// （建系统、开设备、建通道都可能阻塞几十~几百毫秒，绝不能放在更新/渲染线程上），
+        /// 建好之后把新会话换进 <see cref="audioSlot"/>，旧的收掉。
+        /// </summary>
+        void SwitchAudioEnvironment(
+            Func<IAudioPlaybackContext> rebuild,
+            Action onSwitched,
+            Action<string> onFailed
+        )
         {
-            // 保留播放进度、循环与是否正在播放，重建会话后恢复。
-            var old = audioSession;
-            bool wasPlaying = old.Audio.State == PlayState.Playing;
-            bool loop = old.Audio.Loop.Value;
-            TimeSpan position = old.Audio.Position;
+            // 先把要保留的状态读出来（在调用线程上读，后台线程只负责建）
+            var old = audioSlot.Current;
+            bool wasPlaying = old?.Audio?.State == PlayState.Playing;
+            bool loop = old?.Audio?.Loop.Value ?? false;
+            TimeSpan position = old?.Audio?.Position ?? TimeSpan.Zero;
 
             StopCaptureState();
-            // 换后端 = 让 AudioModule 重建音频环境（换系统并重新挂进 UIContext）
-            var ctx = audioModule.RebuildPlayback(
-                backend.HasValue ? () => new MiniaudioAudioSystem([backend.Value]) : null
-            );
-            var next = CreateAudioSession(audioBytes, ctx, wasPlaying, loop, position);
-            currentBackend = backend;
-            // 插件实例跟着会话走：旧 Audio Dispose 时已自动摘除，这里挂到新实例上。
-            if (lowPass != null)
-                next.Audio.AddPlugin(lowPass);
-            if (delayPlugin != null)
-                next.Audio.AddPlugin(delayPlugin);
-            audioSession = next;
-            old.Dispose();
 
-            foreach (var (key, btn) in backendButtons)
-                btn.color = key == backend ? activeBackendColor : idleBackendColor;
+            Task.Run(() =>
+            {
+                try
+                {
+                    var ctx = rebuild();
+                    ctx.EnsureStartedAsync().GetAwaiter().GetResult();
+                    var next = CreateAudioSession(audioBytes, ctx, wasPlaying, loop, position);
+                    // 插件实例跟着会话走：旧 Audio Dispose 时已自动摘除，这里挂到新实例上。
+                    if (lowPass != null)
+                        next.Audio.AddPlugin(lowPass);
+                    if (delayPlugin != null)
+                        next.Audio.AddPlugin(delayPlugin);
+
+                    var prev = audioSlot.Current;
+                    audioSlot.Current = next;
+                    prev?.Dispose();
+
+                    if (onSwitched != null)
+                        app?.Invoke(onSwitched);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"[SimpleGame] 切换音频环境失败：{ex.Message}");
+                    if (onFailed != null)
+                        app?.Invoke(() => onFailed(ex.Message));
+                }
+            });
+        }
+
+        void SwitchBackend(MiniaudioBackend? backend)
+        {
+            // 换后端 = 让 AudioModule 重建音频环境（换系统并重新挂进 UIContext）
+            SwitchAudioEnvironment(
+                () =>
+                    audioModule.RebuildPlayback(
+                        backend.HasValue ? () => new MiniaudioAudioSystem([backend.Value]) : null
+                    ),
+                () =>
+                {
+                    currentBackend = backend;
+                    foreach (var (key, btn) in backendButtons)
+                        btn.color = key == backend ? activeBackendColor : idleBackendColor;
+                },
+                null
+            );
         }
 
         UIButton MakeBackendButton(string label, MiniaudioBackend? backend, float x)
@@ -1366,14 +1422,14 @@ void main()
             if (lowPass == null)
             {
                 lowPass = new LowPassPlugin(600f);
-                audioSession.Audio.AddPlugin(lowPass);
+                audioSlot.Audio?.AddPlugin(lowPass);
                 inputLowPass = new LowPassPlugin(600f);
                 captureInput?.AddPlugin(inputLowPass);
                 lowPassButton.color = activeBackendColor;
             }
             else
             {
-                audioSession.Audio.RemovePlugin(lowPass);
+                audioSlot.Audio?.RemovePlugin(lowPass);
                 lowPass.Dispose();
                 lowPass = null;
                 captureInput?.RemovePlugin(inputLowPass);
@@ -1390,14 +1446,14 @@ void main()
             if (delayPlugin == null)
             {
                 delayPlugin = new DelayPlugin(220f, 0.35f, 0.35f);
-                audioSession.Audio.AddPlugin(delayPlugin);
+                audioSlot.Audio?.AddPlugin(delayPlugin);
                 inputDelay = new DelayPlugin(220f, 0.35f, 0.35f);
                 captureInput?.AddPlugin(inputDelay);
                 delayButton.color = activeBackendColor;
             }
             else
             {
-                audioSession.Audio.RemovePlugin(delayPlugin);
+                audioSlot.Audio?.RemovePlugin(delayPlugin);
                 delayPlugin.Dispose();
                 delayPlugin = null;
                 captureInput?.RemovePlugin(inputDelay);
@@ -1408,12 +1464,12 @@ void main()
         };
 
         // ---- 设备列表（Log.Info 输出）与按设备 ID 切换 ----
-        Log.Info($"[SimpleGame] 音频设备列表（后端：{(audioSession.System as MiniaudioAudioSystem)?.BackendName ?? "?"}）：");
+        Log.Info($"[SimpleGame] 音频设备列表（后端：{(audioSlot.System as MiniaudioAudioSystem)?.BackendName ?? "?"}）：");
         foreach (var info in audioModule.System.GetDevices())
             Log.Info($"[SimpleGame]   设备 ID = {info.Id}    名称 = {info.Name}    默认 = {info.IsDefault}");
 
-        Log.Info($"[SimpleGame] 音频输入设备列表（后端：{(audioSession.System as MiniaudioAudioSystem)?.BackendName ?? "?"}）：");
-        foreach (var info in audioSession.System.GetInputDevices())
+        Log.Info($"[SimpleGame] 音频输入设备列表（后端：{(audioSlot.System as MiniaudioAudioSystem)?.BackendName ?? "?"}）：");
+        foreach (var info in audioSlot.System?.GetInputDevices() ?? [])
             Log.Info($"[SimpleGame]   输入 ID = {info.Id}    名称 = {info.Name}    默认 = {info.IsDefault}");
 
         var deviceErrorText = new UIText()
@@ -1435,7 +1491,7 @@ void main()
             Name = "AudioDeviceInput",
             FontId = Fonts,
             FontSize = 16,
-            Text = audioSession.DeviceKey,
+            Text = audioSlot.DeviceKey,
             Hint = "设备 ID，多个用逗号分隔，如 PulseAudio:Default",
             CursorColor = new RgbaFloat(1f, 1f, 1f, 0.6f),
             Position = new Coord2(new Vector2(10, 154), Vector2.Zero),
@@ -1443,39 +1499,24 @@ void main()
         };
         audioPanel.AddChild(deviceInput);
 
-        // 按设备 ID 重建会话（保留循环 / 是否在播 / 播放位置与已挂插件）
+        // 按设备 ID 重建会话（保留循环 / 是否在播 / 播放位置与已挂插件）；全程后台，不卡更新/渲染
         void SwitchDevice(string deviceId)
         {
-            var old = audioSession;
-            bool wasPlaying = old.Audio.State == PlayState.Playing;
-            bool loop = old.Audio.Loop.Value;
-            TimeSpan position = old.Audio.Position;
-
-            AudioDemoSession next;
-            try
-            {
-                StopCaptureState();
-                var ctx = audioModule.RebuildPlayback(
-                    currentBackend.HasValue ? () => new MiniaudioAudioSystem([currentBackend.Value]) : null,
-                    deviceId
-                );
-                next = CreateAudioSession(audioBytes, ctx, wasPlaying, loop, position);
-            }
-            catch (Exception ex)
-            {
-                Log.Error($"[SimpleGame] 切换设备失败（{deviceId}）：{ex.Message}");
-                deviceErrorText.Text = $"设备切换失败：{ex.Message}";
-                return;
-            }
-
-            if (lowPass != null)
-                next.Audio.AddPlugin(lowPass);
-            if (delayPlugin != null)
-                next.Audio.AddPlugin(delayPlugin);
-            audioSession = next;
-            old.Dispose();
-            deviceErrorText.Text = string.Empty;
-            deviceInput.Text = next.DeviceKey;
+            SwitchAudioEnvironment(
+                () =>
+                    audioModule.RebuildPlayback(
+                        currentBackend.HasValue
+                            ? () => new MiniaudioAudioSystem([currentBackend.Value])
+                            : null,
+                        deviceId
+                    ),
+                () =>
+                {
+                    deviceErrorText.Text = string.Empty;
+                    deviceInput.Text = audioSlot.DeviceKey;
+                },
+                message => deviceErrorText.Text = $"设备切换失败：{message}"
+            );
         }
 
         var deviceSwitchButton = MakeAudioButton("切换设备", 306, 140, () => SwitchDevice(deviceInput.Text?.Trim() ?? string.Empty));
@@ -2087,8 +2128,8 @@ void main()
                     if (!string.Equals(perfText.Text.Value, text, StringComparison.Ordinal))
                         perfText.Text = text;
 
-                    var curAudio = audioSession.Audio;
-                    var curChannel = audioSession.Channel;
+                    var curAudio = audioSlot.Audio;
+                    var curChannel = audioSlot.Channel;
                     string fmt(Func<int, float> getter) =>
                         string.Join("/", Enumerable.Range(0, curChannel.ChannelCount).Select(c => $"{getter(c):0.0}"));
                     string pluginState =
@@ -2096,11 +2137,11 @@ void main()
                     if (pluginState.Length == 0)
                         pluginState = "无";
                     string audioInfo =
-                        $"设备: {audioSession.DeviceKey}\n"
+                        $"设备: {audioSlot.DeviceKey}\n"
                         + $"{curAudio.State}  {curAudio.Position.TotalSeconds:0.00}/{curAudio.Length.TotalSeconds:0.00}s  "
                         + $"循环:{(curAudio.Loop.Value ? "开" : "关")}  插件:{pluginState}\n"
                         + $"Audio dB: {fmt(c => curAudio.LevelsDb[c])}\n"
-                        + $"Out  dB: {fmt(c => audioSession.Output.LevelsDb[c])}";
+                        + $"Out  dB: {fmt(c => audioSlot.Output?.LevelsDb[c] ?? 0f)}";
                     if (!string.Equals(audioText.Text.Value, audioInfo, StringComparison.Ordinal))
                         audioText.Text = audioInfo;
 
@@ -2493,6 +2534,29 @@ void main()
     /// png → Image，ttf/otf → Font（登记「family name → 资源 id」别名），
     /// mp3/wav/ogg/flac → Audio。
     /// </summary>
+    /// <summary>
+    /// 音频演示会话的「槽」：切后端/切设备是在<b>后台线程</b>上建好新会话再换上去的，
+    /// 所以引用要用 volatile 字段读写（其它线程可能同时在读）。
+    /// </summary>
+    private sealed class SessionSlot
+    {
+        private volatile AudioDemoSession current;
+
+        public AudioDemoSession Current
+        {
+            get => current;
+            set => current = value;
+        }
+
+        // 便捷转发（会话还没建好时为 null，调用方照常判空）
+        public IAudioSystem System => current?.System;
+        public IAudioOutput Output => current?.Output;
+        public IAudioGroup Group => current?.Group;
+        public IAudioChannel Channel => current?.Channel;
+        public IAudio Audio => current?.Audio;
+        public string DeviceKey => current?.DeviceKey ?? string.Empty;
+    }
+
     /// <summary>
     /// 音频演示会话：<b>音频环境从 UIContext 来</b>（<see cref="IAudioPlaybackContext"/>，
     /// 由 AudioModule 挂上：系统 + 输出 + 组都归它），这里只额外持有本次演示用的

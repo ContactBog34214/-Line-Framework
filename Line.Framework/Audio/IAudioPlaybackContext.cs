@@ -19,12 +19,26 @@ public interface IAudioPlaybackContext : IDisposable
     /// <summary>底层音频系统（创建 Channel / Audio 要用）。</summary>
     IAudioSystem System { get; }
 
-    /// <summary>是否可用（后端或设备起不来时为 false）。</summary>
+    /// <summary>
+    /// 是否可用。<b>只读当前状态，不触发创建、不阻塞</b>：设备是在后台线程上开的
+    /// （见 <see cref="EnsureStartedAsync"/>），还没起好时这里是 false。
+    /// </summary>
     bool Available { get; }
 
-    /// <summary>输出端（混音树根）。</summary>
+    /// <summary>输出端（混音树根）；还没起好或起不来时为 null。</summary>
     IAudioOutput Output { get; }
 
-    /// <summary>默认总线 Group（声音挂在这上面；null = 直接挂 Output 根）。</summary>
+    /// <summary>默认总线 Group（声音挂在这上面；null = 直接挂 Output 根或还没起好）。</summary>
     IAudioGroup Group { get; }
+
+    /// <summary>
+    /// 开始（或重试）打开设备：<b>后台线程上做，可多次/并发调用</b>（幂等）。
+    /// <para>
+    /// 打开音频设备是阻塞操作（几十到几百毫秒），所以绝不能放在渲染/更新线程上做：
+    /// 宿主在初始化 / 切设备时调用本方法把活丢到后台，调用方自己按帧轮询
+    /// <see cref="Available"/> 即可。
+    /// </para>
+    /// </summary>
+    /// <returns>设备就绪（或失败）时完成的任务；<c>Available</c> 给出结果。</returns>
+    Task EnsureStartedAsync();
 }

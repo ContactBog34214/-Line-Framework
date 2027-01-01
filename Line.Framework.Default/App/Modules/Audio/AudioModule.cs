@@ -37,6 +37,8 @@ namespace Line.Framework.Default.App.Modules.Audio
         {
             system = CreateSystem?.Invoke() ?? new MiniaudioAudioSystem();
             playback = new AudioPlaybackContext(system);
+            // 开设备是阻塞操作（几十~几百毫秒）：丢到后台，别卡应用初始化 / 第一帧
+            _ = playback.EnsureStartedAsync();
             TryRegisterResourceType();
             TryBindToUi();
         }
@@ -57,11 +59,28 @@ namespace Line.Framework.Default.App.Modules.Audio
             if (ui != null && playback != null)
                 ui.UnbindContextValue<IAudioPlaybackContext>(playback);
 
-            playback?.Dispose();
-            system?.Dispose();
+            // 老环境 / 老系统（关设备可能阻塞）都在后台收掉，别堵调用方（可能是渲染线程）
+            var oldPlayback = playback;
+            var oldSystem = system;
+            oldPlayback?.Dispose();
+            if (oldSystem != null)
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        oldSystem.Dispose();
+                    }
+                    catch
+                    {
+                        // 释放失败不影响新环境
+                    }
+                });
 
             system = (createSystem ?? CreateSystem)?.Invoke() ?? new MiniaudioAudioSystem();
             playback = new AudioPlaybackContext(system, deviceId);
+
+            // 新环境的设备同样在后台开（调用方按帧轮询 Available）
+            _ = playback.EnsureStartedAsync();
 
             TryRegisterResourceType();
 

@@ -570,9 +570,17 @@ public class VideoPlayer : UIContainer
             return;
 
         var ctx = ResolveAudioContext();
-        if (ctx == null || !ctx.Available)
+        if (ctx == null)
         {
-            // 没有音频环境（未装音频模块 / 没有音频设备）：只放画面，时钟继续用计时器
+            // 没有音频环境（未装音频模块）：只放画面，时钟继续用计时器
+            _clock.ToTimer();
+            return;
+        }
+
+        if (!ctx.Available)
+        {
+            // 设备还在后台开（切设备/刚启动时）：催一下，本帧先走计时器，开好了下一帧再挂
+            _ = ctx.EnsureStartedAsync();
             _clock.ToTimer();
             return;
         }
@@ -656,6 +664,11 @@ public class VideoPlayer : UIContainer
             IAudio audio = null;
             try
             {
+                // 设备可能在后台开着：等到它好（本方法本来就在后台线程上）
+                ctx.EnsureStartedAsync().GetAwaiter().GetResult();
+                if (!ctx.Available || ctx.Output == null)
+                    throw new InvalidOperationException("音频设备尚未就绪");
+
                 audioChannel = channel.CreateAudioChannel(ctx.System, start);
                 audio = audioChannel.CreateAudio(ctx.Output, ctx.Group);
             }

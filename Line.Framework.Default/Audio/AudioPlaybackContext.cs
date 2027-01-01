@@ -42,12 +42,13 @@ public sealed class AudioPlaybackContext : IAudioPlaybackContext
     public string DeviceKey =>
         devices.Count > 0 ? string.Join(",", devices.Select(d => d.Info.Id)) : deviceId ?? string.Empty;
 
+    /// <summary>只读当前状态（不触发建设备、不阻塞）。</summary>
     public bool Available
     {
         get
         {
-            Ensure();
-            return available;
+            lock (gate)
+                return available;
         }
     }
 
@@ -55,8 +56,8 @@ public sealed class AudioPlaybackContext : IAudioPlaybackContext
     {
         get
         {
-            Ensure();
-            return output;
+            lock (gate)
+                return output;
         }
     }
 
@@ -64,55 +65,118 @@ public sealed class AudioPlaybackContext : IAudioPlaybackContext
     {
         get
         {
-            Ensure();
-            return group;
+            lock (gate)
+                return group;
         }
     }
 
-    private void Ensure()
+    private Task starting;
+
+    /// <summary>
+    /// 在<b>后台线程</b>上打开设备 → 输出端 → 总线 Group（幂等；同一时刻只跑一次）。
+    /// <para>
+    /// 打开音频设备是阻塞操作（几十到几百毫秒），不能在渲染 / 更新线程上做 ——
+    /// 所以这里一律丢到线程池；调用方按帧轮询 <see cref="Available"/>。
+    /// </para>
+    /// </summary>
+    public Task EnsureStartedAsync()
     {
         lock (gate)
         {
-            if (tried || disposed)
-                return;
-            tried = true;
-            try
+            if (disposed)
+                return Task.CompletedTask;
+            if (available)
+                return Task.CompletedTask;
+            if (starting != null)
+                return starting;
+            // 之前失败过：允许重试（例如设备后来插上了）
+            tried = false;
+            starting = Task.Run(StartCore);
+            return starting;
+        }
+    }
+
+    private void StartCore()
+    {
+        try
+        {
+            lock (gate)
             {
-                // 设备 ID 可逗号分隔多个（多输出）；空 = 默认设备
-                var ids = (deviceId ?? string.Empty)
-                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                if (ids.Length == 0)
-                    ids = [null];
-
-                // 固定 48kHz 立体声：避免默认 192kHz 的高混音开销；多输出要求各设备格式一致
-                foreach (var id in ids)
-                {
-                    devices.Add(
-                        system.CreateDevice(
-                            new AudioDeviceCreateInfo
-                            {
-                                DeviceId = id,
-                                Channels = 2,
-                                SampleRate = 48000,
-                            }
-                        )
-                    );
-                }
-
-                output = system.CreateOutput(devices.ToArray());
-                group = output.CreateGroup();
-                available = true;
+                if (disposed || tried)
+                    return;
+                tried = true;
             }
-            catch (Exception ex)
+
+            // 设备 ID 可逗号分隔多个（多输出）；空 = 默认设备
+            var ids = (deviceId ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (ids.Length == 0)
+                ids = [null];
+
+            // 固定 48kHz 立体声：避免默认 192kHz 的高混音开销；多输出要求各设备格式一致
+            var opened = new List<IAudioDevice>(ids.Length);
+            foreach (var id in ids)
+            {
+                opened.Add(
+                    system.CreateDevice(
+                        new AudioDeviceCreateInfo
+                        {
+                            DeviceId = id,
+                            Channels = 2,
+                            SampleRate = 48000,
+                        }
+                    )
+                );
+            }
+            var newOutput = system.CreateOutput(opened.ToArray());
+            var newGroup = newOutput.CreateGroup();
+
+            var stale = false;
+            lock (gate)
+            {
+                if (disposed)
+                {
+                    stale = true;
+                }
+                else
+                {
+                    devices.Clear();
+                    devices.AddRange(opened);
+                    output = newOutput;
+                    group = newGroup;
+                    available = true;
+                    UnavailableReason = null;
+                }
+            }
+
+            if (stale)
+            {
+                // 建的过程中被 Dispose 了：刚建的立刻还回去
+                try { newGroup.Dispose(); } catch { }
+                try { newOutput.Dispose(); } catch { }
+                foreach (var d in opened)
+                {
+                    try { d.Dispose(); } catch { }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            lock (gate)
             {
                 available = false;
                 UnavailableReason = ex.Message;
                 Cleanup();
-                Log.Warning(
-                    $"[AudioPlaybackContext] audio unavailable, sound disabled: {ex.Message}",
-                    foldKey: "AudioPlaybackContext.Unavailable"
-                );
             }
+            Log.Warning(
+                $"[AudioPlaybackContext] audio unavailable, sound disabled: {ex.Message}",
+                foldKey: "AudioPlaybackContext.Unavailable"
+            );
+        }
+        finally
+        {
+            lock (gate)
+                starting = null;
         }
     }
 
@@ -124,8 +188,14 @@ public sealed class AudioPlaybackContext : IAudioPlaybackContext
             if (disposed)
                 return;
             disposed = true;
-            Cleanup();
+            available = false;
         }
+        // 关设备也可能阻塞（ma_device_uninit）：丢到线程池，别卡调用方（渲染 / 更新线程）
+        Task.Run(() =>
+        {
+            lock (gate)
+                Cleanup();
+        });
     }
 
     private void Cleanup()
