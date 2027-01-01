@@ -192,7 +192,12 @@ namespace Line.Framework.Default.App.Modules.IO
             var wantFlags = SDL3.SDL.InitFlags.Gamepad | SDL3.SDL.InitFlags.Joystick;
             ownsPeripheralSubsystem = (SDL3.SDL.WasInit(wantFlags) & wantFlags) != wantFlags;
             if (ownsPeripheralSubsystem && !SDL3.SDL.InitSubSystem(wantFlags))
+            {
+                // 初始化失败就不能算「拥有」：否则 OnDispose 的 QuitSubSystem 会把别人持有的
+                // 子系统引用计数减掉（提前销毁其他模块的外设子系统）。
+                ownsPeripheralSubsystem = false;
                 Log.Warning($"[InputModule] SDL_InitSubSystem(Gamepad|Joystick) failed: {SDL3.SDL.GetError()}");
+            }
             SDL3.SDL.SetGamepadEventsEnabled(true);
             SDL3.SDL.SetJoystickEventsEnabled(true);
             // 模块启动时允许跟踪器打开句柄（上次 CloseAll 会关闭接受开关）

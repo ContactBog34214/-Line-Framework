@@ -147,7 +147,17 @@ public sealed class MidiInputDevice : IDisposable
                 if (!running || disposed || read <= 0)
                     break;
 
-                var messages = parser.Feed(buffer.AsSpan(0, read));
+                List<MidiMessage> messages;
+                try
+                {
+                    messages = parser.Feed(buffer.AsSpan(0, read));
+                }
+                catch (Exception ex)
+                {
+                    // 解析异常不应拖垮后台线程（未处理异常会终止整个进程）
+                    Log.Error($"[MidiInputDevice] parse failed: {ex.Message}", foldKey: "MidiInputDevice.Parse");
+                    continue;
+                }
                 if (!running || disposed)
                     break;
                 foreach (var m in messages)
@@ -155,14 +165,22 @@ public sealed class MidiInputDevice : IDisposable
                     // Stop 可能在分发过程中发生：逐条检查，避免停止后仍投递旧消息
                     if (!running || disposed)
                         break;
-                    var evt = MidiStreamParser.ToEvent(
-                        window,
-                        TimeSpan.FromMilliseconds(Environment.TickCount64),
-                        deviceId,
-                        name,
-                        m
-                    );
-                    manager?.TryDispatch(evt);
+                    try
+                    {
+                        var evt = MidiStreamParser.ToEvent(
+                            window,
+                            TimeSpan.FromMilliseconds(Environment.TickCount64),
+                            deviceId,
+                            name,
+                            m
+                        );
+                        manager?.TryDispatch(evt);
+                    }
+                    catch (Exception ex)
+                    {
+                        // 订阅者/处理器抛异常：隔离掉这一条，避免输入线程崩溃
+                        Log.Error($"[MidiInputDevice] dispatch failed: {ex.Message}", foldKey: "MidiInputDevice.Dispatch");
+                    }
                 }
             }
         }
