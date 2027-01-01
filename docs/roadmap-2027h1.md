@@ -54,7 +54,7 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 引用列表；**后台卸载线程**计算
   `trim = min(存活 Audio 位置) - MarginFrames`（`MarginFrames = 1s` 采样帧，给插值/微小回退留余量）
   并执行 Trim；音频线程不参与 min/trim 计算（详见下方并发约定）。
-  **并发约定（与 `ReportPosition` 一致，无锁）**：
+  **并发约定（无锁：位置写在 `VirtualAudio.PositionFrames` 原子字段上）**：
   - 每个 Audio 实例的位置是**自己的原子字段**（`Volatile.Write` 发布）；音频线程混音后
     只写自己这个字段（O(1)、不复制表、不做 min 计算、不在音频线程分配），**不计算 trim**。
   - Channel 维护「存活 Audio 引用列表」：逻辑线程 CreateAudio 成功后 `RegisterAudio(audio)`、
