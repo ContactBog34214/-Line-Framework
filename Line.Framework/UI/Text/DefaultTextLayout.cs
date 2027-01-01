@@ -720,7 +720,8 @@ public sealed class DefaultTextLayout : ITextLayout
                     break;
                 alignEnd -= consumed;
             }
-            float lineWidth = MeasureLine(alignEnd == line.Length ? line : line[..alignEnd], layoutOptions);
+            string lineForAlign = alignEnd == line.Length ? line : line[..alignEnd];
+            float lineWidth = MeasureLine(lineForAlign, layoutOptions);
             baseline.X =
                 options.XAlignment == TextAlignment.Left ? 0f
                 : options.XAlignment == TextAlignment.Center ? (options.Size.X - lineWidth) / 2f
@@ -736,7 +737,7 @@ public sealed class DefaultTextLayout : ITextLayout
                 float lineY = baseline.Y;
 
                 ShapeLine(
-                    line,
+                    lineForAlign,
                     layoutOptions,
                     onGlyph: (font, glyph, x) =>
                     {

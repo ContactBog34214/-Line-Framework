@@ -543,7 +543,18 @@ public sealed class UIRichText : UIWidget
                 height = MathF.Max(height, t.Font.GetLineHeight(t.Size));
             }
             current.Ascent = ascent;
-            current.Height = height > 0 ? height : baseSize; // 总高/行推进处才乘 LineSpacing，这里不能重复乘
+            // 空行高度用字体的行高（与非空行同一基准），不要退化成字号
+            float emptyLineHeight = baseSize;
+            foreach (var fid in _fontId)
+            {
+                var f = TryGetFont(fid);
+                if (f != null)
+                {
+                    emptyLineHeight = f.GetLineHeight(baseSize);
+                    break;
+                }
+            }
+            current.Height = height > 0 ? height : emptyLineHeight; // 总高/行推进处才乘 LineSpacing，这里不能重复乘
             // 行尾空格悬挂：不计入对齐宽度（否则居中/右对齐会整体左偏，甚至出现负 x）
             int endIdx = current.Tokens.Count;
             while (endIdx > 0 && !current.Tokens[endIdx - 1].Newline && LineBreak.IsSpace(current.Tokens[endIdx - 1].FirstCp))
