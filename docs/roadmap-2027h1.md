@@ -50,9 +50,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 列表（`livePositions`），
   在混音步之后请求「已消费帧卸载」：`trim = min(存活 Audio 位置) - MarginFrames`，
   `MarginFrames = 1s` 采样帧（给插值/微小回退留余量）。
-  **并发约定**：存活表由系统锁（`system.Sync`）保护——混音步本来就在该锁内运行（既有引擎设计），
-  CreateAudio、Dispose、ReportPosition 也持同一把锁串行访问，音频线程与逻辑线程不会并发改表。
-  为避免持锁时间变长，逻辑线程在锁内只做 O(1) 的表更新（插入/删除/取最小值），不做耗时操作。
+  **并发约定**：存活表用不可变快照 + 原子引用交换维护，混音步只 `Volatile.Read` 当前表快照，
+  **不在混音步加锁、不等待逻辑线程**；CreateAudio、Dispose、ReportPosition 在逻辑线程构造新表
+  后一次原子替换（O(1) 发布，不做耗时操作）。
 - 没有存活 Audio 时保留基址不动（新 Audio 从 `BaseFrame` 开始播放，而不是从 0 ——
   卸载掉的历史帧不可回放，文档明确说明；这与「流式 Channel 只能定位到已缓冲位置」一致）。
 - 新 Audio 的初始位置 = 当前 `BaseFrame`（`VirtualAudio` 构造时读 `channel.BaseFrame`；
@@ -93,10 +93,10 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   LowShelf（低架，可调 `LowGainDb`，频率 `LowFreq`）、Peak（`MidGainDb`/`MidFreq`/`MidQ`）、
   HighShelf（`HighGainDb`/`HighFreq`）。也提供 `AddBand(EqBandType, freq, gainDb, q)`
   任意段数；参数变化时重算系数（在 `Process` 中按脏标志原子切换）。
-- 所有插件共用：`Enabled` 旁路、线程安全：**每块开头把相关参数整组读成局部不可变快照**
-  （`Process` 只读这份块内快照，不再读共享字段；单参数属性用 volatile 保证可见性），
-  因此音频线程同一条消息/同一个块内看到的是自洽的一组参数，不会读到半更新组合；
-  更新在下一个块生效（跨块延迟 ≤ 一个混音块，可接受）。构造即用、`Dispose` 走 `AudioPlugin` 基类。
+- 所有插件共用：`Enabled` 旁路、线程安全：**参数用不可变参数对象 + 原子引用交换发布**
+  （写入侧构造新的只读参数对象，用 `Volatile.Write` 一次替换引用；音频线程每块开头
+  `Volatile.Read` 取一次引用并整块使用这份不可变对象），因此不会读到跨字段的半更新组合
+  （逐字段读 volatile 不是原子操作，不能依赖）；更新在下一个块生效。构造即用、`Dispose` 走 `AudioPlugin` 基类。
 
 ### 验收
 
@@ -141,7 +141,10 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   不保证逐帧 PTS（后续若要支持 VFR 需在 ffmpeg 侧用 `-vf showinfo`/mkv 等带时间戳的封装）。
 - 子进程 stdout 逐帧读取；**stderr 必须同时异步排空**（`RedirectStandardError` + 后台读取泵，
   每个子进程绑定自己的泵并在 Dispose/结束时收尾），否则 stderr 管道写满会让 ffmpeg 阻塞、
-  进而卡住 stdout 读取（死锁）。结束时 stdout 读不满一帧即视为 EOF；Dispose 杀进程。
+  进而卡住 stdout 读取（死锁）。结束时 stdout 读不满一帧即视为 EOF。
+  **子进程与临时文件释放顺序**：Dispose / Seek 重启子进程前，必须先 `Kill` 旧进程 →
+  `WaitForExit` → 关闭并等待 stdout/stderr 读取泵结束 → 最后再删除临时文件
+  （Windows 上子进程仍持有句柄时删除会失败，也避免留下僵尸进程/未回收管道）。
 - 同时提供 `VideoModule`（`Line.Framework.Default/App/Modules/Video/VideoModule.cs`？）
   —— 按现有模块结构提供 `IVideoDecoderFactory` 的注册与 `Video` 资源类型（`TVideo/RVideo`
   可选；先提供 `VideoDecoder` 工厂 + `VideoResource` 包装，模块注册 `Video` 类型供资源管理器加载）。
@@ -374,9 +377,9 @@ PenMotion/PenDown 时合入。）
     下限钳到 `MinDb`。
   - 频率 ≤ 0 或 ≥ 采样率/2（真实 Nyquist 频率）直接返回 `MinDb`（不抛）。
   - 默认不含插件/增益；`includeEffects=true` 用处理后缓冲。
-- 线程安全：读取端在系统锁内只**拷贝最近窗口快照**（≤2048 帧 × 声道），RMS 求和与
-  Goertzel 频谱计算都在**锁外**完成——音频线程不会被频谱计算阻塞（无锁计算）；逻辑线程锁内
-  只做一次小数组拷贝。缓冲只保留最近 `SpectrumWindowFrames`（常量 2048）。
+- 线程安全：采用**无锁快照读取**——混音线程写完窗口后原子发布快照（原子引用交换/双缓冲），
+  读取端 `Volatile.Read` 拿当前快照引用后在锁外做 RMS/Goertzel 计算；读取端不持任何锁，
+  不会阻塞混音/音频线程。缓冲只保留最近 `SpectrumWindowFrames`（常量 2048）。
 - 记录最近样本的缓冲只在播放时更新；停止/暂停后保持最后一块（或清零？按「某一时刻」
   语义：停止时清为静音）。
 
