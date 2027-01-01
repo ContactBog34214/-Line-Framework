@@ -67,7 +67,17 @@ public sealed class MidiStreamParser
 
     private void FeedByte(byte b, List<MidiMessage> result)
     {
-        // 实时消息（0xF8~0xFF）可以插在任意字节之间，单字节、不影响 running status / 当前消息
+        // 0xFF 是 System Reset：清除 running status、终止进行中的 SysEx 并丢弃未完成消息
+        if (b == 0xFF)
+        {
+            runningStatus = 0;
+            pending.Clear();
+            inSysEx = false;
+            result.Add(new MidiMessage(MidiMessageType.Raw, -1, b, 0, new[] { b }));
+            return;
+        }
+
+        // 实时消息（0xF8~0xFE）可以插在任意字节之间，单字节、不影响 running status / 当前消息
         if (b >= 0xF8)
         {
             result.Add(new MidiMessage(MidiMessageType.Raw, -1, b, 0, new[] { b }));
