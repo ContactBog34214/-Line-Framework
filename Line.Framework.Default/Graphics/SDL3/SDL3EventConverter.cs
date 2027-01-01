@@ -198,7 +198,7 @@ internal static class SDL3EventConverter
                 time,
                 (int)evt.GAxis.Which,
                 ToGamepadAxis(evt.GAxis.Axis),
-                evt.GAxis.Value / 32767f
+                Math.Clamp(evt.GAxis.Value / 32768f, -1f, 1f)
             ),
 
             SDL.EventType.GamepadAdded => HandleGamepadAdded(window, time, evt),
@@ -227,7 +227,7 @@ internal static class SDL3EventConverter
                 time,
                 (int)evt.JAxis.Which,
                 evt.JAxis.Axis,
-                evt.JAxis.Value / 32767f
+                Math.Clamp(evt.JAxis.Value / 32768f, -1f, 1f)
             ),
 
             SDL.EventType.JoystickHatMotion => JoystickEvent.HatChanged(
