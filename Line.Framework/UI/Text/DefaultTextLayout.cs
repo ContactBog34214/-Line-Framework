@@ -702,7 +702,16 @@ public sealed class DefaultTextLayout : ITextLayout
             string line = wrappedLines[lineIndex].Line;
             layoutOptions.Direction = wrappedLines[lineIndex].Dir;
 
-            float lineWidth = MeasureLine(line, layoutOptions);
+            // 对齐宽度剔除行尾可断行空白（空格断行时留在上一行行尾悬挂，不应让整行左偏）
+            int alignEnd = line.Length;
+            while (alignEnd > 0)
+            {
+                Rune.DecodeLastFromUtf16(line.AsSpan(0, alignEnd), out var lastRune, out int consumed);
+                if (consumed <= 0 || !LineBreak.IsSpace(lastRune.Value))
+                    break;
+                alignEnd -= consumed;
+            }
+            float lineWidth = MeasureLine(alignEnd == line.Length ? line : line[..alignEnd], layoutOptions);
             baseline.X =
                 options.XAlignment == TextAlignment.Left ? 0f
                 : options.XAlignment == TextAlignment.Center ? (options.Size.X - lineWidth) / 2f

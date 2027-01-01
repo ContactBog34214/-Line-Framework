@@ -230,6 +230,7 @@ public sealed class UIRichText : UIWidget
         public int LastCp;
         public bool Newline;
         public float ApproxWidth; // 单簇独立整形的宽度（断行估算用，避免每 token 重整行）
+        public int Paragraph; // 所属段落序号（按换行切分，段落基础方向逐段解析）
     }
 
     private sealed class VisualRun
@@ -447,6 +448,12 @@ public sealed class UIRichText : UIWidget
         string source = _text.Value ?? string.Empty;
         var spans = RichTextParser.Parse(source);
 
+        // 段落级基础方向：按显式换行分段，每段用「去掉标签后的纯文本」首个强字符独立解析
+        // （原始 source 里的 <b>/<font> 标签字母会被当成强 L 字符，不能直接用来判断）。
+        var paragraphTexts = new List<StringBuilder>();
+        int curParagraph = 0;
+        paragraphTexts.Add(new StringBuilder());
+
         // ---- 1) 切成字素簇 token ----
         List<Token> tokens = [];
         foreach (var span in spans)
@@ -460,8 +467,10 @@ public sealed class UIRichText : UIWidget
                 if (text[i] == '\n' || text[i] == '\r')
                 {
                     // \r\n 作为一个换行簇，单独的 \r 也按硬换行处理
-                    tokens.Add(new Token { Newline = true });
+                    tokens.Add(new Token { Newline = true, Paragraph = curParagraph });
                     i += (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n') ? 2 : 1;
+                    curParagraph++;
+                    paragraphTexts.Add(new StringBuilder());
                     continue;
                 }
                 int next = TextGrapheme.Next(text, i);
@@ -483,6 +492,7 @@ public sealed class UIRichText : UIWidget
                 foreach (var g in single)
                     approxWidth += g.Advance * LetterSpacing;
 
+                paragraphTexts[curParagraph].Append(cluster);
                 tokens.Add(
                     new Token
                     {
@@ -495,22 +505,26 @@ public sealed class UIRichText : UIWidget
                         FirstCp = firstCp,
                         LastCp = lastCp,
                         ApproxWidth = approxWidth,
+                        Paragraph = curParagraph,
                     }
                 );
                 i = next;
             }
         }
 
-        // 段落级基础方向：整段首个强字符（由 Bidi 解析），不是每行各自猜。
-        // 必须用「去掉标签后的纯文本」判断：原始 source 里 <b>/<font> 等标签字母会被当成强 L 字符，
-        // 把以标签开头的 RTL 文本误判成 LTR。
-        StringBuilder plainBuilder = new();
-        foreach (var sp in spans)
-            plainBuilder.Append(sp.Text);
-        ParagraphDirection paragraphDirection =
-            Bidi.ResolveParagraphIsRtl(plainBuilder.ToString(), ParagraphDirection.Auto)
+
+        // 每个段落独立解析基础方向（与 DefaultTextLayout 一致）
+        var paragraphDirs = new ParagraphDirection[paragraphTexts.Count];
+        for (int pi = 0; pi < paragraphTexts.Count; pi++)
+        {
+            paragraphDirs[pi] = Bidi.ResolveParagraphIsRtl(paragraphTexts[pi].ToString(), ParagraphDirection.Auto)
                 ? ParagraphDirection.RightToLeft
                 : ParagraphDirection.LeftToRight;
+        }
+        ParagraphDirection DirOf(List<Token> tokens) =>
+            tokens.Count == 0 || tokens[0].Paragraph >= paragraphDirs.Length
+                ? ParagraphDirection.LeftToRight
+                : paragraphDirs[tokens[0].Paragraph];
 
         // ---- 2) 断行（用与实际绘制相同的整形逻辑测量宽度）----
         List<Line> lines = [];
@@ -532,7 +546,7 @@ public sealed class UIRichText : UIWidget
             while (endIdx > 0 && !current.Tokens[endIdx - 1].Newline && LineBreak.IsSpace(current.Tokens[endIdx - 1].FirstCp))
                 endIdx--;
             var widthTokens = endIdx == current.Tokens.Count ? current.Tokens : current.Tokens.GetRange(0, endIdx);
-            current.Width = MeasureTokens(widthTokens, paragraphDirection);
+            current.Width = MeasureTokens(widthTokens, DirOf(widthTokens));
             lines.Add(current);
             current = new Line();
         }
@@ -560,7 +574,7 @@ public sealed class UIRichText : UIWidget
                 var prospective = new List<Token>(current.Tokens.Count + 1);
                 prospective.AddRange(current.Tokens);
                 prospective.Add(t);
-                overflow = MeasureTokens(prospective, paragraphDirection) > size.X;
+                overflow = MeasureTokens(prospective, DirOf(prospective)) > size.X;
             }
             if (overflow)
             {
@@ -636,7 +650,7 @@ public sealed class UIRichText : UIWidget
             // 基线是从行顶往下偏移 ascent：不能再乘行高倍率（LineSpacing 只作用于行推进/总高）
             float baseline = y + line.Ascent;
 
-            foreach (var run in BuildVisualRuns(line.Tokens, paragraphDirection))
+            foreach (var run in BuildVisualRuns(line.Tokens, DirOf(line.Tokens)))
             {
                 float runX = 0f;
                 foreach (var glyph in run.Glyphs)
