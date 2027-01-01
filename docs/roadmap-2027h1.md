@@ -47,9 +47,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 `VirtualAudioChannel` / `MiniaudioChannel`（非可定位、非 `allowSeek` 的流式模式）：
 
-- `ReportPosition` 只做 O(1) 的「写自己的位置原子字段」（**音频线程不做 min/trim 计算、不搬数组、不 Trim**）；
-  `trim` 计算与真正的 `buffer.TrimBefore(trim)`（构造新窗口数组并原子替换）全部由后台卸载线程完成
-  （可定位 Channel 是 no-op）。
+- 音频线程混音后只写 `VirtualAudio` 自己的位置原子字段（`VirtualAudio.PositionFrames`，O(1)，
+  **音频线程不做 min/trim 计算、不搬数组、不 Trim**）；`trim` 计算与真正的
+  `buffer.TrimBefore(trim)`（构造新窗口数组并原子替换）全部由后台卸载线程完成（可定位 Channel 是 no-op）。
 - 每个 `Audio` 实例记录自己当前的最小需要帧（`VirtualAudio.PositionFrames` 向下取整，独立原子字段），
   `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 引用列表；**后台卸载线程**计算
   `trim = min(存活 Audio 位置) - MarginFrames`（`MarginFrames = 1s` 采样帧，给插值/微小回退留余量）
