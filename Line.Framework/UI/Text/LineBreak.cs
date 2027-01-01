@@ -40,6 +40,10 @@ public static class LineBreak
     /// <summary>判断一个码位是否属于需要「字内不断开」的字母数字类。</summary>
     public static bool IsWordChar(int cp)
     {
+        // 孤立代理码元（0xD800~0xDFFF，容错路径可能传进来）不是合法的 Unicode 标量值，
+        // 直接 new Rune(cp) 会抛异常，这里当作非单词字符处理。
+        if (cp < 0 || (cp >= 0xD800 && cp <= 0xDFFF))
+            return false;
         if (cp < 0)
             return false;
         if (IsSpace(cp) || IsCjk(cp) || IsClosing(cp) || IsOpening(cp))

@@ -625,8 +625,13 @@ public sealed class UIRichText : UIWidget
                     if (!bounds.IsEmpty)
                     {
                         var texture = run.Font.GetGlyphTexture(glyph.GlyphId, run.Size);
-                        if (texture == null || texture.ResourceSet == null)
+                        if (texture == null)
                         {
+                            // 无位图（接口约定返回 null）：永久缺失，正常跳过，不触发整块重建
+                        }
+                        else if (texture.ResourceSet == null)
+                        {
+                            // 纹理已生成但 GPU 资源还没就绪：标记未完成，下帧重试
                             resourceMissing = true;
                         }
                         else

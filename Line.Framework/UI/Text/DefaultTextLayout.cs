@@ -33,10 +33,24 @@ public sealed class DefaultTextLayout : ITextLayout
     /// 对一行做整形（按双向级别切 run、同 run 内按字体切段、按视觉顺序重排），
     /// 返回行宽（构建空间）。
     /// </summary>
+    /// <summary>
+    /// 解析段落级基础方向：Auto 时由段落首个强字符决定；之后的每一行都用同一个基础方向
+    /// （UAX#9 的基础方向是段落级的，不能按行各自猜，否则纯数字/中性字符行会被判错）。
+    /// </summary>
+    private static ParagraphDirection ResolveParagraphBase(string text, ParagraphDirection configured)
+    {
+        if (configured != ParagraphDirection.Auto)
+            return configured;
+        return Bidi.ResolveParagraphIsRtl(text ?? string.Empty, ParagraphDirection.Auto)
+            ? ParagraphDirection.RightToLeft
+            : ParagraphDirection.LeftToRight;
+    }
+
     private static float ShapeLine(
         string line,
         in TextLayoutOptions options,
-        Action<ITextFont, ShapedGlyph, float> onGlyph = null
+        Action<ITextFont, ShapedGlyph, float> onGlyph = null,
+        ParagraphDirection? baseDirection = null
     )
     {
         if (string.IsNullOrEmpty(line))
@@ -44,7 +58,7 @@ public sealed class DefaultTextLayout : ITextLayout
 
         float fs = options.FontSize;
         float letterSpacing = options.LetterSpacing;
-        int[] levels = Bidi.ComputeLevels(line, options.Direction);
+        int[] levels = Bidi.ComputeLevels(line, baseDirection ?? options.Direction);
         var clusters = TextGrapheme.Split(line);
 
         // 1) 按「同字体 + 同 bidi 级别」切逻辑 run
@@ -152,8 +166,11 @@ public sealed class DefaultTextLayout : ITextLayout
         return width;
     }
 
-    private static float MeasureLine(string line, in TextLayoutOptions options) =>
-        ShapeLine(line, options);
+    private static float MeasureLine(
+        string line,
+        in TextLayoutOptions options,
+        ParagraphDirection? baseDirection = null
+    ) => ShapeLine(line, options, baseDirection: baseDirection);
 
     public float LineBoxHeight(in TextLayoutOptions options)
     {
@@ -561,6 +578,10 @@ public sealed class DefaultTextLayout : ITextLayout
 
         string text = Wrap(options.Text ?? "", options.Size.X, options);
         result.WrappedText = text;
+        // 段落级基础方向（整段使用第一个强字符推断的结果，换行后的各行沿用）
+        ParagraphDirection paraDir = ResolveParagraphBase(options.Text ?? "", options.Direction);
+        var layoutOptions = options;
+        layoutOptions.Direction = paraDir;
 
         string[] lines = text.Split('\n');
         if (lines.Length == 0)
@@ -598,7 +619,7 @@ public sealed class DefaultTextLayout : ITextLayout
         {
             string line = lines[lineIndex];
 
-            float lineWidth = MeasureLine(line, options);
+            float lineWidth = MeasureLine(line, layoutOptions);
             baseline.X =
                 options.XAlignment == TextAlignment.Left ? 0f
                 : options.XAlignment == TextAlignment.Center ? (options.Size.X - lineWidth) / 2f
@@ -615,7 +636,7 @@ public sealed class DefaultTextLayout : ITextLayout
 
                 ShapeLine(
                     line,
-                    options,
+                    layoutOptions,
                     onGlyph: (font, glyph, x) =>
                     {
                         // 先用不建纹理的字形度量做剔除：长行里屏幕外的字形
