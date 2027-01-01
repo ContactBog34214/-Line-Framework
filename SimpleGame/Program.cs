@@ -521,6 +521,39 @@ void main()
         app.Dispose();
     }
 
+    /// <summary>
+    /// 解析视频面板里的「跳转时间」输入。
+    /// <para>支持：<c>12</c> / <c>12.5</c>（秒）、<c>1:30</c>（分:秒）、<c>1:02:03</c>（时:分:秒）。</para>
+    /// </summary>
+    private static bool TryParseVideoTime(string text, out TimeSpan time)
+    {
+        time = default;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        string s = text.Trim().Replace('：', ':'); // 顺手容忍全角冒号
+        if (s.IndexOf(':') < 0)
+        {
+            if (!double.TryParse(s, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double seconds) || seconds < 0)
+                return false;
+            time = TimeSpan.FromSeconds(seconds);
+            return true;
+        }
+
+        var parts = s.Split(':');
+        if (parts.Length is < 2 or > 3)
+            return false;
+        double total = 0;
+        foreach (var part in parts)
+        {
+            if (!double.TryParse(part.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v) || v < 0)
+                return false;
+            total = total * 60 + v;
+        }
+        time = TimeSpan.FromSeconds(total);
+        return true;
+    }
+
     /// <summary>解析测试钩子 <c>--exitAfter=&lt;毫秒&gt;</c>。</summary>
     private static bool TryParseExitAfter(string[] args, out int milliseconds)
     {
@@ -1641,7 +1674,7 @@ void main()
                 // Y 抬到输入框（底部 600x180）上面：命中测试尊重遮挡后，被输入框盖住的按钮就点不到了
                 Position = new Coord2(new Vector2(-20, -215), new Vector2(1f, 1f)),
                 Origin = new Vector2(1f, 1f),
-                Size = new Coord2(new Vector2(420, 380), Vector2.Zero),
+                Size = new Coord2(new Vector2(420, 424), Vector2.Zero),
                 // 注意：不要写 new DynamicValue<bool>(x)——T=bool 时会命中
                 // DynamicValue(bool readOnly) 那个重载，值被丢弃、变成只读的 default(false)。
                 // 用隐式转换才是「给值」。
@@ -1686,13 +1719,13 @@ void main()
             };
             videoPanel.AddChild(videoStateText);
 
-            UIButton MakeVideoButton(string label, float x, Action onClick)
+            UIButton MakeVideoButton(string label, float x, Action onClick, float y = 272)
             {
                 var button = new UIButton
                 {
                     Name = "VideoBtn_" + label,
                     color = new RgbaFloat(0.22f, 0.25f, 0.36f, 1f),
-                    Position = new Coord2(new Vector2(x, 272), Vector2.Zero),
+                    Position = new Coord2(new Vector2(x, y), Vector2.Zero),
                     Size = new Coord2(new Vector2(84, 36), Vector2.Zero),
                     TouchMode = TouchMode.None,
                 };
@@ -1708,7 +1741,7 @@ void main()
                         XAlignment = Alignment.Center,
                         YAlignment = Alignment.Center,
                         Text = label,
-                        Position = new Coord2(new Vector2(x, 272), Vector2.Zero),
+                        Position = new Coord2(new Vector2(x, y), Vector2.Zero),
                         Size = new Coord2(new Vector2(84, 36), Vector2.Zero),
                         TouchMode = TouchMode.None,
                     }
@@ -1757,6 +1790,35 @@ void main()
                         v.Position = TimeSpan.FromSeconds(1.5);
                 }
             );
+
+            // ---- 输入时长跳转：填秒数（也支持 mm:ss / hh:mm:ss），回车或点「跳转」 ----
+            var videoSeekInput = new UIInput
+            {
+                Name = "VideoSeekInput",
+                FontId = Fonts,
+                FontSize = 16,
+                LineBreaks = false, // 单行：回车触发 WhenSubmit 而不是换行
+                Text = "",
+                Hint = "秒 / mm:ss",
+                BackgroundColor = new RgbaFloat(0.2f, 0.22f, 0.3f, 1f),
+                Position = new Coord2(new Vector2(10, 318), Vector2.Zero),
+                Size = new Coord2(new Vector2(220, 36), Vector2.Zero),
+            };
+
+            void JumpToTypedTime()
+            {
+                var v = videoPlayer.Video;
+                if (v == null)
+                    return;
+                if (!TryParseVideoTime(videoSeekInput.Text, out var target))
+                    return; // 格式不认就当没按（不打断输入）
+                v.Position = target;
+            }
+
+            videoSeekInput.WhenSubmit += (_, _) => JumpToTypedTime();
+            videoPanel.AddChild(videoSeekInput);
+
+            MakeVideoButton("跳转", 240, JumpToTypedTime, y: 318);
 
             // 每帧刷新状态文本（渲染线程 OnComposing 通道；只写字符串，安全）
             var videoTicker = new VideoStateTicker(videoStateText, videoPlayer);
