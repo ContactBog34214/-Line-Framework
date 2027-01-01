@@ -251,6 +251,7 @@ public sealed class UIRichText : UIWidget
     private sealed class Line
     {
         public List<Token> Tokens = [];
+        public List<Token> DrawTokens = []; // 绘制用：剔除行尾可断空格（避免 RTL 对齐偏移）
         public float Width;
         public float Ascent;
         public float Height;
@@ -560,6 +561,7 @@ public sealed class UIRichText : UIWidget
             while (endIdx > 0 && !current.Tokens[endIdx - 1].Newline && LineBreak.IsSpace(current.Tokens[endIdx - 1].FirstCp))
                 endIdx--;
             var widthTokens = endIdx == current.Tokens.Count ? current.Tokens : current.Tokens.GetRange(0, endIdx);
+            current.DrawTokens = widthTokens;
             current.Width = MeasureTokens(widthTokens, DirOf(widthTokens));
             lines.Add(current);
             current = new Line();
@@ -671,7 +673,7 @@ public sealed class UIRichText : UIWidget
             // 基线是从行顶往下偏移 ascent：不能再乘行高倍率（LineSpacing 只作用于行推进/总高）
             float baseline = y + line.Ascent;
 
-            foreach (var run in BuildVisualRuns(line.Tokens, DirOf(line.Tokens)))
+            foreach (var run in BuildVisualRuns(line.DrawTokens, DirOf(line.DrawTokens)))
             {
                 float runX = 0f;
                 foreach (var glyph in run.Glyphs)
