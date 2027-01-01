@@ -301,10 +301,19 @@ public sealed class VideoHandle : IDisposable
                 if (doReset)
                 {
                     // Stop：回到第 0 帧（在解码线程上做，不阻塞调用方）
-                    dec.Reset();
-                    Publish(dec.ReadFrame());
-                    lock (gate)
+                    // 和 Seek/正常解码一样要包 try/catch：解码器子进程可能已崩、临时文件可能已失效，
+                    // dec.Reset() 抛出的异常不能冒泡去弄死解码线程（那样 Play() 会变成静默 no-op，
+                    // 调用方却还以为可以播）。
+                    try
+                    {
+                        dec.Reset();
+                        Publish(dec.ReadFrame());
                         Interlocked.Exchange(ref positionMs, 0);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error($"[VideoHandle] reset failed: {ex.Message}", foldKey: "VideoHandle.Reset");
+                    }
                     continue;
                 }
 
@@ -383,6 +392,12 @@ public sealed class VideoHandle : IDisposable
         catch (Exception ex)
         {
             Log.Error($"[VideoHandle] worker failed: {ex.Message}", foldKey: "VideoHandle.Worker");
+            // 解码线程要退出了：把状态改成 Stopped，不要让 UI 还显示「可播放」
+            lock (gate)
+            {
+                state = VideoPlayerState.Stopped;
+                Monitor.PulseAll(gate);
+            }
         }
         finally
         {
