@@ -32,9 +32,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - 读取窗口：`[BaseFrame, BufferedFrames]`。
 - `GetSample(frame, ch)`：`frame < BaseFrame` 或 `>= BufferedFrames` 返回 0（已被卸载的历史帧）。
 - `EnsureFrame(frame)`：`frame < BaseFrame` 直接返回 `false`（不再尝试补读历史）。
-- `TrimBefore(long frame)`：把 `[BaseFrame, frame)` 从数组头部移到 `BaseFrame`，
-  剩余帧数不够时丢弃全部；数组在空闲时压缩（`data` 只保留活动窗口，容量超过活动量 2 倍且
-  活动量 < 容量/4 时 `Array.Resize` 收缩）。`Reset()` 归零基址。
+- `TrimBefore(long frame)`：**不原地搬移正被读取的数组**——按 `[frame, BufferedFrames]` 构造
+  新的活动窗口数组并原子替换窗口引用（读端经原子读取当前视图访问，切换瞬间旧视图仍完整可用；
+  音频线程不会读到错位帧/越界）；数组在空闲时按 2 倍/1/4 规则收缩。`Reset()` 归零基址。
 
 `IPcmChannelSource` 增加：
 
@@ -50,10 +50,10 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - `ReportPosition` 只做 O(1) 的登记与 `trim` 计算/原子发布（**音频线程不搬数组、不 Trim**）；
   真正的 `buffer.TrimBefore(trim)`（数组搬移、可能的 `Array.Resize`）由逻辑/后台卸载线程在下一次
   取数据/维护时执行（可定位 Channel 是 no-op）。
-- 每个 `Audio` 实例记录自己当前的最小需要帧（`VirtualAudio.PositionFrames` 向下取整），
-  `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 列表（`livePositions`），
-  在混音步之后请求「已消费帧卸载」：`trim = min(存活 Audio 位置) - MarginFrames`，
-  `MarginFrames = 1s` 采样帧（给插值/微小回退留余量）。
+- 每个 `Audio` 实例记录自己当前的最小需要帧（`VirtualAudio.PositionFrames` 向下取整，独立原子字段），
+  `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 引用列表；**后台卸载线程**计算
+  `trim = min(存活 Audio 位置) - MarginFrames`（`MarginFrames = 1s` 采样帧，给插值/微小回退留余量）
+  并执行 Trim；音频线程不参与 min/trim 计算（详见下方并发约定）。
   **并发约定（与 `ReportPosition` 一致，无锁）**：
   - 每个 Audio 实例的位置是**自己的原子字段**（`Volatile.Write` 发布）；音频线程的 `ReportPosition`
     只写自己这个字段（O(1)、不复制表、不做 min 计算、不在音频线程分配），**不计算 trim**。
@@ -68,8 +68,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   - `TrimBefore` 与音频线程读取的并发协议：Trim **不原地搬移正在被读的数组**，而是构造新的
     窗口数组/视图后原子替换（音频线程通过原子读取当前窗口引用访问 `GetSample`/`EnsureFrame`，
     切换瞬间旧视图仍完整可用），避免后台搬移/`Resize` 时音频线程读到错位帧或越界。
-- 没有存活 Audio 时保留基址不动（新 Audio 从 `BaseFrame` 开始播放，而不是从 0 ——
-  卸载掉的历史帧不可回放，文档明确说明；这与「流式 Channel 只能定位到已缓冲位置」一致）。
+- 没有存活 Audio 时保持**有界**：流式 Channel 暂停/丢弃继续读入的新帧（窗口上限 ≤ 1s），
+  直到新 Audio 创建才恢复读取（否则没有 min 驱动 Trim，缓冲会无界增长）；
+  新 Audio 从当前 `BaseFrame` 开始播放（卸载掉的历史帧不可回放，与「流式 Channel 只能定位到已缓冲位置」一致）。
 - 新 Audio 的初始位置 = 当前 `BaseFrame`（`VirtualAudio` 构造时读 `channel.BaseFrame`；
   `Play(restart: true)` 仍走 `BaseFrame` 而不是 0，可定位 Channel 的 BaseFrame 恒 0）。
 - `Position` 对非可定位流：语义仍为绝对源时间轴；允许读取的窗口是 `[BaseFrame, BufferedFrames]`，
@@ -149,8 +150,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   文件名由 `VideoDecoder.Open(string path)` 也可直接打开。
 - **工厂探测契约**：`VideoDecoders.Open(Stream)` 依次问各工厂的 `CanDecode(Stream)`，
   因此 `CanDecode` **不得消费流**（只能读可回退的头部并在返回前恢复 `Position`，
-  或只检查 `CanSeek`/长度）；不可定位的流调用方需先自行落入临时文件/可定位缓冲再交给
-  `VideoDecoders`，否则多工厂探测可能把流读过头、导致后续 `Open(Stream)` 拿到截断数据。
+  或只检查 `CanSeek`/长度）；**`VideoDecoders.Open(Stream)` 内部处理不可定位流**：
+  探测前先把不可定位流一次性复制到可定位缓冲（或直接抛 `NotSupportedException` 明确拒绝），
+  不把"先缓冲"的责任推给调用方，避免多工厂探测把流读过头导致后续拿到截断数据。
 - `Seek`：重新启动子进程带 `-ss <seconds>`（粗定位，帧时间按 `-ss` 之后重建）。
 - **帧时间限制**：rawvideo 管道只传 RGBA 字节、不解多路时间戳，`VideoFrame.Time` 按帧率/
   帧序号重建，因此只对恒定帧率（CFR）输入准确；VFR 或带时间戳间隙的视频按名义帧率近似，
@@ -410,9 +412,11 @@ PenMotion/PenDown 时合入。）
   - 默认不含插件/增益；`includeEffects=true` 用处理后缓冲。
 - 线程安全：采用**无锁快照读取（三缓冲 + 读端占用协议，零分配）**——三份缓冲各有占用标记：
   读取端用原子操作认领当前已发布的缓冲（置自身占用并交换读索引），在锁外做 RMS/Goertzel 计算，
-  算完清占用。写端每块**只能选择「不是当前已发布索引、且未被占用」的槽位**写入（写完再原子发布
-  新索引）；若没有可用槽位（读端占用/发布态占用），写端跳过本块的快照发布（保留上一次已发布的
-  完整快照），绝不原地覆盖已发布或已被认领的缓冲。三份缓冲保证
+  算完清占用。写端每块**只能选择「不是当前已发布索引、且未被占用」的槽位**写入：先把当前已发布
+  槽的完整 2048 帧环形窗口复制到目标槽（约 2048×声道 floats ≈ 16KB memcpy，每块一次成本可接受），
+  再把本块新样本追加进目标槽的环形窗口，最后原子发布新索引；若没有可用槽位（读端占用/发布态占用），
+  写端跳过本块发布（保留上一次已发布的完整快照，窗口仍连续），绝不原地覆盖已发布或已被认领的
+  缓冲。三份缓冲保证
   「写端正在写的一份、已发布供读的一份、读端可能还在用的一份」互不重叠；全程不持锁、
   不阻塞混音/音频线程。**多读者约定**：读取端之间用一把读取互斥锁串行化（读操作不在音频线程上、
   耗时短），保证任一时刻最多一个读者占用槽位，因此每槽一个占用标记就够、无需引用计数。
