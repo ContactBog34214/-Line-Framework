@@ -23,12 +23,12 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 `PcmStreamBuffer` 引入**窗口基址**：
 
-- `BaseFrame`（绝对帧号，64 位 `long`，`data[0]` 对应它）与 `BufferedFrames`（已从流读入的
-  总帧数，即绝对上界，`long`）。流式长时间运行会超过 `int` 帧范围（48k 下约 12.4 小时即溢出），
-  所以绝对帧坐标统一用 64 位。**统一命名**：绝对上界一律叫 `BufferedFrames`（不再使用
-  `TotalFrames` 这个名字），窗口基址一律叫 `BaseFrame`。这两个字段跨线程读写，统一用
-  `Volatile.Read`/`Volatile.Write`（或 `Interlocked`）原子发布，避免 32 位平台（Android arm32）
-  上非对齐 long 读撕裂。
+- **窗口视图**：把 `BaseFrame`（绝对帧号，64 位 `long`，`data[0]` 对应它）、`BufferedFrames`
+  （已从流读入的总帧数，即绝对上界，`long`）和窗口数组**封装成一个不可变视图对象**
+  （`WindowView(long BaseFrame, long BufferedFrames, float[] Data, ...)`），用原子引用交换一次性
+  发布；读端（音频线程 `GetSample`/`EnsureFrame`）只读一次视图引用并据此访问——不会出现
+  「新 `BaseFrame` 配旧数组」的错位。**统一命名**：绝对上界一律叫 `BufferedFrames`（不再使用
+  `TotalFrames`），窗口基址一律叫 `BaseFrame`。
 - 读取窗口：`[BaseFrame, BufferedFrames]`。
 - `GetSample(frame, ch)`：`frame < BaseFrame` 或 `>= BufferedFrames` 返回 0（已被卸载的历史帧）。
 - `EnsureFrame(frame)`：`frame < BaseFrame` 直接返回 `false`（不再尝试补读历史）。
@@ -40,10 +40,10 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 - `long BaseFrame { get; }` —— 当前窗口基址（可定位/全量载入的 Channel 恒为 0；
   与 64 位帧号一致，长时间运行的流式 Channel 不会溢出）。
-- `void ReportPosition(VirtualAudio audio, double positionFrames)` —— 混音步之后由
-  `VirtualAudio` 上报自己的当前播放位置（绝对时间轴，double，**可在音频线程调用、无需持锁**）；
-  流式 Channel 内部只以原子方式登记该 Audio 的位置字段；`trim = min(存活 Audio 位置) - MarginFrames`
-  由后台卸载线程计算（音频线程不做 min/trim）；可定位 Channel 无操作。
+- 不再定义 `ReportPosition` 方法：每个 `VirtualAudio` 自己持有原子位置字段
+  （`Volatile.Write` 发布），由音频线程在混音步后写入；Channel 只维护「存活 Audio 引用列表」
+  （`RegisterAudio`/`UnregisterAudio`，仅逻辑线程增删）。后台卸载线程遍历引用列表读各 Audio
+  的原子位置算出 `trim = min(存活 Audio 位置) - MarginFrames`；音频线程不做 min/trim。
 
 `VirtualAudioChannel` / `MiniaudioChannel`（非可定位、非 `allowSeek` 的流式模式）：
 
@@ -55,7 +55,7 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `trim = min(存活 Audio 位置) - MarginFrames`（`MarginFrames = 1s` 采样帧，给插值/微小回退留余量）
   并执行 Trim；音频线程不参与 min/trim 计算（详见下方并发约定）。
   **并发约定（与 `ReportPosition` 一致，无锁）**：
-  - 每个 Audio 实例的位置是**自己的原子字段**（`Volatile.Write` 发布）；音频线程的 `ReportPosition`
+  - 每个 Audio 实例的位置是**自己的原子字段**（`Volatile.Write` 发布）；音频线程混音后
     只写自己这个字段（O(1)、不复制表、不做 min 计算、不在音频线程分配），**不计算 trim**。
   - Channel 维护「存活 Audio 引用列表」：逻辑线程 CreateAudio 成功后 `RegisterAudio(audio)`、
     Audio Dispose 时 `UnregisterAudio(audio)`（**只有逻辑线程增删列表**，用 CAS/短锁保证
@@ -138,6 +138,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
   `bool CanDecode(Stream)` / `IVideoDecoder Open(Stream)`（路径与流两套，`VideoDecoders.Open` 都经工厂探测）。
   **流所有权**：传入的 `Stream` 始终归调用方所有——`Open(Stream)` 与解码器**不关闭、不释放**该流；
   解码器只读取它（不可定位流被内部复制到临时文件/缓冲后会推进原流到末尾）。
+  为不可定位流创建的内部可定位缓冲/临时文件由**返回的解码器持有，在其 `Dispose` 时释放/删除**；
+  `FfmpegVideoDecoder` 只在拿到不可定位流时落**一次**临时文件（`Open(Stream)` 已缓冲的则直接复用
+  文件路径），不重复复制。
   `VideoDecoders` 静态注册表（Core 提供 `Register` / `Open(string path)` / `Open(Stream)`，
   Default 模块初始化时注册 FFmpeg 工厂）。
 
@@ -323,7 +326,12 @@ PenMotion/PenDown 时合入。）
 - **InputManager 状态**（`Line.Framework/IO/`）：
   - `IInputRoot` / `InputManager` 增加手柄/摇杆查询：`GamepadState`（按钮、轴、连接状态）、
     `JoystickState`、`IReadOnlyList<DeviceDescriptor> Gamepads/Joysticks/MidiDevices`。
-  - Core 定义轻量 `GamepadState`/`JoystickState` 快照类（值数组/字典）。
+  - Core 定义轻量 `GamepadState`/`JoystickState` 快照类；状态表由窗口事件线程更新，查询可能来自
+    逻辑/UI 线程——**用不可变快照 + 原子引用交换发布**，查询拿到的是某个一致时刻的只读快照，
+    不会读到正在修改中的数组/字典。
+  - 新增 `bool InputManager.TryDispatch(IWindowEvent evt)`：把事件**入队到窗口事件队列**（与 SDL 事件
+    同一队列，由事件循环线程串行消费，处理器/订阅者都在该线程执行）；队列有界，窗口关闭/停止后
+    返回 `false` 表示未投递；可在任意线程调用（`MidiInputDevice` 的后台线程用它投递 MIDI 事件）。
 - **MIDI**：SDL3 没有 MIDI，Default 提供 `MidiInputManager`：
   - 零依赖输入源：不做 ALSA seq ioctl（`/dev/snd/seq` 需要 ioctl）；提供
     `Line.Framework.Default/IO/Input/MidiInputDevice.cs`，以「文件/命名管道/任意 `Stream`」为
@@ -333,11 +341,15 @@ PenMotion/PenDown 时合入。）
     `Stop()`/`Dispose()` 顺序：置停止标志 → 等待线程退出（约 300ms）→ 超时调用 `CancelRead`
     取消阻塞的 `Read` 再等一会儿 → 仍阻塞时**且仅当 `OwnsStream=true`** 关闭自有流以打断
     `Read` → 等线程退出 → 最后做流/句柄的最终释放（`OwnsStream=false` 绝不关闭外部流）。
+    `CancelRead` 是设备公开属性/可选构造参数：`Action? CancelRead { get; init; }`（由调用方提供，
+    作用：关闭管道写端 / 设置设备读超时 / 触发 CTS 等，**必须能真正中断阻塞的 `Read`**）。
     每次读出字节后先检查停止标志，再通过 `InputManager.TryDispatch` 把 `MidiEvent` **投递到窗口事件
     队列**（与 SDL 事件同一队列，由事件循环线程串行处理，后台读取线程不直接触碰 UI），停止后不再投递旧消息；线程未退出时再次 `Start`
     会显式抛 `InvalidOperationException`（不静默失效）；`OwnsStream=false` 且流可能阻塞
     （非可定位/非内存流）又未提供 `CancelRead` 时构造/`OpenStream` 抛 `InvalidOperationException`
-    （不允许创建无法中断的读取线程）；可定位/内存流读取不阻塞，不受此限。非阻塞流 `Read` 返回 0 视为「暂无数据」：可定位流仅在
+    （不允许创建无法中断的读取线程）；可定位/内存流读取不阻塞，不受此限。
+    若 `CancelRead` 存在但未能在超时内真正打断 `Read`，`Stop` 在有限等待（约 1.3s）后返回并记录
+    「读取线程未能退出」告警（不无限阻塞调用方）；该线程是后台线程，流释放后自然结束。非阻塞流 `Read` 返回 0 视为「暂无数据」：可定位流仅在
     未到末尾时、或 `ZeroReadMeansNoData=true`、或不可定位设备节点 `FileStream`（Length==0）时
     短暂让出后继续轮询；普通文件到达末尾仍是 EOF 正常退出。
 - **WindowModule / InputModule 接线**：SDLK 设备事件经 `RawEvent` 流自动到达；
@@ -419,10 +431,11 @@ PenMotion/PenDown 时合入。）
 - 线程安全：采用**无锁快照读取（三缓冲 + 读端占用协议，零分配）**——三份缓冲各有占用标记：
   读取端用 **CAS 认领**当前已发布的缓冲：先读发布索引 P，对槽 P 的占用位做 `CAS(0→1)`，再复核
   发布索引仍为 P（若已被写端换走则释放占用位置试），随后在锁外做 RMS/Goertzel 计算，算完清占用。
-  写端每块**只能选择「不是当前已发布索引、且未被占用」的槽位**写入：先把当前已发布
-  槽的完整 2048 帧环形窗口复制到目标槽（约 2048×声道 floats ≈ 16KB memcpy，每块一次成本可接受），
-  再把本块新样本追加进目标槽的环形窗口，最后原子发布新索引；**每个槽同时保存原始样本与处理后
-  样本两份窗口**（同一索引发布、同一占用位保护，`includeEffects=false/true` 都读同一快照槽）；
+  写端每块**只能选择「不是当前已发布索引、且未被占用」的槽位**写入：每个槽维护自己的环形写指针
+  与帧号版本；写端只需为**目标槽补齐自该槽上次快照以来的新增帧**（按帧号区间从当前主环形窗口
+  拷贝增量，通常只有一个块大小 × 声道，而不是整窗 2048 帧复制；8 声道也只有 ~32KB 以内的增量），
+  追加进目标槽后更新其版本并原子发布新索引；**每个槽同时保存原始样本与处理后样本两份窗口**
+  （同一索引发布、同一占用位保护，`includeEffects=false/true` 都读同一快照槽）；
   若没有可用槽位（读端占用/发布态占用），
   写端跳过本块发布（保留上一次已发布的完整快照，窗口仍连续），绝不原地覆盖已发布或已被认领的
   缓冲。三份缓冲保证
@@ -462,7 +475,11 @@ PenMotion/PenDown 时合入。）
   - `public interface IGraphicsFilter`：`string Name { get; }`、`bool Enabled { get; }`、
     `void Apply(IGraphicsMaterial material)`（可选，方便异构管线）；`IGraphicsMaterial` 抽象
     `Width/Height/Pixels`。
-  - 预设滤镜都是 `readonly struct` 且同时提供泛型 `GraphicsFilter` 便捷构造：
+  - `IPixelFilter` 定义：`string Name { get; }`、`bool Enabled { get; set; }`、
+    `void Apply(ref PixelMaterial material)`，并提供抽象基类 `PixelFilter`（含可变 `Enabled` 默认 true）；
+    `FilterContainer` 的 `Add(IPixelFilter)` 包装成 `GraphicsFilter<PixelMaterial>` 委托，委托内部检查
+    `Enabled` 决定是否执行（泛型容器里的自定义委托自己判断启用状态）。
+  - 预设滤镜都是**类**（继承 `PixelFilter`，含可变 `Enabled`）且同时提供泛型 `GraphicsFilter` 便捷构造：
     - `GrayscaleFilter(WeightR/G/B)`、`InvertFilter`、`BrightnessFilter(Offset)`、
       `ContrastFilter(Factor)`、`SaturationFilter(Factor)`、`SepiaFilter`、`TintFilter(RgbaFloat)`、
       `GammaFilter(Gamma)`、`ThresholdFilter(Level)`、`BoxBlurFilter(Radius)`（可分离）、
