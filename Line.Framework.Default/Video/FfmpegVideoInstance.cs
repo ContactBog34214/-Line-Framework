@@ -41,7 +41,11 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
     {
         time = TimeSpan.Zero;
         index = 0;
-        if (process == null)
+        // 本地快照：Dispose/Seek 会从别的线程把字段置空并 kill 进程（InterruptCore），
+        // 直接读字段会在置空瞬间拿到 null。
+        var proc = process;
+        var outStream = stdout;
+        if (proc == null || outStream == null)
             return false;
 
         int total = 0;
@@ -51,11 +55,11 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
             int read;
             try
             {
-                read = stdout.Read(destination, total, frameBytes - total);
+                read = outStream.Read(destination, total, frameBytes - total);
             }
-            catch (ObjectDisposedException)
+            catch (Exception ex) when (ex is ObjectDisposedException or IOException or InvalidOperationException)
             {
-                process = null;
+                // 管道被关掉（子进程被杀/退出）
                 return false;
             }
             if (read <= 0)
@@ -64,8 +68,8 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
                 int code = 0;
                 try
                 {
-                    if (process != null && process.HasExited)
-                        code = process.ExitCode;
+                    if (proc.HasExited)
+                        code = proc.ExitCode;
                 }
                 catch
                 {

@@ -20,7 +20,7 @@ public sealed class RVideo : IResource
 {
     private readonly Func<IVideoChannel> open;
     private IVideoChannel channel;
-    private bool disposed;
+    private volatile bool disposed; // 后台 Load 线程会读它，必须 volatile
 
     /// <param name="open">打开通道的工厂（每次调用都要返回新的通道实例）。</param>
     public RVideo(Func<IVideoChannel> open)
