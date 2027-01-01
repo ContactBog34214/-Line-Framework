@@ -87,6 +87,64 @@ internal static class FfmpegTools
         }
     }
 
+    private static string cachedFpsArgs;
+    private static readonly object fpsArgsGate = new();
+
+    /// <summary>
+    /// 「不做帧率转换（按源时间戳逐帧输出）」的参数。
+    /// <para>
+    /// <c>-fps_mode passthrough</c> 是 FFmpeg 5.1 才有的选项；更老的版本（Ubuntu 20.04/22.04 的
+    /// ffmpeg 4.x）只认 <c>-vsync 0</c>；而 <c>-vsync</c> 在新版本（如 7+/9.x）已经被删掉。
+    /// 所以按实际 ffmpeg 版本挑一个，避免「元数据能读、播放没画面」。
+    /// </para>
+    /// </summary>
+    internal static string PassThroughArgs()
+    {
+        lock (fpsArgsGate)
+        {
+            if (cachedFpsArgs != null)
+                return cachedFpsArgs;
+
+            var (major, minor) = FfmpegVersion();
+            bool supportsFpsMode = major > 5 || (major == 5 && minor >= 1);
+            cachedFpsArgs = supportsFpsMode ? "-fps_mode passthrough" : "-vsync 0";
+            return cachedFpsArgs;
+        }
+    }
+
+    private static (int Major, int Minor) FfmpegVersion()
+    {
+        try
+        {
+            string text = RunCapture("ffmpeg", "-hide_banner -version", out int code);
+            if (code == 0 && !string.IsNullOrEmpty(text))
+            {
+                // 形如：ffmpeg version 9.0.2 Copyright ...
+                int at = text.IndexOf("version ", StringComparison.Ordinal);
+                if (at >= 0)
+                {
+                    string rest = text[(at + "version ".Length)..];
+                    int end = 0;
+                    while (end < rest.Length && (char.IsDigit(rest[end]) || rest[end] == '.'))
+                        end++;
+                    var parts = rest[..end].Split('.', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 1 && int.TryParse(parts[0], out int major))
+                    {
+                        int minor = 0;
+                        if (parts.Length >= 2)
+                            int.TryParse(parts[1], out minor);
+                        return (major, minor);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // 认不出版本就按新版本试（-fps_mode）
+        }
+        return (int.MaxValue, 0);
+    }
+
     /// <summary>命令行参数里的路径引用。</summary>
     internal static string Quote(string arg) => "\"" + arg.Replace("\"", "\\\"") + "\"";
 

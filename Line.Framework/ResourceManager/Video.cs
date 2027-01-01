@@ -22,6 +22,9 @@ public sealed class RVideo : IResource
     private IVideoChannel channel;
     private volatile bool disposed; // 后台 Load 线程会读它，必须 volatile
 
+    /// <summary>释放代数：每次 Release 自增。在途的 Load 完成后若发现代数变了，就丢弃自己打开的通道。</summary>
+    private int generation;
+
     /// <param name="open">打开通道的工厂（每次调用都要返回新的通道实例）。</param>
     public RVideo(Func<IVideoChannel> open)
     {
@@ -47,6 +50,7 @@ public sealed class RVideo : IResource
     {
         if (channel != null)
             return Task.CompletedTask;
+        int startedAt = Volatile.Read(ref generation);
         return Task.Run(() =>
         {
             // 并发 Load 只保留第一个结果
@@ -58,7 +62,7 @@ public sealed class RVideo : IResource
             }
             // 探测期间被 Dispose/Release 了：后台任务不能把通道又写回一个已释放的资源，
             // 否则 IsLoaded 会变回 true 且这个通道再也没人释放。
-            if (disposed)
+            if (disposed || Volatile.Read(ref generation) != startedAt)
                 Release().GetAwaiter().GetResult();
         });
     }
@@ -66,8 +70,10 @@ public sealed class RVideo : IResource
     /// <summary>释放通道（保留输入数据，之后可以再次 Load）。</summary>
     public Task Release()
     {
-        channel?.Dispose();
-        channel = null;
+        // 代数 +1：让还没跑完的 Load 知道「你那次打开已经作废了」
+        Interlocked.Increment(ref generation);
+        var c = Interlocked.Exchange(ref channel, null);
+        c?.Dispose();
         return Task.CompletedTask;
     }
 

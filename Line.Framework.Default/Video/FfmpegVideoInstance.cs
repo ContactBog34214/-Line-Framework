@@ -173,7 +173,7 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
         sb.Append("-hide_banner -nostats -loglevel info -nostdin -noautorotate ");
         if (seekTo > TimeSpan.Zero)
             sb.Append($"-copyts -ss {seekTo.TotalSeconds.ToString("0.######", CultureInfo.InvariantCulture)} ");
-        sb.Append($"-i {FfmpegTools.Quote(path)} -map 0:v:0 -vf showinfo -f rawvideo -pix_fmt rgba -fps_mode passthrough - ");
+        sb.Append($"-i {FfmpegTools.Quote(path)} -map 0:v:0 -vf showinfo -f rawvideo -pix_fmt rgba {FfmpegTools.PassThroughArgs()} - ");
 
         var psi = new ProcessStartInfo
         {

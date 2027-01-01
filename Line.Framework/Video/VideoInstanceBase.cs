@@ -581,9 +581,10 @@ public abstract class VideoInstanceBase : IVideo
     /// <summary>
     /// 丢掉离当前帧太远的旧帧（保留当前帧之前 <see cref="PrefetchBehind"/> 帧）。
     /// <para>
-    /// 但无论如何都至少多留 1 帧：<see cref="Current"/> 返回的是<b>借用</b>，
-    /// 换帧那一刻渲染线程可能还在读上一帧的像素 —— 留 1 帧宽限（约 1 个帧周期）
-    /// 保证那块缓冲不会在换帧的瞬间被还池并立刻被新帧覆写。
+    /// 但无论如何都至少多留 2 帧：<see cref="Current"/> 返回的是<b>借用</b>，
+    /// 换帧那一刻渲染线程可能还在读上一帧的像素 —— 留 2 帧宽限（约 2 个帧周期，
+    /// 1080p 30fps 约 66ms，足够覆盖一次 8MB 纹理上传 + 偶发的 GC 暂停）
+    /// 保证那块缓冲不会在换帧的瞬间被还池并被新帧覆写。
     /// </para>
     /// </summary>
     [Mutable]
@@ -596,7 +597,7 @@ public abstract class VideoInstanceBase : IVideo
             return;
         int keep;
         lock (gate)
-            keep = Math.Max(prefetchBehind, 1);
+            keep = Math.Max(prefetchBehind, 2);
         while (ci > keep)
         {
             var first = WindowRemoveFirst();
