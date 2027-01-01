@@ -47,9 +47,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 `VirtualAudioChannel` / `MiniaudioChannel`（非可定位、非 `allowSeek` 的流式模式）：
 
-- `ReportPosition` 只做 O(1) 的登记与 `trim` 计算/原子发布（**音频线程不搬数组、不 Trim**）；
-  真正的 `buffer.TrimBefore(trim)`（数组搬移、可能的 `Array.Resize`）由逻辑/后台卸载线程在下一次
-  取数据/维护时执行（可定位 Channel 是 no-op）。
+- `ReportPosition` 只做 O(1) 的「写自己的位置原子字段」（**音频线程不做 min/trim 计算、不搬数组、不 Trim**）；
+  `trim` 计算与真正的 `buffer.TrimBefore(trim)`（构造新窗口数组并原子替换）全部由后台卸载线程完成
+  （可定位 Channel 是 no-op）。
 - 每个 `Audio` 实例记录自己当前的最小需要帧（`VirtualAudio.PositionFrames` 向下取整，独立原子字段），
   `VirtualAudioChannel`/`MiniaudioChannel` 维护存活 Audio 引用列表；**后台卸载线程**计算
   `trim = min(存活 Audio 位置) - MarginFrames`（`MarginFrames = 1s` 采样帧，给插值/微小回退留余量）
@@ -135,7 +135,9 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 - `IVideoDecoder : IDisposable`：`VideoInfo Info`、`VideoFrame ReadFrame()`（返回 null = 读完）、
   `bool Seek(TimeSpan position)`、`void Reset()`（不放 `Ended` 事件：`ReadFrame()` 返回 null 即表示读完）。
 - `IVideoDecoderFactory`：`bool CanDecode(string path)` / `IVideoDecoder Open(string path)` 与
-  `bool CanDecode(Stream)` / `IVideoDecoder Open(Stream)`（路径与流两套，`VideoDecoders.Open` 都经工厂探测）；
+  `bool CanDecode(Stream)` / `IVideoDecoder Open(Stream)`（路径与流两套，`VideoDecoders.Open` 都经工厂探测）。
+  **流所有权**：传入的 `Stream` 始终归调用方所有——`Open(Stream)` 与解码器**不关闭、不释放**该流；
+  解码器只读取它（不可定位流被内部复制到临时文件/缓冲后会推进原流到末尾）。
   `VideoDecoders` 静态注册表（Core 提供 `Register` / `Open(string path)` / `Open(Stream)`，
   Default 模块初始化时注册 FFmpeg 工厂）。
 
@@ -331,7 +333,8 @@ PenMotion/PenDown 时合入。）
     `Stop()`/`Dispose()` 顺序：置停止标志 → 等待线程退出（约 300ms）→ 超时调用 `CancelRead`
     取消阻塞的 `Read` 再等一会儿 → 仍阻塞时**且仅当 `OwnsStream=true`** 关闭自有流以打断
     `Read` → 等线程退出 → 最后做流/句柄的最终释放（`OwnsStream=false` 绝不关闭外部流）。
-    每次读出字节后先检查停止标志再逐条派发，停止后不再投递旧消息；线程未退出时再次 `Start`
+    每次读出字节后先检查停止标志，再通过 `InputManager.TryDispatch` 把 `MidiEvent` **投递到窗口事件
+    队列**（与 SDL 事件同一队列，由事件循环线程串行处理，后台读取线程不直接触碰 UI），停止后不再投递旧消息；线程未退出时再次 `Start`
     会显式抛 `InvalidOperationException`（不静默失效）；`OwnsStream=false` 且流可能阻塞
     （非可定位/非内存流）又未提供 `CancelRead` 时构造/`OpenStream` 抛 `InvalidOperationException`
     （不允许创建无法中断的读取线程）；可定位/内存流读取不阻塞，不受此限。非阻塞流 `Read` 返回 0 视为「暂无数据」：可定位流仅在
@@ -414,10 +417,13 @@ PenMotion/PenDown 时合入。）
   - 频率 ≤ 0 或 ≥ 采样率/2（真实 Nyquist 频率）直接返回 `MinDb`（不抛）。
   - 默认不含插件/增益；`includeEffects=true` 用处理后缓冲。
 - 线程安全：采用**无锁快照读取（三缓冲 + 读端占用协议，零分配）**——三份缓冲各有占用标记：
-  读取端用原子操作认领当前已发布的缓冲（置自身占用并交换读索引），在锁外做 RMS/Goertzel 计算，
-  算完清占用。写端每块**只能选择「不是当前已发布索引、且未被占用」的槽位**写入：先把当前已发布
+  读取端用 **CAS 认领**当前已发布的缓冲：先读发布索引 P，对槽 P 的占用位做 `CAS(0→1)`，再复核
+  发布索引仍为 P（若已被写端换走则释放占用位置试），随后在锁外做 RMS/Goertzel 计算，算完清占用。
+  写端每块**只能选择「不是当前已发布索引、且未被占用」的槽位**写入：先把当前已发布
   槽的完整 2048 帧环形窗口复制到目标槽（约 2048×声道 floats ≈ 16KB memcpy，每块一次成本可接受），
-  再把本块新样本追加进目标槽的环形窗口，最后原子发布新索引；若没有可用槽位（读端占用/发布态占用），
+  再把本块新样本追加进目标槽的环形窗口，最后原子发布新索引；**每个槽同时保存原始样本与处理后
+  样本两份窗口**（同一索引发布、同一占用位保护，`includeEffects=false/true` 都读同一快照槽）；
+  若没有可用槽位（读端占用/发布态占用），
   写端跳过本块发布（保留上一次已发布的完整快照，窗口仍连续），绝不原地覆盖已发布或已被认领的
   缓冲。三份缓冲保证
   「写端正在写的一份、已发布供读的一份、读端可能还在用的一份」互不重叠；全程不持锁、
@@ -451,6 +457,8 @@ PenMotion/PenDown 时合入。）
   - `public delegate void GraphicsFilterDelegate<TMaterial>(ref TMaterial material);`
   - `public readonly struct GraphicsFilter<TMaterial>`：包装 `GraphicsFilterDelegate<TMaterial>`，
     `Apply(ref TMaterial material)`，从委托隐式转换（委托与结构体名字不同，避免同名冲突）；
+    它**本身没有 Enabled 字段**——容器项就是它；「启用/禁用」由 `IPixelFilter` 包装委托内部检查
+    `filter.Enabled`（泛型容器里的自定义委托自己去判断，容器不额外建模 Enabled）；
   - `public interface IGraphicsFilter`：`string Name { get; }`、`bool Enabled { get; }`、
     `void Apply(IGraphicsMaterial material)`（可选，方便异构管线）；`IGraphicsMaterial` 抽象
     `Width/Height/Pixels`。
