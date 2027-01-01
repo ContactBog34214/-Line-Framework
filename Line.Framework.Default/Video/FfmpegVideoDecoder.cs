@@ -83,7 +83,7 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
     public static FfmpegVideoDecoder Open(string format, byte[] data)
     {
         ArgumentNullException.ThrowIfNull(data);
-        string ext = string.IsNullOrWhiteSpace(format) ? ".bin" : "." + format.TrimStart('.').ToLowerInvariant();
+        string ext = SafeExtension(format);
         string temp = Path.Combine(Path.GetTempPath(), $"lf-video-{Guid.NewGuid():N}{ext}");
         try
         {
@@ -103,6 +103,31 @@ public sealed class FfmpegVideoDecoder : IVideoDecoder
             try { File.Delete(temp); } catch { }
             throw;
         }
+    }
+
+    /// <summary>
+    /// 把调用方给的格式字符串收成安全的临时文件扩展名（白名单：ASCII 字母/数字，1~16 位）。
+    /// <para>
+    /// 不能直接用 <paramref name="format"/> 拼路径：它是公开 API 传进来的，
+    /// 若含 <c>/</c>、<c>..</c>、<c>:</c> 等字符，<see cref="Path.Combine(string,string)"/>
+    /// 会拼出跳目录的非法路径（把数据写到预期之外的位置）。
+    /// 只作 ffmpeg 的封装提示用，认不出来就退回 <c>.bin</c>。
+    /// </para>
+    /// </summary>
+    private static string SafeExtension(string format)
+    {
+        if (string.IsNullOrWhiteSpace(format))
+            return ".bin";
+
+        string f = format.Trim().TrimStart('.').ToLowerInvariant();
+        if (f.Length == 0 || f.Length > 16)
+            return ".bin";
+        foreach (char c in f)
+        {
+            if (!char.IsAsciiLetterOrDigit(c))
+                return ".bin";
+        }
+        return "." + f;
     }
 
     /// <summary>找不到 ffmpeg/ffprobe 等环境问题统一抛 <see cref="NotSupportedException"/>。</summary>

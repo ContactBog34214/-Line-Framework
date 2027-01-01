@@ -87,6 +87,7 @@ public class VideoPlayer : UIContainer
     private int texHeight;
 
     /// <summary>诊断日志去重。</summary>
+    private bool _reportedFirstFrame;
     private bool _reportedError;
     private bool _reportedNoHandle;
     private bool _reportedTexError;
@@ -192,21 +193,38 @@ public class VideoPlayer : UIContainer
 
         var frame = snap.Frame;
         long version = snap.Version;
-        if (version != _lastFrameVersion && EnsureTexture(frame.Width, frame.Height))
+        if (version != _lastFrameVersion)
         {
-            try
+            if (!EnsureTexture(frame.Width, frame.Height))
             {
-                texture.Update(frame.Pixels);
-                _lastFrameVersion = version; // 成功上载后才记版本：失败/未就绪时下一帧会重试
-            }
-            catch (Exception ex)
-            {
-                if (!_reportedTexError)
-                {
-                    _reportedTexError = true;
-                    Log.Error($"[VideoPlayer] '{Name}' texture update failed: {ex.Message}");
-                }
+                // 纹理还没建起来（设备/布局未就绪、CreateTexture 抛异常）：
+                // 必须置 ContentIncomplete，否则这一帧的结果会被缓存住，
+                // 而 OnComposing 只在帧版本变化时才让缓存失效 ——
+                // 视频停在暂停/停止态（帧版本不变）时就再也不重试，画面一直黑屏。
                 ContentIncomplete = true;
+            }
+            else
+            {
+                try
+                {
+                    texture.Update(frame.Pixels);
+                    handle.ReleaseFrame(snap); // 像素已拷进 GPU 纹理，缓冲可以还给解码线程复用
+                    _lastFrameVersion = version; // 成功上载后才记版本：失败/未就绪时下一帧会重试
+                    if (!_reportedFirstFrame)
+                    {
+                        _reportedFirstFrame = true;
+                        Log.Info($"[VideoPlayer] '{Name}' 首帧已上载 {frame.Width}x{frame.Height}。");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (!_reportedTexError)
+                    {
+                        _reportedTexError = true;
+                        Log.Error($"[VideoPlayer] '{Name}' texture update failed: {ex.Message}");
+                    }
+                    ContentIncomplete = true;
+                }
             }
         }
 

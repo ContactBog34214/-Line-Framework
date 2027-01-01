@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Line.Framework.Video;
 
 namespace Line.Framework.Resource.Video;
@@ -23,6 +24,9 @@ public sealed class VideoFrameSnapshot
 {
     public readonly VideoFrame Frame;
     public readonly long Version;
+
+    /// <summary>像素缓冲是否已归还（0/1，防止重复归还导致同一块缓冲被两个发布者复用）。</summary>
+    internal int Released;
 
     public VideoFrameSnapshot(VideoFrame frame, long version)
     {
@@ -188,11 +192,47 @@ public sealed class VideoHandle : IDisposable
         }
     }
 
-    // 发布快照的像素缓冲（3 份轮换）：解码器实现可能复用帧缓冲（IVideoDecoder 允许），
-    // 所以发布前把像素拷进自己的缓冲，读侧（控件）在任意时刻读到的一帧都是稳定的。
-    // 拷贝是 8MB/帧的 memcpy（约 1ms），但没有托管分配（不产生 GC 压力）。
-    private byte[][] snapRing;
-    private int snapRingIndex;
+    // 像素缓冲池：解码器实现可以复用帧缓冲（IVideoDecoder 允许），所以发布前要把像素
+    // 拷进自己的缓冲，读侧（控件上载纹理）在任意时刻读到的一帧都是稳定的。
+    //
+    // 复用规则是「读侧用完才归还」（ReleaseFrame）：只有已经归还的缓冲才会被下一次发布取走，
+    // 因此不存在「解码线程转圈覆写了读侧正在拷贝的那一帧」的撕裂（固定 3 份轮换做不到这点
+    // —— 渲染线程被抢占/GC 暂停超过 3 帧周期就会撞上）。
+    // 读侧不归还时退化成每帧新分配一块（不会出错，只是有 GC 压力），所以归还是可选的。
+    private readonly ConcurrentQueue<byte[]> freeBuffers = new();
+
+    /// <summary>缓冲池上限：再多也没意义（同时在读的帧数不会超过几个）。</summary>
+    private const int MaxPooledBuffers = 8;
+
+    private byte[] RentBuffer(int length)
+    {
+        while (freeBuffers.TryDequeue(out var buf))
+        {
+            if (buf.Length == length)
+                return buf;
+            // 尺寸对不上（换分辨率了）：丢掉，让 GC 回收
+        }
+        return new byte[length];
+    }
+
+    /// <summary>
+    /// 归还一帧的像素缓冲（读侧用完这一帧后调用）：归还后该缓冲才允许被下一帧复用。
+    /// <para>
+    /// 重复归还、传入 null 都是安全的（幂等）。不调用也不会出错，只是每帧都要新分配。
+    /// </para>
+    /// </summary>
+    public void ReleaseFrame(VideoFrameSnapshot snap)
+    {
+        if (snap == null)
+            return;
+        // 只允许归还一次：否则同一块缓冲可能同时交给两个快照，重新引入撕裂
+        if (Interlocked.Exchange(ref snap.Released, 1) != 0)
+            return;
+        var pixels = snap.Frame?.Pixels;
+        if (pixels == null || freeBuffers.Count >= MaxPooledBuffers)
+            return;
+        freeBuffers.Enqueue(pixels);
+    }
 
     /// <summary>发布一帧（解码线程唯一调用者；原子交换快照引用）。</summary>
     private void Publish(VideoFrame frame)
@@ -200,13 +240,7 @@ public sealed class VideoHandle : IDisposable
         if (frame == null)
             return;
         byte[] src = frame.Pixels;
-        if (snapRing == null || snapRing[0].Length != src.Length)
-        {
-            snapRing = [new byte[src.Length], new byte[src.Length], new byte[src.Length]];
-            snapRingIndex = 0;
-        }
-        byte[] dst = snapRing[snapRingIndex];
-        snapRingIndex = (snapRingIndex + 1) % snapRing.Length;
+        byte[] dst = RentBuffer(src.Length);
         Buffer.BlockCopy(src, 0, dst, 0, src.Length);
 
         var stable = new VideoFrame(dst, frame.Width, frame.Height, frame.Time, frame.Index);
