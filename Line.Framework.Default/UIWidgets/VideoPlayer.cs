@@ -60,6 +60,8 @@ public class VideoPlayer : UIContainer
             if (_videoId == value)
                 return;
             _videoId = value ?? "";
+            _loadFailed = false;
+            _reportedError = false;
             // 先停实例再放租约：租约一放，资源管理器就可能回收通道（删临时文件），
             // 而实例的解码子进程还在读它。
             ReleaseInstance();
@@ -88,9 +90,11 @@ public class VideoPlayer : UIContainer
     private IResourceSet resourceSet;
     private int texWidth;
     private int texHeight;
+    private VideoPixelFormat texFormat;
 
     /// <summary>诊断日志去重。</summary>
     private bool _reportedError;
+    private bool _loadFailed; // 该资源加载失败过：在 VideoId 变之前不再每帧重试
     private bool _reportedFirstFrame;
     private bool _reportedTexError;
 
@@ -157,6 +161,9 @@ public class VideoPlayer : UIContainer
 
         if (_video == null)
         {
+            if (_loadFailed)
+                return; // 已经确定加载失败：只画背景，不再每帧重试/抛异常
+
             IVideoChannel channel;
             try
             {
@@ -179,7 +186,7 @@ public class VideoPlayer : UIContainer
                     _reportedError = true;
                     Log.Error($"[VideoPlayer] '{Name}' failed to get resource '{_videoId}': {ex.Message}");
                 }
-                ContentIncomplete = true;
+                _loadFailed = true; // 记住失败，别每帧再来一次
                 return;
             }
 
@@ -258,26 +265,41 @@ public class VideoPlayer : UIContainer
             return false;
         }
 
+        // 尺寸和像素格式都相同 → 直接在原纹理上更新（不重建）
+        bool sameTarget =
+            texture != null
+            && resourceSet != null
+            && texWidth == frame.Width
+            && texHeight == frame.Height
+            && texFormat == frame.PixelFormat;
+
+        if (sameTarget)
+        {
+            try
+            {
+                frame.UpdateTexture(texture);
+                _reportedTexError = false;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (!_reportedTexError)
+                {
+                    _reportedTexError = true;
+                    Log.Error($"[VideoPlayer] '{Name}' texture upload failed: {ex.Message}");
+                }
+                DisposeTexture();
+                return false;
+            }
+        }
+
+        // 需要重建：先建新的，全部成功后再回收旧的（任何一步失败都要把新分配的也回收掉）
+        ITexture newTexture = null;
+        IResourceSet newSet = null;
         try
         {
-            bool needNewSet = texture == null || texWidth != frame.Width || texHeight != frame.Height;
-            var old = texture;
-            // reuse：尺寸/格式匹配时直接在原纹理上更新（不重建）
-            texture = frame.ToTexture(dev, texture);
-            if (needNewSet)
-            {
-                if (resourceSet != null)
-                    dev.DisposeWhenIdle(resourceSet);
-                resourceSet = dev.ResourceFactory.CreateResourceSet(
-                    new() { Layout = lay, Texture = texture }
-                );
-                texWidth = frame.Width;
-                texHeight = frame.Height;
-                if (old != null && !ReferenceEquals(old, texture))
-                    dev.DisposeWhenIdle(old);
-            }
-            _reportedTexError = false;
-            return true;
+            newTexture = frame.ToTexture(dev, reuse: null);
+            newSet = dev.ResourceFactory.CreateResourceSet(new() { Layout = lay, Texture = newTexture });
         }
         catch (Exception ex)
         {
@@ -286,9 +308,27 @@ public class VideoPlayer : UIContainer
                 _reportedTexError = true;
                 Log.Error($"[VideoPlayer] '{Name}' texture upload failed: {ex.Message}");
             }
-            DisposeTexture();
+            if (newSet != null)
+                dev.DisposeWhenIdle(newSet);
+            if (newTexture != null)
+                dev.DisposeWhenIdle(newTexture);
             return false;
         }
+
+        var oldTexture = texture;
+        var oldSet = resourceSet;
+        texture = newTexture;
+        resourceSet = newSet;
+        texWidth = frame.Width;
+        texHeight = frame.Height;
+        texFormat = frame.PixelFormat;
+        _reportedTexError = false;
+
+        if (oldSet != null)
+            dev.DisposeWhenIdle(oldSet);
+        if (oldTexture != null)
+            dev.DisposeWhenIdle(oldTexture);
+        return true;
     }
 
     private void DisposeTexture()
@@ -311,6 +351,7 @@ public class VideoPlayer : UIContainer
         texture = null;
         texWidth = 0;
         texHeight = 0;
+        texFormat = default;
     }
 
     /// <summary>

@@ -5,6 +5,9 @@ namespace Line.Framework.Default.Video;
 /// <summary>ffmpeg / ffprobe 的查找与一次性调用辅助。</summary>
 internal static class FfmpegTools
 {
+    /// <summary>一次性 ffprobe/ffmpeg 调用的最长等待（挂住的进程不能拖死加载线程）。</summary>
+    private const int CaptureTimeoutMs = 10000;
+
     /// <summary>找不到外部工具时统一抛这个（带提示）。</summary>
     internal static NotSupportedException MissingTool(string tool, Exception inner = null) =>
         new($"视频解码需要外部工具 '{tool}'（FFmpeg）：请安装 FFmpeg 并确保它在 PATH 中。", inner);
@@ -49,7 +52,23 @@ internal static class FfmpegTools
         // 必须并发排空 stdout/stderr：只读其一会在另一根管道写满时互相等待死锁。
         var outTask = p.StandardOutput.ReadToEndAsync();
         var errTask = p.StandardError.ReadToEndAsync();
-        p.WaitForExit();
+        // 带超时等待：ffprobe 遇到损坏/怪异封装可能挂住，不能无限等
+        if (!p.WaitForExit(CaptureTimeoutMs))
+        {
+            try
+            {
+                p.Kill(entireProcessTree: true);
+                p.WaitForExit(500);
+            }
+            catch
+            {
+                // 进程可能刚好退出
+            }
+            ReadAwaited(outTask);
+            ReadAwaited(errTask);
+            exitCode = -1;
+            return $"'{tool}' 超时（>{CaptureTimeoutMs}ms）未返回，已终止。";
+        }
         string output = ReadAwaited(outTask);
         string error = ReadAwaited(errTask);
         exitCode = p.ExitCode;

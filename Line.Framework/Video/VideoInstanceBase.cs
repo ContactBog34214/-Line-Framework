@@ -40,6 +40,7 @@ public abstract class VideoInstanceBase : IVideo
     // ---- 命令 ----
     private bool stopRequested;
     private bool resetRequested;
+    private bool dead; // worker 已退出（异常/释放后不再接受播放命令）
     private TimeSpan? seekRequest;
     private PendingGet pendingGet;
     private bool disposed;
@@ -134,7 +135,7 @@ public abstract class VideoInstanceBase : IVideo
 
             lock (gate)
             {
-                if (disposed)
+                if (disposed || dead)
                     return;
                 seekRequest = target;
                 resetRequested = false;
@@ -200,7 +201,7 @@ public abstract class VideoInstanceBase : IVideo
         var req = new PendingGet(time);
         lock (gate)
         {
-            if (disposed)
+            if (disposed || dead)
                 return null;
             // 一次只挂一个请求：后来的覆盖前一个（被覆盖的那个立刻拿到 null）
             pendingGet?.Complete(null);
@@ -225,7 +226,8 @@ public abstract class VideoInstanceBase : IVideo
     {
         lock (gate)
         {
-            if (disposed)
+            // 解码线程已经没了就别再切成 Playing（会永远停在「正在播放但画面不动」）
+            if (disposed || dead)
                 return;
             if (state == VideoPlayerState.Playing || state == VideoPlayerState.Ended)
                 return;
@@ -422,6 +424,8 @@ public abstract class VideoInstanceBase : IVideo
                 pendingGet = null;
                 Monitor.PulseAll(gate);
             }
+            lock (gate)
+                dead = true;
             try
             {
                 ReleaseCore();
@@ -725,7 +729,17 @@ public abstract class VideoInstanceBase : IVideo
     {
         if (currentOwned == null)
         {
+            // 首帧解不出来（文件损坏/编解码器不支持）：不要每轮都重启子进程（热循环），
+            // 试一次拿不到就停在 Ended。
             SeekAndPublish(TimeSpan.Zero, forceRestart: true);
+            if (currentOwned == null)
+            {
+                lock (gate)
+                {
+                    if (state == VideoPlayerState.Playing)
+                        state = VideoPlayerState.Ended;
+                }
+            }
             return;
         }
 
