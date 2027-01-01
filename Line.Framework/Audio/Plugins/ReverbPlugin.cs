@@ -86,17 +86,12 @@ public sealed class ReverbPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlu
         float feedback = roomSize;
         if (feedback <= 0f)
         {
-            // RoomSize=0 表示没有尾音：旁路湿声路径（干声按 (1-Mix) 保留），
-            // 不能只把反馈设 0 —— 那样梳状/全通延迟线仍会产出一份延迟回声。
+            // RoomSize=0 表示关掉混响、直通干声（不做 (1-Mix) 衰减，否则默认 Mix=0.3
+            // 会掉 3dB、Mix=1 直接静音，且 RoomSize 跨过 0 时音量跳变）；
+            // 同时清一次延迟线，避免把上一段残留尾音带出来。
             if (lastFeedback > 0f)
                 Reset();
             lastFeedback = 0f;
-            float dryScale = 1f - mix;
-            if (dryScale != 1f)
-            {
-                for (int i = 0; i < samples.Length; i++)
-                    samples[i] *= dryScale;
-            }
             return;
         }
         lastFeedback = feedback;

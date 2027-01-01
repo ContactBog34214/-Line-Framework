@@ -225,7 +225,9 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
         // 相差 hopLen·(1 - 1/ratio)：搜索半径要覆盖这个偏移 + 常规搜索范围，
         // 否则大跨度变调（如 ±24 半音）时对齐区间根本够不到相似相位。
         int mismatch = (int)Math.Ceiling(Math.Abs(hopLen - hopLen / ratio));
-        alignRadius = Math.Min(4096, searchLen + mismatch);
+        // 偏移上界固定为 3*hopLen（ratio=4 时 |H - H/ratio| = 3H/4；ratio=0.25 时为 3H），
+        // 不设绝对上限，高采样率（96k/192k）下也能覆盖；搜索计算量用步长/比较长度控制。
+        alignRadius = searchLen + mismatch;
 
         // window 只依赖 frameLen（仅由采样率决定）：同流上只改半音时不必重建，避免音频线程分配
         if (window.Length != frameLen)
@@ -362,7 +364,10 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
 
     private long FindBestAlignment(long target, long refPos, int channels)
     {
-        int compareLen = Math.Min(hopLen, 256);
+        int radius = Math.Max(searchLen, alignRadius);
+        int step = radius > 480 ? 4 : 2; // 搜索范围大时放粗步长
+        // 大范围搜索时缩短相关比较长度，控制音频线程上的计算量（候选数 × 比较长度）
+        int compareLen = Math.Min(hopLen, radius > 480 ? 128 : 256);
         int need = compareLen * channels;
         if (alignRef.Length < need)
             alignRef = new float[need];
@@ -379,8 +384,6 @@ public sealed class PitchPlugin : AudioPlugin, IAudioTailPlugin, IAudioResetPlug
                 alignRef[b + c] = inRing[srcSlot + c];
         }
 
-        int radius = Math.Max(searchLen, alignRadius);
-        int step = radius > 480 ? 4 : 2; // 搜索范围大时放粗步长，控制 CPU
         int ringLen = inRingFrames * channels;
         double bestScore = double.NegativeInfinity;
         long best = target;
