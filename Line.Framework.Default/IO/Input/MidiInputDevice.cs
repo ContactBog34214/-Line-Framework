@@ -60,8 +60,13 @@ public sealed class MidiInputDevice : IDisposable
         {
             if (disposed)
                 throw new ObjectDisposedException(nameof(MidiInputDevice));
-            if (running || (thread != null && thread.IsAlive))
+            if (running)
                 return;
+            if (thread != null && thread.IsAlive)
+                throw new InvalidOperationException(
+                    "上一次读取线程尚未退出（流被阻塞且无法取消），无法重新 Start；"
+                    + "请提供 CancelRead 或等待线程退出。"
+                );
             running = true;
             thread = new Thread(Loop)
             {
