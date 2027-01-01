@@ -7,29 +7,28 @@ namespace Line.Framework.Default.Video;
 /// 「解码后的原始帧数据 + 格式」的通道：不依赖任何外部工具，
 /// 直接按 <see cref="VideoFormat.FrameBytes"/> 从流里一帧一帧读。
 /// <para>
-/// 可定位的流支持随机取帧；不可定位的流只能顺序播（定位请求会被忽略）。
-/// 没有音频轨。
+/// 可定位的流支持随机取帧、也能被多个实例复用（每个实例各自按帧序号读，
+/// 读取位置互不影响）；不可定位的流只能顺序播，且只允许<b>一个</b>实例。
 /// </para>
+/// <para>没有音频轨。</para>
 /// </summary>
 public sealed class RawVideoChannel : IVideoChannel
 {
-    private readonly Stream frames;
+    private readonly RawFrameSource source;
     private readonly VideoFormat format;
     private readonly VideoInfo info;
     private readonly long frameCount;
-    private readonly long startOffset;
 
     public RawVideoChannel(Stream rawFrames, VideoFormat format)
     {
-        frames = rawFrames ?? throw new ArgumentNullException(nameof(rawFrames));
+        if (rawFrames == null)
+            throw new ArgumentNullException(nameof(rawFrames));
         this.format = format ?? throw new ArgumentNullException(nameof(format));
         if (format.Width <= 0 || format.Height <= 0)
             throw new ArgumentException("VideoFormat 的宽高必须为正。", nameof(format));
 
-        // 起始偏移：数据可能不是从流位置 0 开始的（调用方先读过文件头再交进来），
-        // 帧数计算与所有定位都必须基于它，否则会读到错位的数据。
-        startOffset = frames.CanSeek ? frames.Position : 0;
-        frameCount = frames.CanSeek ? Math.Max(0, (frames.Length - startOffset) / format.FrameBytes) : -1;
+        source = new RawFrameSource(rawFrames, format);
+        frameCount = source.FrameCount;
         info = new VideoInfo
         {
             Format = format,
@@ -62,8 +61,7 @@ public sealed class RawVideoChannel : IVideoChannel
 
     public Stream OpenAudioStream() => throw new InvalidOperationException("原始帧通道没有音频轨。");
 
-    public IVideo CreateVideo(VideoInstanceOptions options = null) =>
-        new RawVideoInstance(this, frames, format, startOffset, options);
+    public IVideo CreateVideo(VideoInstanceOptions options = null) => source.CreateInstance(this, options);
 
     public void Dispose()
     {
@@ -71,60 +69,101 @@ public sealed class RawVideoChannel : IVideoChannel
     }
 }
 
-/// <summary>原始帧通道的播放实例：从流里顺序读帧。</summary>
-internal sealed class RawVideoInstance : VideoInstanceBase
+/// <summary>
+/// 原始帧的读取状态（通道持有）：可定位流用「偏移 + 锁」的方式支持多实例各自读自己的帧
+/// （共享同一个 Stream 的读位置会被实例互相破坏）；不可定位流只允许单实例顺序读。
+/// </summary>
+internal sealed class RawFrameSource
 {
     private readonly Stream stream;
-    private readonly VideoFormat format;
+    private readonly object gate = new();
+    private readonly int frameBytes;
     private readonly long startOffset;
-    private long nextIndex;
+    private readonly long frameCount;
+    private int singleInstanceTaken;
 
-    internal RawVideoInstance(
-        IVideoChannel channel,
-        Stream stream,
-        VideoFormat format,
-        long startOffset,
-        VideoInstanceOptions options
-    )
-        : base(channel, options)
+    internal RawFrameSource(Stream stream, VideoFormat format)
     {
         this.stream = stream;
-        this.format = format;
-        this.startOffset = startOffset;
+        frameBytes = Math.Max(1, format.FrameBytes);
+        // 起始偏移：数据可能不是从流位置 0 开始的（调用方先读过文件头再交进来），
+        // 帧数计算与所有定位都必须基于它，否则会读到错位的数据。
+        startOffset = stream.CanSeek ? stream.Position : 0;
+        frameCount = stream.CanSeek ? Math.Max(0, (stream.Length - startOffset) / frameBytes) : -1;
+    }
+
+    internal long FrameCount => frameCount;
+
+    internal RawVideoInstance CreateInstance(IVideoChannel channel, VideoInstanceOptions options)
+    {
+        if (!stream.CanSeek && Interlocked.Exchange(ref singleInstanceTaken, 1) != 0)
+            throw new InvalidOperationException("不可定位的原始帧流只能创建一个播放实例。");
+        return new RawVideoInstance(channel, this, options);
+    }
+
+    /// <summary>读第 <paramref name="index"/> 帧到 <paramref name="destination"/>。</summary>
+    internal bool TryRead(long index, byte[] destination)
+    {
+        lock (gate)
+        {
+            if (stream.CanSeek)
+            {
+                long offset = startOffset + index * frameBytes;
+                if (offset < 0 || offset + frameBytes > stream.Length)
+                    return false;
+                stream.Position = offset;
+            }
+
+            int total = 0;
+            while (total < frameBytes)
+            {
+                int read = stream.Read(destination, total, frameBytes - total);
+                if (read <= 0)
+                    return false;
+                total += read;
+            }
+            return true;
+        }
+    }
+}
+
+/// <summary>原始帧通道的播放实例：按自己的帧序号读帧。</summary>
+internal sealed class RawVideoInstance : VideoInstanceBase
+{
+    private readonly RawFrameSource source;
+    private readonly VideoFormat format;
+    private long nextIndex;
+
+    internal RawVideoInstance(IVideoChannel channel, RawFrameSource source, VideoInstanceOptions options)
+        : base(channel, options)
+    {
+        this.source = source;
+        format = channel.Format;
         StartWorker();
     }
 
     protected override bool TryDecodeFrame(byte[] destination, out TimeSpan time, out long index)
     {
-        int total = 0;
-        int frameBytes = destination.Length;
-        while (total < frameBytes)
+        long i = nextIndex;
+        if (!source.TryRead(i, destination))
         {
-            int read = stream.Read(destination, total, frameBytes - total);
-            if (read <= 0)
-            {
-                time = TimeSpan.Zero;
-                index = 0;
-                return false;
-            }
-            total += read;
+            time = TimeSpan.Zero;
+            index = 0;
+            return false;
         }
-        index = nextIndex++;
-        time = format.IndexToTime(index);
+        nextIndex = i + 1;
+        index = i;
+        time = format.IndexToTime(i);
         return true;
     }
 
     protected override void SeekCore(TimeSpan position)
     {
-        if (!stream.CanSeek)
+        if (source.FrameCount < 0)
             return; // 不可定位的流：定位请求忽略（继续顺序解码）
-
-        int frameBytes = Math.Max(1, format.FrameBytes);
-        long frames = Math.Max(0, (stream.Length - startOffset) / frameBytes);
         long index = Math.Max(0, format.TimeToIndex(position));
-        if (index >= frames)
-            index = Math.Max(0, frames - 1);
-        stream.Position = startOffset + index * frameBytes;
+        if (source.FrameCount > 0 && index >= source.FrameCount)
+            index = source.FrameCount - 1;
         nextIndex = index;
     }
 

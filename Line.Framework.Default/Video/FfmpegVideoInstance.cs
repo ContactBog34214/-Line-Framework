@@ -82,20 +82,8 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
         // 这一帧的真实 PTS（showinfo 在 stderr 里按输出顺序给出，-copyts 保留源时间轴）
         double ptsTime = -1;
         var queue = stderrTimestamps;
-        if (queue != null)
-        {
-            try
-            {
-                // 到这里时 showinfo 的那一行通常已经写进 stderr 了（ffmpeg 先写 stderr 再写 stdout），
-                // 所以超时给得很短：认不到就退回按帧率推算，绝不为了等一个 PTS 卡住整条解码线。
-                if (queue.TryTake(out double pts, 200))
-                    ptsTime = pts;
-            }
-            catch (InvalidOperationException)
-            {
-                // 队列已 CompleteAdding
-            }
-        }
+        if (queue != null && TryTakePts(queue, out double pts))
+            ptsTime = pts;
 
         double fps = Info.FrameRate;
         if (ptsTime >= 0)
@@ -112,6 +100,53 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
         }
         decodedIndex++;
         return true;
+    }
+
+    /// <summary>
+    /// 取这一帧的 PTS。
+    /// <para>
+    /// <b>不能不等</b>：PTS 是按输出顺序排队的，这一帧没取到（超时）就会让<b>后面所有帧</b>
+    /// 的时间/帧序号整体错位一帧（播放按 Index 推进 → 跳帧/重复帧）。
+    /// </para>
+    /// <para>
+    /// 也不能无限等：stderr 泵可能因为子进程退出而结束（队列 CompleteAdding），
+    /// 所以用短超时轮询，队列关了且空了就立刻返回 false；
+    /// 万一总超时（2s，异常情况），把残留的 PTS <b>清空</b>，避免下一帧拿到这一帧的 PTS。
+    /// </para>
+    /// </summary>
+    private static bool TryTakePts(BlockingCollection<double> queue, out double pts)
+    {
+        const int sliceMs = 20;
+        const int totalMs = 2000;
+        int waited = 0;
+        while (true)
+        {
+            try
+            {
+                if (queue.TryTake(out pts, sliceMs))
+                    return true;
+            }
+            catch (InvalidOperationException)
+            {
+                pts = 0;
+                return false;
+            }
+
+            if (queue.IsCompleted && queue.Count == 0)
+            {
+                pts = 0;
+                return false;
+            }
+
+            waited += sliceMs;
+            if (waited >= totalMs)
+            {
+                // 清掉残留，保证后面的帧不会错位（这一帧退回按帧率推算）
+                while (queue.TryTake(out _)) { }
+                pts = 0;
+                return false;
+            }
+        }
     }
 
     protected override void ReleaseCore() => KillProcess();
