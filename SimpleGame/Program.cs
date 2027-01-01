@@ -1735,8 +1735,27 @@ void main()
                 }
             );
             MakeVideoButton("停止", 102, () => videoPlayer.Video?.Stop());
-            MakeVideoButton("回开头", 194, () => videoPlayer.Video?.Position = TimeSpan.Zero);
-            MakeVideoButton("跳到 1.5s", 286, () => videoPlayer.Video?.Position = TimeSpan.FromSeconds(1.5));
+            // 注意：不要写 video.Position = ... 的 ?. 赋值（C# 14 才允许，读起来也容易误解）
+            MakeVideoButton(
+                "回开头",
+                194,
+                () =>
+                {
+                    var v = videoPlayer.Video;
+                    if (v != null)
+                        v.Position = TimeSpan.Zero;
+                }
+            );
+            MakeVideoButton(
+                "跳到 1.5s",
+                286,
+                () =>
+                {
+                    var v = videoPlayer.Video;
+                    if (v != null)
+                        v.Position = TimeSpan.FromSeconds(1.5);
+                }
+            );
 
             // 每帧刷新状态文本（渲染线程 OnComposing 通道；只写字符串，安全）
             var videoTicker = new VideoStateTicker(videoStateText, videoPlayer);

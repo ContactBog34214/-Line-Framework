@@ -379,14 +379,17 @@ public abstract class VideoInstanceBase : IVideo
                     playing = state == VideoPlayerState.Playing;
                 }
 
-                if (doReset)
+                if (doReset || doSeek)
                 {
-                    SeekAndPublish(TimeSpan.Zero, forceRestart: true);
-                    continue;
-                }
-                if (doSeek)
-                {
-                    SeekAndPublish(seekTo, forceRestart: false);
+                    if (doReset)
+                        SeekAndPublish(TimeSpan.Zero, forceRestart: true);
+                    else
+                        SeekAndPublish(seekTo, forceRestart: false);
+
+                    // 这一轮里同时挂着的 GetFrame 不能被丢掉（丢掉的话调用方要等满 30s 超时）。
+                    // 它自己会再定位到目标时间，所以放在 reset/seek 之后处理即可。
+                    if (get != null)
+                        HandleGet(get);
                     continue;
                 }
                 if (get != null)
