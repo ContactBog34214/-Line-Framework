@@ -218,12 +218,17 @@ public abstract class VideoInstanceBase : IVideo
     {
         if (use == null)
             return default;
-        // currentOwned 由 worker 写；这里读到的引用本身一定有效（对象不会因为换帧被破坏），
-        // Share() 会给底层缓冲再 +1 个引用，回调期间它不会被还池。
-        var owned = currentOwned;
-        if (owned == null)
-            return default;
-        var pinned = owned.Share();
+
+        // 「读 currentOwned」和「AddRef」必须在同一把锁里：否则 worker 可能在两步之间
+        // 把它从窗口清掉并还池，之后 AddRef 的是引用已经归零的缓冲（同一块 byte[] 会被新帧复用）。
+        // worker 侧改 currentOwned 的地方（SetCurrent / ClearWindow / TrimWindow）都取这把锁。
+        PooledVideoFrame pinned;
+        lock (gate)
+        {
+            if (currentOwned == null)
+                return default;
+            pinned = currentOwned.Share();
+        }
         try
         {
             return use(pinned);
@@ -581,8 +586,12 @@ public abstract class VideoInstanceBase : IVideo
     [Mutable]
     private void SetCurrent([Mutable] PooledVideoFrame frame)
     {
-        currentOwned = frame;
-        currentBorrow = frame.AsBorrow();
+        // 与 UseCurrent 的「读 currentOwned + AddRef」互斥（见 UseCurrent 的说明）
+        lock (gate)
+        {
+            currentOwned = frame;
+            currentBorrow = frame.AsBorrow();
+        }
         Interlocked.Exchange(ref positionTicks, frame.Position.Ticks);
         Interlocked.Increment(ref version);
     }
@@ -632,28 +641,33 @@ public abstract class VideoInstanceBase : IVideo
     [Mutable]
     private void TrimWindow()
     {
-        if (currentOwned == null)
-            return;
-        int ci = WindowIndexOf(currentOwned);
-        if (ci < 0)
-            return;
-        int keep;
         lock (gate)
-            keep = Math.Max(prefetchBehind, 2);
-        while (ci > keep)
         {
-            var first = WindowRemoveFirst();
-            first?.Dispose();
-            ci--;
+            if (currentOwned == null)
+                return;
+            int ci = WindowIndexOf(currentOwned);
+            if (ci < 0)
+                return;
+            int keep = Math.Max(prefetchBehind, 2);
+            while (ci > keep)
+            {
+                var first = WindowRemoveFirst();
+                first?.Dispose();
+                ci--;
+            }
         }
     }
 
     [Mutable]
     private void ClearWindow()
     {
-        WindowClear();
-        currentOwned = null;
-        currentBorrow = null;
+        // 持 gate：防止 UseCurrent 在「读到 currentOwned」和「AddRef」之间把它还池
+        lock (gate)
+        {
+            WindowClear();
+            currentOwned = null;
+            currentBorrow = null;
+        }
     }
 
     // ------------------------------------------------------------------ 定位
@@ -872,12 +886,19 @@ public abstract class VideoInstanceBase : IVideo
         }
     }
 
-    /// <summary>GetFrame 的一次请求（跨线程交付结果）。</summary>
+    /// <summary>
+    /// GetFrame 的一次请求（跨线程交付结果）。
+    /// <para>
+    /// 用 <see cref="Monitor"/> 等而不是 <see cref="ManualResetEventSlim"/>：
+    /// 每次 GetFrame 都会 new 一个请求对象，这样不带任何需要 Dispose 的 OS 句柄。
+    /// </para>
+    /// </summary>
     private sealed class PendingGet
     {
-        private readonly ManualResetEventSlim done = new(false);
+        private readonly object gate = new();
         private IVideoFrame result;
-        private int taken;
+        private bool cancelled;
+        private bool taken;
 
         internal PendingGet(TimeSpan time)
         {
@@ -892,21 +913,57 @@ public abstract class VideoInstanceBase : IVideo
         /// </summary>
         internal void Complete(IVideoFrame frame)
         {
-            if (Interlocked.Exchange(ref taken, 1) != 0)
+            lock (gate)
             {
-                frame?.Dispose();
-                return;
+                if (cancelled || taken)
+                {
+                    frame?.Dispose();
+                    return;
+                }
+                result = frame;
+                Monitor.PulseAll(gate);
             }
-            result = frame;
-            done.Set();
         }
 
         /// <summary>调用方放弃等待（超时/被覆盖）：之后 Complete 交来的帧会被直接释放。</summary>
-        internal void Cancel() => Interlocked.Exchange(ref taken, 1);
+        internal void Cancel()
+        {
+            lock (gate)
+            {
+                cancelled = true;
+                Monitor.PulseAll(gate);
+            }
+        }
 
-        internal bool Wait(TimeSpan timeout) => done.Wait(timeout);
+        internal bool Wait(TimeSpan timeout)
+        {
+            lock (gate)
+            {
+                if (result != null || cancelled)
+                    return result != null;
+
+                long deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+                while (result == null && !cancelled)
+                {
+                    long remaining = deadline - Environment.TickCount64;
+                    if (remaining <= 0)
+                        return false;
+                    Monitor.Wait(gate, (int)Math.Min(remaining, 50));
+                }
+                return result != null;
+            }
+        }
 
         /// <summary>取走结果（所有权转交给调用方；重复调用返回 null）。</summary>
-        internal IVideoFrame Take() => Interlocked.Exchange(ref result, null);
+        internal IVideoFrame Take()
+        {
+            lock (gate)
+            {
+                taken = true;
+                var r = result;
+                result = null;
+                return r;
+            }
+        }
     }
 }

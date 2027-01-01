@@ -197,16 +197,32 @@ public class VideoPlayer : UIContainer
                 return;
             }
 
-            _channel = channel;
-            _video = channel.CreateVideo(
-                new VideoInstanceOptions
+            try
+            {
+                var video = channel.CreateVideo(
+                    new VideoInstanceOptions
+                    {
+                        AutoPlay = AutoPlay,
+                        Loop = Loop,
+                        PrefetchAhead = PrefetchAhead,
+                        PrefetchBehind = PrefetchBehind,
+                    }
+                );
+                _channel = channel;
+                _video = video;
+            }
+            catch (Exception ex)
+            {
+                // 例如不可定位的原始帧流被第二个控件共用（只允许一个实例）：
+                // 不能让异常逃到渲染线程去（会掐断渲染循环）。
+                if (!_reportedError)
                 {
-                    AutoPlay = AutoPlay,
-                    Loop = Loop,
-                    PrefetchAhead = PrefetchAhead,
-                    PrefetchBehind = PrefetchBehind,
+                    _reportedError = true;
+                    Log.Error($"[VideoPlayer] '{Name}' failed to create video instance: {ex.Message}");
                 }
-            );
+                _loadFailed = true;
+                return;
+            }
 #pragma warning restore TAL009
         }
 

@@ -101,6 +101,13 @@ internal sealed class RawFrameSource
         return new RawVideoInstance(channel, this, options);
     }
 
+    /// <summary>实例释放时归还名额（只对不可定位流的单实例限制有意义）。</summary>
+    internal void ReleaseInstance()
+    {
+        if (!stream.CanSeek)
+            Interlocked.Exchange(ref singleInstanceTaken, 0);
+    }
+
     /// <summary>读第 <paramref name="index"/> 帧到 <paramref name="destination"/>。</summary>
     internal bool TryRead(long index, byte[] destination)
     {
@@ -171,6 +178,7 @@ internal sealed class RawVideoInstance : VideoInstanceBase
 
     protected override void ReleaseCore()
     {
-        // 流所有权归调用方，这里不释放
+        // 流所有权归调用方，这里不释放；但要把不可定位流的单实例名额还回去
+        source.ReleaseInstance();
     }
 }
