@@ -181,6 +181,7 @@ public interface IWindow : IDisposable, IName
     /// </summary>
     /// <param name="iconStream">LTX v1 格式的图标数据。</param>
     /// <param name="closeStream">处理完后是否关闭流。</param>
+    [Assumption("iconStream 由调用方按 LTX v1 格式提供，窗口不负责解码图片。")]
     void SetIcon(Stream iconStream, bool closeStream = false);
 
     /// <summary>
