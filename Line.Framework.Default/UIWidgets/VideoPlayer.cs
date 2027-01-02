@@ -99,6 +99,13 @@ public class VideoPlayer : UIContainer
     /// <summary>音频正在后台启动时，又有定位请求来了：等启动完按这个时间再接一遍（别把定位吞掉）。</summary>
     private TimeSpan? _pendingAudioSeek;
 
+    /// <summary>上次音频启动失败的时间戳（Environment.TickCount64，0 = 没失败过）；
+    /// 失败后先等一会儿再重试，别每帧拉起 ffmpeg。</summary>
+    private long _audioFailedAtMs;
+
+    /// <summary>音频启动失败后的重试间隔（毫秒）。</summary>
+    private const long AudioRetryDelayMs = 1000;
+
     /// <summary>当前这轮音频是否已经自然放完（0/1）。放完后再调 Play 会把流「从头重播」，所以要先挡住。</summary>
     private int _audioEnded;
 
@@ -268,10 +275,12 @@ public class VideoPlayer : UIContainer
         var channel = _channel;
         TrackAudio selected;
         IAudioPlaybackContext audioCtx;
+        bool starting;
         lock (_audioGate)
         {
             selected = _selectedAudio;
             audioCtx = _audioContext;
+            starting = _audioStarting;
         }
 
         // 播完之后（Ended）要先离开 Ended，否则后续 Play() 是 no-op（「点了播放什么也没有」）。
@@ -281,6 +290,15 @@ public class VideoPlayer : UIContainer
 
         // 时钟先挪过去：就算音频正在后台启动（这次重接会被延后），画面也立刻跟着跳
         _clock.ToTimer(position);
+
+        if (starting)
+        {
+            // 音频正在后台启动（这时 _selectedAudio 还是 null）：不能走「没音频」分支把它 Stop 掉，
+            // 只记下待处理的定位，启动完成后会按这个时间重接（不吞定位）。
+            lock (_audioGate)
+                _pendingAudioSeek = position;
+            return;
+        }
 
         var ctx = AudioEnabled && selected != null && channel != null && channel.HasAudio
             ? ResolveAudioContext()
@@ -720,6 +738,10 @@ public class VideoPlayer : UIContainer
 
         if (selected == null)
         {
+            // 刚失败过就先别再来：否则持续失败时会每帧拉起 ffmpeg + 建音频通道再销毁（30 次/秒）
+            long failedAt = _audioFailedAtMs;
+            if (failedAt != 0 && Environment.TickCount64 - failedAt < AudioRetryDelayMs)
+                return;
             StartAudio(ctx, channel, _clock.Now(), null);
             return;
         }
@@ -868,6 +890,7 @@ public class VideoPlayer : UIContainer
             }
             catch (Exception ex)
             {
+                _audioFailedAtMs = Environment.TickCount64;
                 if (!_audioWarned)
                 {
                     _audioWarned = true;

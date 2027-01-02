@@ -178,15 +178,42 @@ namespace Line.Framework.Default.App.Modules.Audio
                 var cleanup = (oldPlayback as AudioPlaybackContext)?.DisposeAsync();
                 if (oldPlayback != null && cleanup == null)
                     oldPlayback.Dispose();
-                if (cleanup != null)
+                if (cleanup != null && !cleanup.IsCompleted)
                 {
+                    // 清理还没完（设备可能卡在慢启动里）：先等一会儿，超时就把「销毁系统」
+                    // 挂到清理任务之后 —— 绝不能在后台还在用这个系统的时候把它销毁。
+                    bool done;
                     try
                     {
-                        cleanup.Wait(2000);
+                        done = cleanup.Wait(2000);
                     }
                     catch
                     {
-                        // 清理超时/失败也继续销毁系统
+                        done = true;
+                    }
+                    if (!done)
+                    {
+                        var sys = oldSystem;
+                        oldSystem = null;
+                        Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await cleanup.ConfigureAwait(false);
+                            }
+                            catch
+                            {
+                                // 忽略
+                            }
+                            try
+                            {
+                                sys?.Dispose();
+                            }
+                            catch
+                            {
+                                // 退出路径：忽略
+                            }
+                        });
                     }
                 }
                 try

@@ -1293,7 +1293,11 @@ void main()
         {
             if (captureInput == null)
             {
-                captureInput = audioSlot.System?.CreateInput();
+                // 音频会话是在后台线程建的：还没好（或建失败）时 System 是 null，别硬往下走
+                var capSys = audioSlot.System;
+                if (capSys == null)
+                    return null;
+                captureInput = capSys.CreateInput();
                 // 输入也能挂输出侧那套效果器（IPcmAudioPlugin）：当前已开启的直接挂上
                 if (inputLowPass != null)
                     captureInput.AddPlugin(inputLowPass);
@@ -1311,6 +1315,8 @@ void main()
         void StartLoopback()
         {
             var input = EnsureCapture();
+            if (input == null)
+                return;
             // 先丢弃开采集以来积压在环缓冲里的旧数据，回环从「现在」开始（降低延迟）
             var drain = new float[input.ChannelCount * 48000];
             while (input.FramesAvailable > 0 && input.Read(drain) > 0) { }
@@ -1840,7 +1846,10 @@ void main()
                 102,
                 () =>
                 {
-                    videoPlayer.Video.State = VideoPlayerState.Stopped;
+                    // 首帧解出前 / 加载失败时 Video 是 null
+                    var v = videoPlayer.Video;
+                    if (v != null)
+                        v.State = VideoPlayerState.Stopped;
                     videoPlayer.Seek(TimeSpan.Zero);
                 }
             );
@@ -2173,20 +2182,29 @@ void main()
                     if (!string.Equals(perfText.Text.Value, text, StringComparison.Ordinal))
                         perfText.Text = text;
 
+                    // 音频会话在后台线程建：还没好（或无音频设备）时 Audio/Channel 可能是 null
                     var curAudio = audioSlot.Audio;
                     var curChannel = audioSlot.Channel;
-                    string fmt(Func<int, float> getter) =>
-                        string.Join("/", Enumerable.Range(0, curChannel.ChannelCount).Select(c => $"{getter(c):0.0}"));
-                    string pluginState =
-                        (lowPass != null ? "低通 " : "") + (delayPlugin != null ? "延迟" : "");
-                    if (pluginState.Length == 0)
-                        pluginState = "无";
-                    string audioInfo =
-                        $"设备: {audioSlot.DeviceKey}\n"
-                        + $"{curAudio.State}  {curAudio.Position.TotalSeconds:0.00}/{curAudio.Length.TotalSeconds:0.00}s  "
-                        + $"循环:{(curAudio.Loop.Value ? "开" : "关")}  插件:{pluginState}\n"
-                        + $"Audio dB: {fmt(c => curAudio.LevelsDb[c])}\n"
-                        + $"Out  dB: {fmt(c => audioSlot.Output?.LevelsDb[c] ?? 0f)}";
+                    string audioInfo;
+                    if (curAudio == null || curChannel == null)
+                    {
+                        audioInfo = "（音频会话加载中…）";
+                    }
+                    else
+                    {
+                        string fmt(Func<int, float> getter) =>
+                            string.Join("/", Enumerable.Range(0, curChannel.ChannelCount).Select(c => $"{getter(c):0.0}"));
+                        string pluginState =
+                            (lowPass != null ? "低通 " : "") + (delayPlugin != null ? "延迟" : "");
+                        if (pluginState.Length == 0)
+                            pluginState = "无";
+                        audioInfo =
+                            $"设备: {audioSlot.DeviceKey}\n"
+                            + $"{curAudio.State}  {curAudio.Position.TotalSeconds:0.00}/{curAudio.Length.TotalSeconds:0.00}s  "
+                            + $"循环:{(curAudio.Loop.Value ? "开" : "关")}  插件:{pluginState}\n"
+                            + $"Audio dB: {fmt(c => curAudio.LevelsDb[c])}\n"
+                            + $"Out  dB: {fmt(c => audioSlot.Output?.LevelsDb[c] ?? 0f)}";
+                    }
                     if (!string.Equals(audioText.Text.Value, audioInfo, StringComparison.Ordinal))
                         audioText.Text = audioInfo;
 

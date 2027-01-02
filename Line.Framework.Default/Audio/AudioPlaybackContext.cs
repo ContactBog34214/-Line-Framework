@@ -38,9 +38,18 @@ public sealed class AudioPlaybackContext : IAudioPlaybackContext
     /// <summary>不可用时的原因（可用时为 null）。</summary>
     public string UnavailableReason { get; private set; }
 
-    /// <summary>实际打开的设备 ID 串（未创建时为传入的 deviceId）。</summary>
-    public string DeviceKey =>
-        devices.Count > 0 ? string.Join(",", devices.Select(d => d.Info.Id)) : deviceId ?? string.Empty;
+    /// <summary>
+    /// 实际打开的设备 ID 串（未创建时为传入的 deviceId）。
+    /// <para>和 <see cref="Output"/> 一样在锁内读：<c>StartCore</c> 会在锁内 Clear/AddRange。</para>
+    /// </summary>
+    public string DeviceKey
+    {
+        get
+        {
+            lock (gate)
+                return devices.Count > 0 ? string.Join(",", devices.Select(d => d.Info.Id)) : deviceId ?? string.Empty;
+        }
+    }
 
     /// <summary>只读当前状态（不触发建设备、不阻塞）。</summary>
     public bool Available

@@ -1102,6 +1102,7 @@ public abstract class VideoInstanceBase : IVideo
     {
         private readonly object gate = new();
         private IVideoFrame result;
+        private bool completed; // 已经交付过结果（哪怕是 null）—— 等待方据此立刻返回，别等到超时
         private bool cancelled;
         private bool taken;
 
@@ -1120,12 +1121,13 @@ public abstract class VideoInstanceBase : IVideo
         {
             lock (gate)
             {
-                if (cancelled || taken)
+                if (cancelled || taken || completed)
                 {
                     frame?.Dispose();
                     return;
                 }
                 result = frame;
+                completed = true;
                 Monitor.PulseAll(gate);
             }
         }
@@ -1144,11 +1146,11 @@ public abstract class VideoInstanceBase : IVideo
         {
             lock (gate)
             {
-                if (result != null || cancelled)
+                if (completed || cancelled)
                     return result != null;
 
                 long deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
-                while (result == null && !cancelled)
+                while (!completed && !cancelled)
                 {
                     long remaining = deadline - Environment.TickCount64;
                     if (remaining <= 0)
