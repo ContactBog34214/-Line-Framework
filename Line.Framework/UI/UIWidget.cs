@@ -338,6 +338,22 @@ public abstract class UIWidget : IDisposable
         local.X >= 0f && local.Y >= 0f && local.X < size.X && local.Y < size.Y;
 
     /// <summary>
+    /// 把本控件的<b>局部坐标</b>换算成 UI 全局（屏幕）坐标（<see cref="IsTopmostAt"/> 要的就是这种）。
+    /// <para>
+    /// <c>UIMouseHandler</c>/<c>UITouchHandler</c> 给到控件的事件坐标是<b>局部</b>的，
+    /// 而命中测试要的是全局坐标 —— 两者之间就用这个换算。
+    /// </para>
+    /// </summary>
+    public Vector2 LocalToScreen(Vector2 local)
+    {
+        lock (FrameworkSync.Gate)
+        {
+            var view = ParentContainer?.FindView(this);
+            return view != null ? Vector2.Transform(local, view.Matrix) : local;
+        }
+    }
+
+    /// <summary>
     /// 屏幕坐标处的<b>最上层命中控件是不是自己</b>（被别的控件盖住时为 false）。
     /// <para>
     /// <see cref="HitTestLocal"/> 只回答「点在不在我的矩形里」，不看遮挡 ——
