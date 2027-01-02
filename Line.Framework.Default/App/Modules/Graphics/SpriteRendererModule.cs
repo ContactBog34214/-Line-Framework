@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Line.Framework.Graphics;
 using Line.Framework.Types;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.App.Modules.Graphics
 {
@@ -176,7 +177,7 @@ void main()
             };
 
             Pipeline = gpu.ResourceFactory.CreatePipeline(
-                new() { Mode = description, ResourceLayouts = [ResourceLayout] }
+                new() { Mode = Boxer.Box<PipelineCreateInfo.IExtraCreateInfo, GraphicsDescription>(description), ResourceLayouts = [ResourceLayout] }
             );
         }
 

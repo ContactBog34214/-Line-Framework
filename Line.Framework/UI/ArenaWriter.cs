@@ -1,4 +1,5 @@
 using Line.Framework.Graphics;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.UI;
 
@@ -61,7 +62,7 @@ public sealed class ArenaWriter : IArenaWriter
         if ((uint)mark > (uint)_arena.Count)
             throw new ArgumentOutOfRangeException(
                 nameof(mark),
-                mark,
+                Boxer.Box(mark),
                 $"Rewind target exceeds current vertex count ({_arena.Count})."
             );
 

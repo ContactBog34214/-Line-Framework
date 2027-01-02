@@ -30,3 +30,13 @@
 
 - 新增注解处要求零 `TAC*` 诊断；`TAC303` 建议补契约时按建议补上。
 - 构建：`dotnet build LineFramework.sln`，目前 Const 相关 0 warning。
+
+## Boxing：显式装箱
+
+- `.editorconfig` 将 `TAB201` 设为 `warning`：任何值类型 → 引用类型的隐式转换都会被标出。
+- **能避免的装箱直接改代码**：例如 `Enum.HasFlag` 改为按位与、`string.Concat(char...)` 改为
+  `string.Create`、插值里 `int`/`string` 混用三元改为先 `ToString()`。
+- **有意在 API 边界装箱**（`ArgumentOutOfRangeException` 的 actualValue、`WindowAttributes` 的 `object` 值表、
+  `UnknownEvent` 保存原生事件、`GraphicsDescription` 作为 `IExtraCreateInfo`）用
+  `Boxer.Box(...)` / `Boxer.Box<TTarget, TValue>(...)` 显式声明，不改变目标静态类型。
+- 不使用 `Boxer.Box` 掩盖可以消除的装箱。

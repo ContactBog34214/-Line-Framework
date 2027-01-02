@@ -1,5 +1,6 @@
 using Line.Framework.Graphics;
 using Veldrid;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.Graphics.Veldrid
 {
@@ -128,7 +129,7 @@ namespace Line.Framework.Default.Graphics.Veldrid
                 CompareFunction.GreaterOrEqual => ComparisonKind.GreaterEqual,
                 CompareFunction.LessOrEqual => ComparisonKind.LessEqual,
                 CompareFunction.NotEqual => ComparisonKind.NotEqual,
-                _ => throw new ArgumentOutOfRangeException(nameof(fc), fc, null),
+                _ => throw new ArgumentOutOfRangeException(nameof(fc), Boxer.Box(fc), null),
             };
         }
 
@@ -144,7 +145,7 @@ namespace Line.Framework.Default.Graphics.Veldrid
                 ComparisonKind.GreaterEqual => CompareFunction.GreaterOrEqual,
                 ComparisonKind.LessEqual => CompareFunction.LessOrEqual,
                 ComparisonKind.NotEqual => CompareFunction.NotEqual,
-                _ => throw new ArgumentOutOfRangeException(nameof(fc), fc, null),
+                _ => throw new ArgumentOutOfRangeException(nameof(fc), Boxer.Box(fc), null),
             };
         }
 
@@ -175,7 +176,7 @@ namespace Line.Framework.Default.Graphics.Veldrid
                     .StencilOperation
                     .Replace,
                 Framework.Graphics.StencilOperation.Zero => global::Veldrid.StencilOperation.Zero,
-                _ => throw new ArgumentOutOfRangeException(nameof(ope), ope, null),
+                _ => throw new ArgumentOutOfRangeException(nameof(ope), Boxer.Box(ope), null),
             };
         }
 
@@ -211,7 +212,7 @@ namespace Line.Framework.Default.Graphics.Veldrid
                     .StencilOperation
                     .Replace,
                 global::Veldrid.StencilOperation.Zero => Framework.Graphics.StencilOperation.Zero,
-                _ => throw new ArgumentOutOfRangeException(nameof(ope), ope, null),
+                _ => throw new ArgumentOutOfRangeException(nameof(ope), Boxer.Box(ope), null),
             };
         }
 
@@ -345,7 +346,7 @@ namespace Line.Framework.Default.Graphics.Veldrid
                 Framework.Graphics.PrimitiveTopology.TriangleStrip => global::Veldrid
                     .PrimitiveTopology
                     .TriangleStrip,
-                _ => throw new ArgumentOutOfRangeException(nameof(topology), topology, null),
+                _ => throw new ArgumentOutOfRangeException(nameof(topology), Boxer.Box(topology), null),
             };
         }
 
@@ -375,7 +376,7 @@ namespace Line.Framework.Default.Graphics.Veldrid
                     .Graphics
                     .PrimitiveTopology
                     .TriangleStrip,
-                _ => throw new ArgumentOutOfRangeException(nameof(topology), topology, null),
+                _ => throw new ArgumentOutOfRangeException(nameof(topology), Boxer.Box(topology), null),
             };
         }
     }

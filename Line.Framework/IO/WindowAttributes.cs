@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Boxing;
+
 namespace Line.Framework.IO;
 
 /// <summary>
@@ -35,12 +37,12 @@ public sealed class WindowAttributes
     /// </summary>
     private static readonly Dictionary<WindowAttribute, Meta> Registry = new()
     {
-        [WindowAttribute.ShowCursor] = new(typeof(bool), true),
-        [WindowAttribute.RelativeMouse] = new(typeof(bool), false),
-        [WindowAttribute.MouseSpeedScale] = new(typeof(float), 1f),
-        [WindowAttribute.TextInput] = new(typeof(bool), false),
-        [WindowAttribute.AlwaysOnTop] = new(typeof(bool), false),
-        [WindowAttribute.Opacity] = new(typeof(float), 1f),
+        [WindowAttribute.ShowCursor] = new(typeof(bool), Boxer.Box(true)),
+        [WindowAttribute.RelativeMouse] = new(typeof(bool), Boxer.Box(false)),
+        [WindowAttribute.MouseSpeedScale] = new(typeof(float), Boxer.Box(1f)),
+        [WindowAttribute.TextInput] = new(typeof(bool), Boxer.Box(false)),
+        [WindowAttribute.AlwaysOnTop] = new(typeof(bool), Boxer.Box(false)),
+        [WindowAttribute.Opacity] = new(typeof(float), Boxer.Box(1f)),
     };
 
     private readonly Lock gate = FrameworkSync.Gate;
@@ -218,7 +220,7 @@ public sealed class WindowAttributes
         if (!Registry.TryGetValue(attribute, out var meta))
             throw new ArgumentOutOfRangeException(
                 nameof(attribute),
-                attribute,
+                Boxer.Box(attribute),
                 "Unknown window attribute."
             );
 
@@ -232,13 +234,13 @@ public sealed class WindowAttributes
     public bool ShowCursor
     {
         get => Get(WindowAttribute.ShowCursor, true);
-        set => Set(WindowAttribute.ShowCursor, value);
+        set => Set(WindowAttribute.ShowCursor, Boxer.Box(value));
     }
 
     public bool RelativeMouse
     {
         get => Get(WindowAttribute.RelativeMouse, false);
-        set => Set(WindowAttribute.RelativeMouse, value);
+        set => Set(WindowAttribute.RelativeMouse, Boxer.Box(value));
     }
 
     /// <summary>灵敏度倍率。<b>非正值会被忽略</b>（与旧 WindowType 的行为一致）。</summary>
@@ -248,13 +250,13 @@ public sealed class WindowAttributes
         set
         {
             if (value > 0)
-                Set(WindowAttribute.MouseSpeedScale, value);
+                Set(WindowAttribute.MouseSpeedScale, Boxer.Box(value));
         }
     }
 
     public bool TextInput
     {
         get => Get(WindowAttribute.TextInput, false);
-        set => Set(WindowAttribute.TextInput, value);
+        set => Set(WindowAttribute.TextInput, Boxer.Box(value));
     }
 }

@@ -261,7 +261,7 @@ public class SoftwareAudioSystem : IAudioSystem, IAudioSystemLifetime
 
         if (arr.Length > 1)
         {
-            if (!Capabilities.HasFlag(AudioCapabilities.MultiOutput))
+            if ((Capabilities & AudioCapabilities.MultiOutput) == 0)
                 throw new NotSupportedException("当前后端不支持多输出。");
             for (int i = 1; i < arr.Length; i++)
             {

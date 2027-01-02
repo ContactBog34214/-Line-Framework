@@ -30,5 +30,6 @@
   <ItemGroup>
     <PackageReference Include="TedToolkit.Annotations.Const" Version="2026.12.29" PrivateAssets="all" />
     <PackageReference Include="TedToolkit.Annotations.Lifetime" Version="2026.12.29" PrivateAssets="all" />
+    <PackageReference Include="TedToolkit.Annotations.Boxing" Version="2026.12.29" />
   </ItemGroup>
 </Project>

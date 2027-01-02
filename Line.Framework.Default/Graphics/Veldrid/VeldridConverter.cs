@@ -1,5 +1,6 @@
 using Line.Framework.Graphics;
 using Line.Framework.Types;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.Graphics.Veldrid;
 
@@ -168,7 +169,7 @@ public static partial class VeldridConverter
                 "Veldrid backend does not support SourceAlphaSaturate."
             ),
 
-            _ => throw new ArgumentOutOfRangeException(nameof(factor), factor, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(factor), Boxer.Box(factor), null),
         };
     }
 
@@ -200,7 +201,7 @@ public static partial class VeldridConverter
             BlendOperation.Min => global::Veldrid.BlendFunction.Minimum,
             BlendOperation.ReverseSubtract => global::Veldrid.BlendFunction.ReverseSubtract,
             BlendOperation.Subtract => global::Veldrid.BlendFunction.Subtract,
-            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation), Boxer.Box(operation), null),
         };
     }
 
@@ -213,7 +214,7 @@ public static partial class VeldridConverter
             global::Veldrid.BlendFunction.Minimum => BlendOperation.Min,
             global::Veldrid.BlendFunction.ReverseSubtract => BlendOperation.ReverseSubtract,
             global::Veldrid.BlendFunction.Subtract => BlendOperation.Subtract,
-            _ => throw new ArgumentOutOfRangeException(nameof(func), func, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(func), Boxer.Box(func), null),
         };
     }
 
@@ -272,7 +273,7 @@ public static partial class VeldridConverter
             global::Veldrid.FaceCullMode.None => FaceCullMode.None,
             global::Veldrid.FaceCullMode.Front => FaceCullMode.Front,
             global::Veldrid.FaceCullMode.Back => FaceCullMode.Back,
-            _ => throw new ArgumentOutOfRangeException(nameof(m), m, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(m), Boxer.Box(m), null),
         };
     }
 
@@ -283,7 +284,7 @@ public static partial class VeldridConverter
             FaceCullMode.None => global::Veldrid.FaceCullMode.None,
             FaceCullMode.Front => global::Veldrid.FaceCullMode.Front,
             FaceCullMode.Back => global::Veldrid.FaceCullMode.Back,
-            _ => throw new ArgumentOutOfRangeException(nameof(m), m, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(m), Boxer.Box(m), null),
         };
     }
 
@@ -293,7 +294,7 @@ public static partial class VeldridConverter
         {
             PolygonFillMode.Solid => global::Veldrid.PolygonFillMode.Solid,
             PolygonFillMode.Wireframe => global::Veldrid.PolygonFillMode.Wireframe,
-            _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(mode), Boxer.Box(mode), null),
         };
     }
 
@@ -303,7 +304,7 @@ public static partial class VeldridConverter
         {
             global::Veldrid.PolygonFillMode.Solid => PolygonFillMode.Solid,
             global::Veldrid.PolygonFillMode.Wireframe => PolygonFillMode.Wireframe,
-            _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(mode), Boxer.Box(mode), null),
         };
     }
 
@@ -313,7 +314,7 @@ public static partial class VeldridConverter
         {
             FrontFace.Clockwise => global::Veldrid.FrontFace.Clockwise,
             FrontFace.CounterClockwise => global::Veldrid.FrontFace.CounterClockwise,
-            _ => throw new ArgumentOutOfRangeException(nameof(face), face, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(face), Boxer.Box(face), null),
         };
     }
 
@@ -323,7 +324,7 @@ public static partial class VeldridConverter
         {
             global::Veldrid.FrontFace.Clockwise => FrontFace.Clockwise,
             global::Veldrid.FrontFace.CounterClockwise => FrontFace.CounterClockwise,
-            _ => throw new ArgumentOutOfRangeException(nameof(face), face, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(face), Boxer.Box(face), null),
         };
     }
 
@@ -350,7 +351,7 @@ public static partial class VeldridConverter
             VertexFormat.Byte4 or VertexFormat.UByte4
             or VertexFormat.Byte4Norm or VertexFormat.UByte4Norm => 4u,
 
-            _ => throw new ArgumentOutOfRangeException(nameof(format), format, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(format), Boxer.Box(format), null),
         };
     }
 
@@ -502,7 +503,7 @@ public static partial class VeldridConverter
             VertexFormat.UByte4 => global::Veldrid.VertexElementFormat.Byte4,
             VertexFormat.UByte2Norm => global::Veldrid.VertexElementFormat.Byte2_Norm,
             VertexFormat.UByte4Norm => global::Veldrid.VertexElementFormat.Byte4_Norm,
-            _ => throw new ArgumentOutOfRangeException(nameof(format), format, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(format), Boxer.Box(format), null),
         };
     }
 
@@ -549,7 +550,7 @@ public static partial class VeldridConverter
             global::Veldrid.VertexElementFormat.Byte4 => VertexFormat.UByte4,
             global::Veldrid.VertexElementFormat.Byte2_Norm => VertexFormat.UByte2Norm,
             global::Veldrid.VertexElementFormat.Byte4_Norm => VertexFormat.UByte4Norm,
-            _ => throw new ArgumentOutOfRangeException(nameof(format), format, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(format), Boxer.Box(format), null),
         };
     }
 }

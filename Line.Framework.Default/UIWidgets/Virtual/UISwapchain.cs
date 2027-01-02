@@ -1,4 +1,5 @@
 using Line.Framework.Graphics;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.UIWidgets.Virtual;
 
@@ -62,7 +63,7 @@ public sealed class UISwapchain : ISwapchain
         if (bufferCount < 1)
             throw new ArgumentOutOfRangeException(
                 nameof(bufferCount),
-                bufferCount,
+                Boxer.Box(bufferCount),
                 "UI swapchain needs at least one back buffer."
             );
 

@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Boxing;
+
 namespace Line.Framework.Types;
 
 /// <summary>
@@ -99,7 +101,7 @@ public sealed class Stopwatch
             if (double.IsNaN(value) || double.IsInfinity(value))
                 throw new ArgumentOutOfRangeException(
                     nameof(value),
-                    value,
+                    Boxer.Box(value),
                     "Speed must be a finite number."
                 );
 

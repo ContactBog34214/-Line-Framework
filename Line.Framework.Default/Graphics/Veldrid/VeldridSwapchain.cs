@@ -1,4 +1,5 @@
 using Line.Framework.Graphics;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.Graphics.Veldrid;
 
@@ -161,7 +162,7 @@ public partial class VeldridConverter
 
             _ => throw new ArgumentOutOfRangeException(
                 nameof(source),
-                source.Kind,
+                Boxer.Box(source.Kind),
                 "Unsupported native window kind."
             ),
         };

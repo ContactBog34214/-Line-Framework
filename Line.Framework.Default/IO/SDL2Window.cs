@@ -9,6 +9,7 @@ using Line.Framework.Resource.Graphic;
 using Line.Framework.Types;
 using S2 = SDL2.SDL;
 using TedToolkit.Annotations.Const;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.IO;
 
@@ -493,7 +494,7 @@ public sealed class SDL2Window : ISdl2Window
             new UnknownEvent(
                 this,
                 EventClock.Elapsed,
-                evt,
+                Boxer.Box(evt),
                 isGlobal: true
             )
         );

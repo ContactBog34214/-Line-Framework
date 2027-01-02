@@ -1,6 +1,7 @@
 using Line.Framework;
 using Line.Framework.Graphics;
 using TedToolkit.Annotations.Const;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.Graphics.Veldrid;
 
@@ -147,7 +148,7 @@ public static partial class VeldridConverter
                 "TextureSampler expands into a texture + sampler pair; "
                     + "handle it in VeldridResourceFactory.CreateResourceLayout."
             ),
-            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), Boxer.Box(kind), null),
         };
     }
 
