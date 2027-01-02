@@ -57,6 +57,17 @@ Current roadmap:
 - [x] UI rewrite (container-based UI system)
 - [x] Audio rewrite
 
+2027 H1 roadmap ([docs/roadmap-2027h1.md](docs/roadmap-2027h1.md)):
+
+- [x] Audio: streaming buffer auto-unload
+- [x] Audio: reverb / compressor / EQ / pitch plugins
+- [x] Video: decoding (FFmpeg backend, `IVideoChannel` / `IVideo` / `VideoPlayer`, multi audio track)
+- [x] Audio: built-in miniaudio native libraries (10 platforms)
+- [x] Text: complex text shaping (bidi, line-break opportunities) and rich text
+- [x] Input: gamepad / joystick / MIDI / tablet / pen events
+- [x] Graphics: `FilterContainer` (GPU texture filters + UI container, see `docs/filter.md`)
+- [x] Localization: get string for a specific language
+
 ## Build
 
 ```bash
