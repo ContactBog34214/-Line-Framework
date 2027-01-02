@@ -1,5 +1,5 @@
 # Qodo Merge 开源版（PR-Agent）自动评审工作流。
-# 使用自备的 DeepSeek API Key（仓库 Secrets 里的 DEEPSEEK_API_KEY，模型见 .pr_agent.toml）。
+# 使用自备的 CherryIN 的 API Key（仓库 Secrets 里的 CHERRYIN_API_KEY，端点/模型见 workflow 与 .pr_agent.toml）。
 # 触发方式：PR 打开/更新（push 新提交自动重审），或在 PR 评论里用命令：
 #   /review、/describe、/improve、/ask "..."、/update_changelog、/help
 name: PR Agent
@@ -23,7 +23,10 @@ jobs:
       - name: PR Agent action step
         uses: the-pr-agent/pr-agent@main
         env:
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          # CherryIN（OpenAI 兼容端点）的 key 与 base：模型名带 openai/ 前缀走 LiteLLM 的
+          # OpenAI 兼容通道（实际发给端点的是 deepseek/deepseek-v4.1-flash-1214）。
+          OPENAI__KEY: ${{ secrets.CHERRYIN_API_KEY }}
+          OPENAI__API_BASE: https://open.cherryin.ai/v1
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # 自动动作：开 PR 时自动 review + describe；不自动 improve（可在评论里手动触发）
           github_action_config.auto_review: "true"

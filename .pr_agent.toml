@@ -1,10 +1,13 @@
 # Qodo Merge 开源版（PR-Agent）仓库配置：只写覆盖项，其余用官方默认值。
-# 模型：DeepSeek V4.1 Flash（API 模型名 deepseek-flash，经 LiteLLM 的 deepseek/ 前缀调用）
+# 模型：deepseek/deepseek-v4.1-flash-1214（CherryIN，OpenAI 兼容端点；
+# 加 openai/ 前缀让 LiteLLM 走 OpenAI 兼容通道，端点与 key 由 workflow 的 OPENAI__API_BASE / OPENAI__KEY 给）
 [config]
-model = "deepseek/deepseek-flash"
-# 弱模型也指到 DeepSeek：否则 PR 描述/分类等辅助任务会默认回落 OpenAI 并因无 key 报 401
-model_weak = "deepseek/deepseek-flash"
+model = "openai/deepseek/deepseek-v4.1-flash-1214"
+# 弱模型也指到同一个模型：否则 PR 描述/分类等辅助任务会回落默认模型
+model_weak = "openai/deepseek/deepseek-v4.1-flash-1214"
 fallback_models = []
+# 该模型不在 PR-Agent 的内置 token 上限表里：显式给一个（否则长 PR 分块可能算错）
+custom_model_max_tokens = 32000
 response_language = "zh-CN"
 # DeepSeek flash 默认 medium 推理强度 + 长 PR 上下文时容易把输出额度耗在推理上，
 # 导致空内容截断（Empty content, finish_reason: length）；调低推理强度
