@@ -12,6 +12,8 @@ response_language = "zh-CN"
 # DeepSeek flash 默认 medium 推理强度 + 长 PR 上下文时容易把输出额度耗在推理上，
 # 导致空内容截断（Empty content, finish_reason: length）；调低推理强度
 reasoning_effort = "low"
+# 长 PR（分块后每块仍有 3 万 token 级）在 CherryIN 上 120 秒容易超时：放宽到 300 秒
+ai_timeout = 300
 
 [pr_reviewer]
 # 每次评审最多给几条发现（默认 5，这里放宽一点）
