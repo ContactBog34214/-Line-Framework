@@ -354,6 +354,40 @@ public abstract class UIWidget : IDisposable
     }
 
     /// <summary>
+    /// 用<b>本控件局部坐标</b>判「这个点处最上层的命中控件是不是自己」。
+    /// <para>
+    /// 局部 → 全局的换算和命中测试在<b>同一把锁</b>里完成：分两次加锁的话，
+    /// 渲染线程可能正好在两次之间重建布局（控件挪了位置），两次读到的矩阵/矩形就不是同一版。
+    /// </para>
+    /// <para>只用已有布局快照，不触发布局重建；要拿 <see cref="FrameworkSync.Gate"/>（与
+    /// <see cref="IsTopmostAt"/> 相同）。</para>
+    /// </summary>
+    public bool IsTopmostAtLocal(Vector2 localPoint)
+    {
+        lock (FrameworkSync.Gate)
+        {
+            var parent = ParentContainer;
+            if (parent == null)
+                return false;
+
+            var view = parent.FindView(this);
+            Vector2 screen = view != null ? Vector2.Transform(localPoint, view.Matrix) : localPoint;
+
+            var root = parent.FocusRoot ?? parent;
+            var hit = root.HitTestSnapshot(screen, out _);
+            if (hit == null)
+                return false;
+
+            for (UIWidget w = hit; w != null; w = w.ParentContainer)
+            {
+                if (ReferenceEquals(w, this))
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 屏幕坐标处的<b>最上层命中控件是不是自己</b>（被别的控件盖住时为 false）。
     /// <para>
     /// <see cref="HitTestLocal"/> 只回答「点在不在我的矩形里」，不看遮挡 ——

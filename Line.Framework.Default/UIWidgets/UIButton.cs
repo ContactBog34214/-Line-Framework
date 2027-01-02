@@ -61,9 +61,9 @@ public class UIButton : UIBox
     private void HandleCursorDown(ICursor cursor)
     {
         // 必须判「最上层是不是我」：被上层控件（例如盖在上面的输入框）挡住时不能响应点击。
-        // 注意坐标：本控件的处理器（UIMouseHandler/UITouchHandler）给的是<b>局部坐标</b>，
-        // 而 IsTopmostAt 要的是 UI 全局坐标，要先换算过去。
-        if (!Enabled || !IsTopmostAt(LocalToScreen(cursor.Position)))
+        // 本控件的处理器（UIMouseHandler/UITouchHandler）给的是<b>局部坐标</b>：
+        // 用 IsTopmostAtLocal 在一次加锁里完成「局部→全局 + 命中判定」，避免两次加锁之间布局变了。
+        if (!Enabled || !IsTopmostAtLocal(cursor.Position))
             return;
 
         _pressing.Add(cursor);
