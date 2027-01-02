@@ -1,4 +1,5 @@
 using Line.Framework.Types;
+using TedToolkit.Annotations.Documentations;
 
 namespace Line.Framework.Graphics;
 
@@ -24,6 +25,7 @@ public interface IGraphicsDevice : IDisposable, IName
     /// <b>会显著打断管线</b>，不要放在每帧路径里。
     /// </para>
     /// </summary>
+    [MayBlock(MayBlockKind.WAIT, "阻塞直到 GPU 完成已提交的工作。")]
     void WaitForIdle();
 
     /// <summary>

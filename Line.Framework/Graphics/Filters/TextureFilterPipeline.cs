@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Documentations;
+
 namespace Line.Framework.Graphics.Filters;
 
 /// <summary>
@@ -109,6 +111,8 @@ public sealed class TextureFilterPipeline : IDisposable
     /// <param name="input">输入纹理。</param>
     /// <param name="inputVersion">输入内容版本（输入内容变了就换一个新的版本号）。</param>
     /// <returns>最终纹理；管线里没有启用的滤镜时就是 <paramref name="input"/> 本身。</returns>
+    [ThreadAffinity("必须在渲染线程调用（滤镜在其上创建/提交 GPU 资源）。")]
+    [SideEffect(SideEffectKind.INSTANCE_STATE_MUTATION, "更新各级缓存并可能重建滤镜输出纹理。")]
     public ITexture Apply(IGraphicsDevice device, ITexture input, long inputVersion)
     {
         ArgumentNullException.ThrowIfNull(device);

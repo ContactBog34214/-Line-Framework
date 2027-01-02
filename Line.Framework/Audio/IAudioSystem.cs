@@ -1,4 +1,5 @@
 using TedToolkit.Annotations.Const;
+using TedToolkit.Annotations.Documentations;
 
 namespace Line.Framework.Audio;
 
@@ -34,12 +35,16 @@ public interface IAudioSystem : IDisposable
     /// 打开一个音频设备。参数为 null 时全部自动决定；
     /// 各项 <c>-1</c> 表示该项由后端自动决定。
     /// </summary>
+    [MayBlock(MayBlockKind.INPUT_OUTPUT, "打开音频设备可能阻塞几十到几百毫秒。")]
+    [SideEffect(SideEffectKind.RESOURCE_ACQUISITION, "返回新打开的音频设备，调用方负责 Dispose。")]
     IAudioDevice CreateDevice([Const(ConstDepth.DEPTH1_OR_GREATER)] AudioDeviceCreateInfo info = null);
 
     /// <summary>
     /// 打开一个音频输入（采集）。参数为 null 时全部自动决定；
     /// <see cref="AudioDeviceCreateInfo.DeviceId"/> 取 <see cref="GetInputDevices"/> 里的标识。
     /// </summary>
+    [MayBlock(MayBlockKind.INPUT_OUTPUT, "打开音频输入设备可能阻塞。")]
+    [SideEffect(SideEffectKind.RESOURCE_ACQUISITION, "返回新打开的音频输入，调用方负责 Dispose。")]
     IAudioInput CreateInput([Const(ConstDepth.DEPTH1_OR_GREATER)] AudioDeviceCreateInfo info = null);
 
     /// <summary>从（编码过的）音频流创建 Channel：解码为内存 PCM 流。</summary>

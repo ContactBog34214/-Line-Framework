@@ -30,3 +30,15 @@
 
 - 新增注解处要求零 `TAC*` 诊断；`TAC303` 建议补契约时按建议补上。
 - 构建：`dotnet build LineFramework.sln`，目前 Const 相关 0 warning。
+
+## Documentations：结构化契约
+
+- 用属性补充 XML 文档中已有的可观察契约，不替代 XML 文档：
+  - `Precondition` / `Precondition<TException>`：调用方必须满足的条件（`EntryHandle.AddFunc` 的频率/重复注册/句柄状态）。
+  - `Postcondition`：成功后的保证（`ResourceManager.AcquireLease` 返回 null 或可释放租约）。
+  - `ThreadSafety` / `ThreadAffinity`：线程安全与线程归属（`ResourceManager`、`IWindow.PumpEvents`、`TextureFilterPipeline.Apply`）。
+  - `MayBlock`：阻塞来源（`IGraphicsDevice.WaitForIdle`、`IAudioSystem.CreateDevice/CreateInput`、`IVideo.GetFrame`）。
+  - `SideEffect`：可观察影响（关闭通知、事件分发、状态修改、资源获取/释放）。
+  - `Idempotent`：可重复调用（`ResourceManager.Dispose`）。
+  - `DesignDecision` / `DesignConstraint` / `Assumption`：稳定设计选择与外部假设（`EntryHandle`、`IWindow`、`IWindow.SetIcon`）。
+- 新增契约注解时同步补齐等价 XML 文档（含 `<exception>`）。

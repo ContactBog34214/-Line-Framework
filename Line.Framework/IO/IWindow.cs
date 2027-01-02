@@ -1,6 +1,7 @@
 using System.Numerics;
 using Line.Framework.Graphics;
 using Line.Framework.Types;
+using TedToolkit.Annotations.Documentations;
 
 namespace Line.Framework.IO;
 
@@ -27,6 +28,7 @@ namespace Line.Framework.IO;
 /// <c>WindowType</c> 那种杂糅。
 /// </para>
 /// </summary>
+[DesignConstraint("窗口只通过 Source 暴露原生句柄，各后端只读自己那份；窗口不知道后端是谁。", "避免原生指针语义错配（历史上曾把 Wayland 的 wl_surface* 当作 SDL_Window* 传给 SDL GPU）。")]
 public interface IWindow : IDisposable, IName
 {
     /// <summary>
@@ -118,6 +120,7 @@ public interface IWindow : IDisposable, IName
     /// 同一个回调里，导致两者无法区分。
     /// </para>
     /// </summary>
+    [SideEffect(SideEffectKind.NOTIFICATION_PUBLICATION, "发出关闭请求通知，不自行释放任何资源。")]
     void RequestClose();
 
     /// <summary>
@@ -132,6 +135,8 @@ public interface IWindow : IDisposable, IName
     /// 且实现不得与「等待事件」类 API（<c>SDL_WaitEvent</c>）混用。
     /// </para>
     /// </summary>
+    [ThreadAffinity("必须在主线程调用（SDL 事件泵在 Windows 要求主线程）。")]
+    [SideEffect(SideEffectKind.NOTIFICATION_PUBLICATION, "泵送后端事件队列并按窗口分发事件。")]
     void PumpEvents();
 
     /// <summary>

@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
@@ -30,5 +30,6 @@
   <ItemGroup>
     <PackageReference Include="TedToolkit.Annotations.Const" Version="2026.12.29" PrivateAssets="all" />
     <PackageReference Include="TedToolkit.Annotations.Lifetime" Version="2026.12.29" PrivateAssets="all" />
+    <PackageReference Include="TedToolkit.Annotations.Documentations" Version="2026.12.29" PrivateAssets="all" />
   </ItemGroup>
 </Project>
