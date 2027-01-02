@@ -30,3 +30,27 @@
 
 - 新增注解处要求零 `TAC*` 诊断；`TAC303` 建议补契约时按建议补上。
 - 构建：`dotnet build LineFramework.sln`，目前 Const 相关 0 warning。
+
+## Lifetime：资源所有权
+
+### 默认约定（按包默认值，省略注解）
+
+- `IDisposable` / 资源类型的**方法返回值**默认是自有资源（`[return: Owned]`），
+  例如 `IResourceFactory.Create*`、`IAudioSystem.Create*`、`IVideoBackend.CreateChannel`。
+- 资源类型的**实例属性**默认借用 `this`，例如 `ISwapchain.RenderTarget`、`IAudio.Channel`。
+- 普通资源参数默认是调用期内的借用。
+
+### 显式标注的地方
+
+- **借用属性**：`[return: Borrow]` 标在返回宿主内部资源的属性上（`IGraphicsDevice.ResourceFactory/Capabilities`、
+  `ISwapchain.RenderTarget`、`IAudio.Channel/Output/Plugins`、`IAudioGroup.Children/Audios/Plugins`、
+  `IAudioChannel.Stream`、`IVideo.Channel`、`IVideoChannel.AudioTracks` 等）。
+- **条件所有权**：`IWindow.SetIcon([Owned(nameof(closeStream), true)] Stream iconStream, bool closeStream = false)` —
+  `closeStream == true` 时窗口接管并关闭流，否则借用。
+- **释放钩子**：`AudioPlugin.OnDispose()` 标 `[Release]`，声明它是 `Dispose` 模板释放钩子。
+- **池化租借/归还**：`Recyclable.New/Get` 标 `[return: Owned(ReleasedBy = nameof(Free))]`，`Recyclable.Free` 参数标 `[Release]`。
+
+### 诊断基线
+
+`.editorconfig` 仍为 `annotated_only`。当前仓库既有代码的 TAL 诊断保持基线不变（本 PR 不新增 warning）；
+资源集合/容器（数组、List 持有多个资源）在分析器里无法表达逐元素所有权转移，相关路径暂不强行加 `[Owned]`。
