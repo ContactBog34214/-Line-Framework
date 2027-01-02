@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using TedToolkit.Annotations.Documentations;
 
 namespace Line.Framework;
 
@@ -25,6 +26,7 @@ namespace Line.Framework;
 /// <b>Dispose 等价于 Cancel</b>，并额外把句柄从存活表里摘除（权威因此可能转移）。
 /// </para>
 /// </summary>
+[DesignDecision("entry-handle-per-app", "每个应用使用独立 EntryHandle 承载取消与主线程投递。", "内层应用关闭不能影响外层应用，反之亦然。", "让所有应用共享 Entry 的全局状态。")]
 public sealed class EntryHandle : IDisposable
 {
     private static readonly object RegistryGate = new();
@@ -128,6 +130,7 @@ public sealed class EntryHandle : IDisposable
     #region 主线程任务
 
     /// <summary>把一次性任务提交到主线程。</summary>
+    [SideEffect(SideEffectKind.INSTANCE_STATE_MUTATION, "把一次性任务加入本句柄的主线程队列。")]
     public void DoOnMainThread(Action<CancellationToken> action)
     {
         if (action != null)
@@ -135,6 +138,12 @@ public sealed class EntryHandle : IDisposable
     }
 
     /// <summary>注册一个按频率在主线程执行的任务。</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="func"/> 为 null。</exception>
+    /// <exception cref="InvalidOperationException"><paramref name="frequency"/> 不合法或 action 已注册。</exception>
+    /// <exception cref="ObjectDisposedException">句柄已停止。</exception>
+    [Precondition<InvalidOperationException>("frequency 必须大于 0 或等于 -1，且同一 action 不能重复注册。")]
+    [Precondition<ObjectDisposedException>("句柄尚未停止。")]
+    [SideEffect(SideEffectKind.INSTANCE_STATE_MUTATION, "把任务及频率登记到本句柄的主线程任务表。")]
     public void AddFunc(Action<CancellationToken> func, double frequency)
     {
         if (func is null)

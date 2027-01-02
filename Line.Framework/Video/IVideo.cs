@@ -1,5 +1,6 @@
 using Line.Framework.Types;
 using TedToolkit.Annotations.Lifetime;
+using TedToolkit.Annotations.Documentations;
 
 namespace Line.Framework.Video;
 
@@ -94,6 +95,8 @@ public interface IVideo : IDisposable
     /// 取指定时间的帧（<b>自有</b>：用完 <c>Dispose()</c> 归还缓冲）。
     /// <para>命中预取窗口时立即返回；否则先定位到该时间再解码。取不到返回 <c>null</c>。</para>
     /// </summary>
+    [MayBlock(MayBlockKind.WAIT, "未命中预取窗口时阻塞等待解码线程解出目标帧。")]
+    [SideEffect(SideEffectKind.RESOURCE_ACQUISITION, "返回自有帧（持有缓冲引用），调用方需 Dispose 归还。")]
     [return: Owned]
     IVideoFrame GetFrame(TimeSpan time);
 

@@ -1,13 +1,17 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using TedToolkit.Annotations.Documentations;
 
 namespace Line.Framework.Resource;
 
 /// <summary>
 /// 资产管理器
 /// </summary>
+[ThreadSafety(ThreadSafetyKind.CONDITIONALLY_THREAD_SAFE, "内部共享集合由 FrameworkSync.Gate 与并发字典保护；资源 Release 通过 Dispatcher 封送到所属线程。")]
 public class ResourceManager : IDisposable, IResourceProvider
 {
+    [Idempotent]
+    [SideEffect(SideEffectKind.RESOURCE_RELEASE, "释放全部已加载资源并停止自动回收定时器。")]
     public virtual void Dispose()
     {
         lock (FrameworkSync.Gate)
@@ -343,6 +347,8 @@ public class ResourceManager : IDisposable, IResourceProvider
     }
 
     /// <summary>获取可释放的引用租约；资源不存在时返回 <c>null</c>。</summary>
+    [Postcondition("返回 null 表示资源不存在；非 null 的租约 Dispose 时解除引用。")]
+    [SideEffect(SideEffectKind.INSTANCE_STATE_MUTATION, "增加资源的外部引用计数（Pin）。")]
     public ResourceLease AcquireLease(string id) => Pin(id) ? new ResourceLease(this, id) : null;
 
     /// <inheritdoc/>
