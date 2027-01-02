@@ -10,6 +10,7 @@ using Line.Framework.IO;
 using Line.Framework.IO.Events;
 using Line.Framework.Types;
 using Line.Framework.UI;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.UIWidgets.Virtual;
 
@@ -370,7 +371,7 @@ void main()
             if (value < 1)
                 throw new ArgumentOutOfRangeException(
                     nameof(value),
-                    value,
+                    Boxer.Box(value),
                     "BufferCount must be >= 1."
                 );
             if (bufferCount == value)
@@ -410,7 +411,7 @@ void main()
             if (value < 0f)
                 throw new ArgumentOutOfRangeException(
                     nameof(value),
-                    value,
+                    Boxer.Box(value),
                     "ResolutionScale must be >= 0."
                 );
             if (resolutionScale == value)
@@ -977,7 +978,7 @@ void main()
         };
 
         nestedPipeline = device.ResourceFactory.CreatePipeline(
-            new() { Mode = description, ResourceLayouts = [sampleLayout] }
+            new() { Mode = Boxer.Box<PipelineCreateInfo.IExtraCreateInfo, GraphicsDescription>(description), ResourceLayouts = [sampleLayout] }
         );
     }
 
@@ -1497,13 +1498,13 @@ void main()
     bool IHost.TextInput
     {
         get => attributes.Get<bool>(WindowAttribute.TextInput);
-        set => attributes.Set(WindowAttribute.TextInput, value);
+        set => attributes.Set(WindowAttribute.TextInput, Boxer.Box(value));
     }
 
     bool IHost.EnableMouseRelative
     {
         get => attributes.Get<bool>(WindowAttribute.RelativeMouse);
-        set => attributes.Set(WindowAttribute.RelativeMouse, value);
+        set => attributes.Set(WindowAttribute.RelativeMouse, Boxer.Box(value));
     }
 
     event Func<IWindowEvent, Task> IHost.OnEvent

@@ -10,6 +10,7 @@ using Line.Framework.Resource.Graphic;
 using Line.Framework.Types;
 using SDL3;
 using TedToolkit.Annotations.Const;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.IO;
 
@@ -908,7 +909,7 @@ public sealed class SDL3Window : ISdl3Window
             new UnknownEvent(
                 this,
                 TimeSpan.FromMilliseconds(evt.Common.Timestamp),
-                evt,
+                Boxer.Box(evt),
                 isGlobal: true
             )
         );

@@ -3,6 +3,7 @@ using System.Text;
 using Line.Framework.IO;
 using Line.Framework.IO.Events;
 using S2 = SDL2.SDL;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.IO;
 
@@ -158,7 +159,7 @@ internal static class SDL2EventConverter
             // 见 SDL2Window.TryHandleWindowEvent。
 
             // 转换不了的类型：携带原始事件，交给消费方自己判断。
-            _ => new UnknownEvent(window, time, evt),
+            _ => new UnknownEvent(window, time, Boxer.Box(evt)),
         };
     }
 

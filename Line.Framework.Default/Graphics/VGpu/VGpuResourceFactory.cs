@@ -2,6 +2,7 @@ using Line.Framework.Graphics;
 using Line.Framework.Default.Graphics.SDL3;
 using Line.Framework.Default.Graphics.Veldrid;
 using TedToolkit.Annotations.Const;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.Graphics.VGpu;
 
@@ -87,7 +88,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
             var set = gd.ShaderSet;
             set.Shaders = [.. shaders.Select(VGpuUnwrap.Res)];
             gd.ShaderSet = set;
-            ci.Mode = gd;
+            ci.Mode = Boxer.Box<PipelineCreateInfo.IExtraCreateInfo, GraphicsDescription>(gd);
         }
 
         return ci;

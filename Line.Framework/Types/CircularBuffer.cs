@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Types;
 
@@ -77,7 +78,7 @@ public class CircularBuffer<T> : IEnumerable<T>
                 void throwOutsideTheBounds() =>
                     throw new ArgumentOutOfRangeException(
                         nameof(i),
-                        i,
+                        Boxer.Box(i),
                         "Index was outside the bounds of the array."
                     );
                 if (i < 0)

@@ -1,6 +1,7 @@
 using Line.Framework.Graphics;
 using Veldrid;
 using Veldrid.SPIRV;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.Graphics.Veldrid;
 
@@ -109,7 +110,7 @@ public static partial class VeldridConverter
         if ((stages & ~Known) != 0)
             throw new ArgumentOutOfRangeException(
                 nameof(stages),
-                stages,
+                Boxer.Box(stages),
                 "Contains stages unsupported by this framework."
             );
         global::Veldrid.ShaderStages result = global::Veldrid.ShaderStages.None;

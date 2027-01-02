@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Line.Framework.IO;
 using Line.Framework.IO.Events;
 using SDL3;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.Graphics.SDL3;
 
@@ -227,7 +228,7 @@ internal static class SDL3EventConverter
             SDL.EventType.WindowCloseRequested => new WindowCloseEvent(window, time),
 
             // 转换不了的类型：携带原始事件，交给消费方自己判断。
-            _ => new UnknownEvent(window, time, evt),
+            _ => new UnknownEvent(window, time, Boxer.Box(evt)),
         };
     }
 
@@ -349,7 +350,7 @@ internal static class SDL3EventConverter
         // 打开失败（权限/占用/驱动问题）时不报告 Connected，避免消费方误以为设备可用；
         // 转成 UnknownEvent 保留原始事件不丢弃。
         if (!SDL3DeviceTracker.OpenGamepad(which))
-            return new UnknownEvent(window, time, evt);
+            return new UnknownEvent(window, time, Boxer.Box(evt));
         return GamepadEvent.Connected(window, time, (int)which, SafeGamepadName(which));
     }
 
@@ -359,7 +360,7 @@ internal static class SDL3EventConverter
         string name = SafeGamepadName(which);
         // 只有曾成功打开（报告过 Connected）的设备才报告 Disconnected，避免出现从未连接过的断开事件
         if (!SDL3DeviceTracker.CloseGamepad(which))
-            return new UnknownEvent(window, time, evt);
+            return new UnknownEvent(window, time, Boxer.Box(evt));
         return GamepadEvent.Disconnected(window, time, (int)which, name);
     }
 
@@ -367,7 +368,7 @@ internal static class SDL3EventConverter
     {
         uint which = evt.JDevice.Which;
         if (!SDL3DeviceTracker.OpenJoystick(which))
-            return new UnknownEvent(window, time, evt);
+            return new UnknownEvent(window, time, Boxer.Box(evt));
         return JoystickEvent.Connected(window, time, (int)which, SafeJoystickName(which));
     }
 
@@ -376,7 +377,7 @@ internal static class SDL3EventConverter
         uint which = evt.JDevice.Which;
         string name = SafeJoystickName(which);
         if (!SDL3DeviceTracker.CloseJoystick(which))
-            return new UnknownEvent(window, time, evt);
+            return new UnknownEvent(window, time, Boxer.Box(evt));
         return JoystickEvent.Disconnected(window, time, (int)which, name);
     }
 
@@ -396,14 +397,14 @@ internal static class SDL3EventConverter
     {
         // 未覆盖的新按钮值不能伪装成 Misc1：转 UnknownEvent 保留原始事件，不产生假按键
         if (!TryGamepadButton(evt.GButton.Button, out var button))
-            return new UnknownEvent(window, time, evt);
+            return new UnknownEvent(window, time, Boxer.Box(evt));
         return GamepadEvent.ButtonChanged(window, time, (int)evt.GButton.Which, button, isDown);
     }
 
     private static IWindowEvent HandleGamepadAxis(IWindow window, TimeSpan time, SDL.Event evt)
     {
         if (!TryGamepadAxis(evt.GAxis.Axis, out var axis))
-            return new UnknownEvent(window, time, evt);
+            return new UnknownEvent(window, time, Boxer.Box(evt));
         return GamepadEvent.AxisChanged(
             window,
             time,

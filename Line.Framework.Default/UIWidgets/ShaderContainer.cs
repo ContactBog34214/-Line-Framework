@@ -4,6 +4,7 @@ using System.Text;
 using Line.Framework.Graphics;
 using Line.Framework.Types;
 using Line.Framework.UI;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.UIWidgets;
 
@@ -636,7 +637,7 @@ public class ShaderContainer : UIContainer
         pipeline = device.ResourceFactory.CreatePipeline(
             new()
             {
-                Mode = description,
+                Mode = Boxer.Box<PipelineCreateInfo.IExtraCreateInfo, GraphicsDescription>(description),
                 ResourceLayouts = materialLayout != null
                     ? [quadLayout, materialLayout]
                     : [quadLayout],

@@ -1,4 +1,5 @@
 using TedToolkit.Annotations.Const;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Types;
 
@@ -69,7 +70,7 @@ public readonly struct AttributeModifier
         if (double.IsNaN(value) || double.IsInfinity(value))
                 throw new ArgumentOutOfRangeException(
                     nameof(value),
-                    value,
+                    Boxer.Box(value),
                     "Modifier value must be finite."
                 );
 

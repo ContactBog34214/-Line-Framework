@@ -12,6 +12,7 @@ using PixelFormat = Line.Framework.Graphics.PixelFormat;
 // 本文件里访问 SDL 的必须写全名 SDL.WindowFlags。
 using WindowFlags = Line.Framework.IO.WindowFlags;
 using TedToolkit.Annotations.Const;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.Graphics.SDL3;
 
@@ -305,7 +306,7 @@ public static class SDL3Converter
             VertexFormat.UByte2Norm => GPUVertexElementFormat.Ubyte2Norm,
             VertexFormat.UByte4Norm => GPUVertexElementFormat.Ubyte4Norm,
 
-            _ => throw new ArgumentOutOfRangeException(nameof(format), format, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(format), Boxer.Box(format), null),
         };
     }
 
@@ -320,7 +321,7 @@ public static class SDL3Converter
             PrimitiveTopology.LineList => GPUPrimitiveType.LineList,
             PrimitiveTopology.LineStrip => GPUPrimitiveType.LineStrip,
             PrimitiveTopology.PointList => GPUPrimitiveType.PointList,
-            _ => throw new ArgumentOutOfRangeException(nameof(topology), topology, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(topology), Boxer.Box(topology), null),
         };
     }
 
@@ -372,7 +373,7 @@ public static class SDL3Converter
             BlendFactor.BlendConstant => GPUBlendFactor.ConstantColor,
             BlendFactor.InverseBlendConstant => GPUBlendFactor.OneMinusConstantColor,
             BlendFactor.SourceAlphaSaturate => GPUBlendFactor.SrcAlphaSaturate,
-            _ => throw new ArgumentOutOfRangeException(nameof(factor), factor, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(factor), Boxer.Box(factor), null),
         };
     }
 
@@ -385,7 +386,7 @@ public static class SDL3Converter
             BlendOperation.ReverseSubtract => GPUBlendOp.ReverseSubtract,
             BlendOperation.Min => GPUBlendOp.Min,
             BlendOperation.Max => GPUBlendOp.Max,
-            _ => throw new ArgumentOutOfRangeException(nameof(op), op, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(op), Boxer.Box(op), null),
         };
     }
 
@@ -451,7 +452,7 @@ public static class SDL3Converter
             SamplerAddressMode.Clamp => GPUSamplerAddressMode.ClampToEdge,
             // SDL3 的 Border 需要额外的 border color 支持，这里退化为 Clamp
             SamplerAddressMode.Border => GPUSamplerAddressMode.ClampToEdge,
-            _ => throw new ArgumentOutOfRangeException(nameof(m), m, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(m), Boxer.Box(m), null),
         };
     }
 
@@ -490,7 +491,7 @@ public static class SDL3Converter
             CompareFunction.NotEqual => GPUCompareOp.NotEqual,
             CompareFunction.GreaterOrEqual => GPUCompareOp.GreaterOrEqual,
             CompareFunction.Always => GPUCompareOp.Always,
-            _ => throw new ArgumentOutOfRangeException(nameof(f), f, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(f), Boxer.Box(f), null),
         };
     }
 
@@ -514,7 +515,7 @@ public static class SDL3Converter
             StencilOperation.Invert => GPUStencilOp.Invert,
             StencilOperation.IncrementAndWrap => GPUStencilOp.IncrementAndWrap,
             StencilOperation.DecrementAndWrap => GPUStencilOp.DecrementAndWrap,
-            _ => throw new ArgumentOutOfRangeException(nameof(op), op, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(op), Boxer.Box(op), null),
         };
     }
 
@@ -583,7 +584,7 @@ public static class SDL3Converter
             TextureType.Texture3D => GPUTextureType.TextureType3D,
             TextureType.TextureCube => GPUTextureType.TextureTypeCube,
             TextureType.TextureCubeArray => GPUTextureType.TextureTypeCubeArray,
-            _ => throw new ArgumentOutOfRangeException(nameof(t), t, null),
+            _ => throw new ArgumentOutOfRangeException(nameof(t), Boxer.Box(t), null),
         };
     }
 

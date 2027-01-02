@@ -275,7 +275,15 @@ public static class RichTextParser
         if (value.Length == 3)
         {
             // #RGB 缩写
-            string expanded = string.Concat(value[0], value[0], value[1], value[1], value[2], value[2]);
+            string expanded = string.Create(6, value, static (span, v) =>
+            {
+                span[0] = v[0];
+                span[1] = v[0];
+                span[2] = v[1];
+                span[3] = v[1];
+                span[4] = v[2];
+                span[5] = v[2];
+            });
             value = expanded;
         }
         if (value.Length is not (6 or 8))

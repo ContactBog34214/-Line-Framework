@@ -38,3 +38,6 @@ dotnet_diagnostic.TAC305.severity = warning
 dotnet_diagnostic.TAC306.severity = warning
 dotnet_diagnostic.TAC307.severity = warning
 dotnet_diagnostic.TAC308.severity = warning
+
+# Boxing 隐式装箱诊断：有意装箱用 Boxer.Box 显式标出，可避免的装箱直接改代码。
+dotnet_diagnostic.TAB201.severity = warning

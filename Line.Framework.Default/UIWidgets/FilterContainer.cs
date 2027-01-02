@@ -5,6 +5,7 @@ using Line.Framework.Graphics;
 using Line.Framework.Graphics.Filters;
 using Line.Framework.Types;
 using Line.Framework.UI;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Default.UIWidgets;
 
@@ -322,7 +323,7 @@ public class FilterContainer : UIContainer
         pipeline = device.ResourceFactory.CreatePipeline(
             new()
             {
-                Mode = new GraphicsDescription
+                Mode = Boxer.Box<PipelineCreateInfo.IExtraCreateInfo, GraphicsDescription>(new GraphicsDescription
                 {
                     RasterizerState = new()
                     {
@@ -336,7 +337,7 @@ public class FilterContainer : UIContainer
                     ShaderSet = new() { VertexLayouts = [vertexLayout], Shaders = [vertexShader, fragmentShader] },
                     Outputs = contentTarget.OutputFormat,
                     BlendState = BlendStateDescription.SingleAlphaBlend,
-                },
+                }),
                 ResourceLayouts = [quadLayout],
             }
         );

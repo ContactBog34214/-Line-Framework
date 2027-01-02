@@ -92,19 +92,19 @@ public sealed class VeldridTexture : ITexture
         if (x < 0 || y < 0 || z < 0)
             throw new ArgumentOutOfRangeException(
                 "Position",
-                $"{(x < 0 ? x : "OK")},{(y < 0 ? y : "OK")},{(z < 0 ? z : "OK")}"
+                $"{(x < 0 ? x.ToString() : "OK")},{(y < 0 ? y.ToString() : "OK")},{(z < 0 ? z.ToString() : "OK")}"
             );
         if (r.x > mipW || r.y > mipH || r.z > mipD)
             throw new ArgumentOutOfRangeException(
                 "TextureSize",
-                $"{(r.x > mipW ? r.x : "OK")},{(r.y > mipH ? r.y : "OK")},"
-                    + $"{(r.z > mipD ? r.z : "OK")} exceeds mip{mipLevel} "
+                $"{(r.x > mipW ? r.x.ToString() : "OK")},{(r.y > mipH ? r.y.ToString() : "OK")},"
+                    + $"{(r.z > mipD ? r.z.ToString() : "OK")} exceeds mip{mipLevel} "
                     + $"{mipW}x{mipH}x{mipD}"
             );
         if (textureSize.w <= 0 || textureSize.h <= 0 || textureSize.d <= 0)
             throw new ArgumentOutOfRangeException(
                 "TextureSize",
-                $"{(textureSize.w <= 0 ? textureSize.w : "OK")},{(textureSize.h <= 0 ? textureSize.h : "OK")},{(textureSize.d <= 0 ? textureSize.d : "OK")}"
+                $"{(textureSize.w <= 0 ? textureSize.w.ToString() : "OK")},{(textureSize.h <= 0 ? textureSize.h.ToString() : "OK")},{(textureSize.d <= 0 ? textureSize.d.ToString() : "OK")}"
             );
 
         ulong size = Format.GetByteSize(
@@ -160,7 +160,7 @@ public sealed class VeldridTexture : ITexture
         if (x < 0 || y < 0 || z < 0)
             throw new ArgumentOutOfRangeException(
                 "Position",
-                $"{(x < 0 ? x : "OK")},{(y < 0 ? y : "OK")},{(z < 0 ? z : "OK")}"
+                $"{(x < 0 ? x.ToString() : "OK")},{(y < 0 ? y.ToString() : "OK")},{(z < 0 ? z.ToString() : "OK")}"
             );
         if (x + size.w > mipW || y + size.h > mipH || z + size.d > mipD)
             throw new ArgumentOutOfRangeException(

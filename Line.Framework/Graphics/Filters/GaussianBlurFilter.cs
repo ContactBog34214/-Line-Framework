@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using TedToolkit.Annotations.Boxing;
 
 namespace Line.Framework.Graphics.Filters;
 
@@ -329,7 +330,7 @@ public sealed class GaussianBlurFilter : ITextureFilter
         pipeline = device.ResourceFactory.CreatePipeline(
             new()
             {
-                Mode = new GraphicsDescription
+                Mode = Boxer.Box<PipelineCreateInfo.IExtraCreateInfo, GraphicsDescription>(new GraphicsDescription
                 {
                     RasterizerState = new()
                     {
@@ -342,7 +343,7 @@ public sealed class GaussianBlurFilter : ITextureFilter
                     ShaderSet = new() { VertexLayouts = [vertexLayout], Shaders = [vertexShader, fragmentShader] },
                     Outputs = rtA.OutputFormat,
                     BlendState = BlendStateDescription.SingleOverrideBlend,
-                },
+                }),
                 ResourceLayouts = [textureLayout, uniformLayout],
             }
         );
