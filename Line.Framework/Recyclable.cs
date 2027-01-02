@@ -34,7 +34,6 @@ public static class Recyclable
         if (!exist) ObjectPool.TryAdd(type, pool);
         return result;
     }
-    [return: Owned(ReleasedBy = nameof(Free))]
     public static T Get<T>() where T : class, IRecyclable
     {
         Type type = typeof(T);
@@ -49,6 +48,8 @@ public static class Recyclable
     }
     public static void Free<T>([Release] this T obj) where T : class, IRecyclable
     {
+        if (obj is null)
+            return;
         Type type = typeof(T);
         bool exist = FindPool<T>(true, out var pool);
         pool ??= [];
@@ -92,7 +93,6 @@ public static class Recyclable<T> where T : class, IRecyclable, new()
         if (reset) result.Reset();
         return result;
     }
-    [return: Owned(ReleasedBy = nameof(Free))]
     public static T Get(bool reset = false)
     {
         if (!Enabled) return default;
@@ -103,6 +103,8 @@ public static class Recyclable<T> where T : class, IRecyclable, new()
     }
     public static void Free([Release] T obj)
     {
+        if (obj is null)
+            return;
         if (!Enabled) return;
         if (Limit != null)
         {
