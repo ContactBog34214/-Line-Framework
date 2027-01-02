@@ -27,7 +27,7 @@
     <PackageReference Include="SDL3-CS.Windows" Version="3.4.16" />
     <PackageReference Include="TedToolkit.Annotations.Const" Version="2026.12.29" PrivateAssets="all" />
     <PackageReference Include="TedToolkit.Annotations.Lifetime" Version="2026.12.29" PrivateAssets="all" />
-    <PackageReference Include="TedToolkit.Annotations.Boxing" Version="2026.12.29" PrivateAssets="analyzers;build" />
+    <PackageReference Include="TedToolkit.Annotations.Boxing" Version="2026.12.29" />
     <PackageReference Include="Veldrid" Version="4.9.0" />
     <PackageReference Include="Veldrid.SPIRV" Version="1.0.15" />
 

@@ -10,6 +10,7 @@ using Line.Framework.Graphics;
 using Line.Framework.IO;
 using Line.Framework.IO.Events;
 using SDL3;
+using TedToolkit.Annotations.Boxing;
 
 namespace LineFramework.GraphicsTest;
 
@@ -560,7 +561,7 @@ void main()
         };
 
         using var pipeline = dev.ResourceFactory.CreatePipeline(
-            new() { Mode = description, ResourceLayouts = [] }
+            new() { Mode = Boxer.Box<PipelineCreateInfo.IExtraCreateInfo, GraphicsDescription>(description), ResourceLayouts = [] }
         );
 
         // ---- 立方体几何 ---------------------------------------------------
@@ -1063,7 +1064,7 @@ void main()
         using var pipeline = dev.ResourceFactory.CreatePipeline(
             new()
             {
-                Mode = new GraphicsDescription
+                Mode = Boxer.Box<PipelineCreateInfo.IExtraCreateInfo, GraphicsDescription>(new GraphicsDescription
                 {
                     RasterizerState = new()
                     {
@@ -1087,7 +1088,7 @@ void main()
                         ? DepthStencilStateDescription.DepthOnlyLessEqual
                         : DepthStencilStateDescription.Disabled,
                     FlipY = true,
-                },
+                }),
                 ResourceLayouts = [uboLayout],
             }
         );
@@ -1514,7 +1515,7 @@ void main()
         using var cubePipeline = dev.ResourceFactory.CreatePipeline(
             new()
             {
-                Mode = new GraphicsDescription
+                Mode = Boxer.Box<PipelineCreateInfo.IExtraCreateInfo, GraphicsDescription>(new GraphicsDescription
                 {
                     RasterizerState = new()
                     {
@@ -1535,7 +1536,7 @@ void main()
                         ? DepthStencilStateDescription.DepthOnlyLessEqual
                         : DepthStencilStateDescription.Disabled,
                     FlipY = true,
-                },
+                }),
                 ResourceLayouts = [uboLayout],
             }
         );
@@ -1623,7 +1624,7 @@ void main()
         using var quadPipeline = dev.ResourceFactory.CreatePipeline(
             new()
             {
-                Mode = new GraphicsDescription
+                Mode = Boxer.Box<PipelineCreateInfo.IExtraCreateInfo, GraphicsDescription>(new GraphicsDescription
                 {
                     RasterizerState = new()
                     {
@@ -1639,7 +1640,7 @@ void main()
                     Outputs = chain.RenderTarget.OutputFormat,
                     DepthStencilState = DepthStencilStateDescription.Disabled,
                     FlipY = true,
-                },
+                }),
                 ResourceLayouts = [quadTexLayout],
             }
         );
