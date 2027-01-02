@@ -1,4 +1,5 @@
 using Line.Framework.Audio;
+using TedToolkit.Annotations.Lifetime;
 
 namespace Line.Framework.Audio;
 
@@ -17,6 +18,7 @@ namespace Line.Framework.Audio;
 public interface IAudioInput : IDisposable, IVariableVolume
 {
     /// <summary>所属音频系统。</summary>
+    [return: Borrow]
     IAudioSystem System { get; }
 
     /// <summary>输入设备描述。</summary>
@@ -66,6 +68,7 @@ public interface IAudioInput : IDisposable, IVariableVolume
     Stream OpenStream();
 
     /// <summary>输入插件链（按挂载顺序处理捕获到的帧）。</summary>
+    [return: Borrow]
     IReadOnlyList<IAudioPlugin> Plugins { get; }
 
     /// <summary>挂一个插件。</summary>

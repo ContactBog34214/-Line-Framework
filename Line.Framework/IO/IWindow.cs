@@ -1,6 +1,7 @@
 using System.Numerics;
 using Line.Framework.Graphics;
 using Line.Framework.Types;
+using TedToolkit.Annotations.Lifetime;
 
 namespace Line.Framework.IO;
 
@@ -176,7 +177,7 @@ public interface IWindow : IDisposable, IName
     /// </summary>
     /// <param name="iconStream">LTX v1 格式的图标数据。</param>
     /// <param name="closeStream">处理完后是否关闭流。</param>
-    void SetIcon(Stream iconStream, bool closeStream = false);
+    void SetIcon([Owned(nameof(closeStream), true)] Stream iconStream, bool closeStream = false);
 
     /// <summary>
     /// 立即抓取 / 释放鼠标（不改 <see cref="WindowAttributes.RelativeMouse"/>）。

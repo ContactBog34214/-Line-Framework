@@ -1,4 +1,5 @@
 using Line.Framework.Types;
+using TedToolkit.Annotations.Lifetime;
 
 namespace Line.Framework.Graphics;
 
@@ -40,6 +41,7 @@ public interface IGraphicsDevice : IDisposable, IName
     /// <summary>
     /// 本设备的资源工厂：创建纹理、缓冲、管线、交换链等。
     /// </summary>
+    [return: Borrow]
     IResourceFactory ResourceFactory { get; }
 
     /// <summary>
@@ -74,5 +76,6 @@ public interface IGraphicsDevice : IDisposable, IName
     /// 而不是先尝试创建再捕获 <see cref="NotSupportedException"/>。
     /// </para>
     /// </summary>
+    [return: Borrow]
     IGraphicsCapabilities Capabilities { get; }
 }

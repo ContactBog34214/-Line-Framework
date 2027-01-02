@@ -20,6 +20,7 @@ namespace Line.Framework.Video;
 public interface IVideo : IDisposable
 {
     /// <summary>所属通道。</summary>
+    [return: Borrow]
     IVideoChannel Channel { get; }
 
     /// <summary>元数据。</summary>

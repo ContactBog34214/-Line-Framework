@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Lifetime;
+
 namespace Line.Framework.Audio;
 
 /// <summary>
@@ -96,5 +98,6 @@ public abstract class AudioPlugin : IAudioPlugin
     }
 
     /// <summary>子类释放后端/自有资源的钩子。</summary>
+    [Release]
     protected virtual void OnDispose() { }
 }

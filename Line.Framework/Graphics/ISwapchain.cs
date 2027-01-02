@@ -1,4 +1,5 @@
 using Line.Framework.Types;
+using TedToolkit.Annotations.Lifetime;
 
 namespace Line.Framework.Graphics;
 
@@ -36,6 +37,7 @@ public interface ISwapchain : IDisposable, IName
     /// Veldrid 在 Resize 后会换一个新的底层实例。
     /// </para>
     /// </summary>
+    [return: Borrow]
     IRenderTarget RenderTarget { get; }
 
     /// <summary>呈现当前帧。SDL3 下是空操作（提交即呈现）。</summary>
