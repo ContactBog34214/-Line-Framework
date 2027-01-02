@@ -30,3 +30,13 @@
 
 - 新增注解处要求零 `TAC*` 诊断；`TAC303` 建议补契约时按建议补上。
 - 构建：`dotnet build LineFramework.sln`，目前 Const 相关 0 warning。
+
+## Assertions：断言支撑的前置条件
+
+- 引入 `TedToolkit.Assertions` 与 `TedToolkit.Annotations.Assertions`；在 Core 中定义框架自有断言项：
+  `BeNonEmptyFlags`、`BeWritableStream`、`BeSeekableStream`、`BePositiveVideoFormat`、`BeNonEmptyString`。
+- 方法参数用生成的前置条件属性声明约束（如 `[BeWritableStreamPrecondition(exceptionType: typeof(ArgumentException))]`），
+  方法体内用同一断言强制执行（`inner.Must().BeWritableStream();`），并同步补齐 XML `<exception>` 文档。
+- 只用于原本就抛 `ArgumentException` 的边界，避免改变既有异常类型契约。
+- `Line.Framework.Default` 复用 Core 生成的属性类型，因此在 Default 的构建目标中移除了重复的
+  `TedToolkit.Annotations.Assertions.Analyzer`（避免 CS0436 重复生成）。

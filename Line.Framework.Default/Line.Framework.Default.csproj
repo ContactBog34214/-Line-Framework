@@ -27,6 +27,8 @@
     <PackageReference Include="SDL3-CS.Windows" Version="3.4.16" />
     <PackageReference Include="TedToolkit.Annotations.Const" Version="2026.12.29" PrivateAssets="all" />
     <PackageReference Include="TedToolkit.Annotations.Lifetime" Version="2026.12.29" PrivateAssets="all" />
+    <PackageReference Include="TedToolkit.Assertions" Version="2026.12.31" PrivateAssets="analyzers;build" ExcludeAssets="analyzers" />
+    <PackageReference Include="TedToolkit.Annotations.Assertions" Version="2026.12.29" PrivateAssets="analyzers;build" ExcludeAssets="analyzers" />
     <PackageReference Include="Veldrid" Version="4.9.0" />
     <PackageReference Include="Veldrid.SPIRV" Version="1.0.15" />
 
@@ -153,4 +155,14 @@
   <ItemGroup>
     <None Include="../readme.md" Pack="true" PackagePath="\" Link="readme.md" />
   </ItemGroup>
+  <!--
+    Assertions 的 Precondition 属性生成器只在 Core（Line.Framework）运行一次，
+    Default 直接复用 Core 程序集里生成的属性类型；这里移除重复的分析器，避免 CS0436。
+  -->
+  <Target Name="RemoveAssertionsPreconditionGenerator" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <Analyzer Remove="@(Analyzer)" Condition="'%(Filename)' == 'TedToolkit.Annotations.Assertions.Analyzer'" />
+    </ItemGroup>
+  </Target>
+
 </Project>

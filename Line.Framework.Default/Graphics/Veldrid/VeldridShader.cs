@@ -1,6 +1,8 @@
 using Line.Framework.Graphics;
 using Veldrid;
 using Veldrid.SPIRV;
+using TedToolkit.Annotations.Documentations;
+using TedToolkit.Assertions;
 
 namespace Line.Framework.Default.Graphics.Veldrid;
 
@@ -101,11 +103,13 @@ public static partial class VeldridConverter
         };
     }
 
-    public static global::Veldrid.ShaderStages ConvertShaderStages(ShaderStage stages)
+    /// <exception cref="ArgumentException"><paramref name="stages"/> 为空或包含不支持阶段。</exception>
+    public static global::Veldrid.ShaderStages ConvertShaderStages(
+        [BeNonEmptyFlagsPrecondition(exceptionType: typeof(ArgumentException))] ShaderStage stages
+    )
     {
+        stages.Must().BeNonEmptyFlags();
         const ShaderStage Known = ShaderStage.Vertex | ShaderStage.Fragment;
-        if (stages == ShaderStage.None)
-            throw new ArgumentException("Shader stage set must not be empty.", nameof(stages));
         if ((stages & ~Known) != 0)
             throw new ArgumentOutOfRangeException(
                 nameof(stages),
