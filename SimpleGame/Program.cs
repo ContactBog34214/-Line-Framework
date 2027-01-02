@@ -1750,14 +1750,28 @@ void main()
                 VideoId = "test-video",
                 AutoPlay = !string.IsNullOrEmpty(videoArg),
                 BackgroundColor = new DynamicValue<RgbaFloat>(new RgbaFloat(0f, 0f, 0f, 1f)),
+                Position = new Coord2(Vector2.Zero, Vector2.Zero),
+                Size = new Coord2(Vector2.Zero, Vector2.One),
+                TouchMode = TouchMode.None,
+            };
+
+            // 给视频框套一层 FilterContainer（内容变了才重画成材质，再走滤镜管线），
+            // 先上一个强度 3 的高斯模糊测试。
+            var videoBlur = new GaussianBlurFilter(3);
+            var videoFilters = new FilterContainer(
+                gpuModule.Device,
+                rendererModule.ResourceLayout,
+                rendererModule.DefaultResourceSet
+            )
+            {
+                Name = "VideoFilters",
                 Position = new Coord2(new Vector2(10, 10), Vector2.Zero),
                 Size = new Coord2(new Vector2(400, 225), Vector2.Zero),
                 TouchMode = TouchMode.None,
+                Children = [videoPlayer],
             };
-            // 给视频框套个滤镜容器：先上一个强度 3 的盒式模糊测试
-            var videoBlur = new BoxBlurFilter(3);
-            videoPlayer.Filters.Add(videoBlur);
-            videoPanel.AddChild(videoPlayer);
+            videoFilters.Filters.Add(videoBlur);
+            videoPanel.AddChild(videoFilters);
 
             var videoStateText = new UIText()
             {
@@ -1884,7 +1898,7 @@ void main()
                 330,
                 () =>
                 {
-                    // 开关滤镜：Enabled = false 时 FilterContainer 跳过它（零开销）
+                    // 开关滤镜：Enabled = false 时管线直通（不跑 GPU、不占输出纹理）
                     videoBlur.Enabled = !videoBlur.Enabled;
                 },
                 y: 358
