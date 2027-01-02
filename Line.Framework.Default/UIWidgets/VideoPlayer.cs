@@ -96,6 +96,9 @@ public class VideoPlayer : UIContainer
     private bool _audioStarting;
     private bool _audioWarned;
 
+    /// <summary>音频正在后台启动时，又有定位请求来了：等启动完按这个时间再接一遍（别把定位吞掉）。</summary>
+    private TimeSpan? _pendingAudioSeek;
+
     /// <summary>当前这轮音频是否已经自然放完（0/1）。放完后再调 Play 会把流「从头重播」，所以要先挡住。</summary>
     private int _audioEnded;
 
@@ -276,14 +279,18 @@ public class VideoPlayer : UIContainer
         if (_video.State == VideoPlayerState.Ended)
             _video.Pause();
 
+        // 时钟先挪过去：就算音频正在后台启动（这次重接会被延后），画面也立刻跟着跳
+        _clock.ToTimer(position);
+
         var ctx = AudioEnabled && selected != null && channel != null && channel.HasAudio
             ? ResolveAudioContext()
             : null;
 
         if (ctx != null && ctx.Available && ReferenceEquals(audioCtx, ctx))
         {
-            // 挂着音频：按目标时间把全部音轨的流重开一遍（PCM 流不可定位），时钟由 StartAudio 挪过去
-            StartAudio(ctx, channel, position, SnapshotAudios());
+            // 挂着音频：按目标时间把全部音轨的流重开一遍（PCM 流不可定位）。
+            // 正在启动中则由 StartAudio 记下目标、启动完成后按它重接（不吞定位）。
+            StartAudio(ctx, channel, position, SnapshotAudios(), pendingIfBusy: true);
         }
         else
         {
@@ -796,14 +803,22 @@ public class VideoPlayer : UIContainer
         IAudioPlaybackContext ctx,
         IVideoChannel channel,
         TimeSpan start,
-        List<TrackAudio> oldAudios
+        List<TrackAudio> oldAudios,
+        bool pendingIfBusy = false
     )
     {
         lock (_audioGate)
         {
             if (_audioStarting)
+            {
+                // 正在启动时又来了定位（Seek）：记下目标，启动完成后按它再接一遍，
+                // 不然这次定位既没改画面也没改音频（被静默吞掉）。
+                if (pendingIfBusy)
+                    _pendingAudioSeek = start;
                 return;
+            }
             _audioStarting = true;
+            _pendingAudioSeek = null;
             Volatile.Write(ref _audioEnded, 0);
             _trackAudios.Clear();
             _selectedAudio = null;
@@ -868,6 +883,7 @@ public class VideoPlayer : UIContainer
 
             TrackAudio selected;
             bool stale;
+            TimeSpan? reseat = null;
             lock (_audioGate)
             {
                 stale = !ReferenceEquals(_video, video) || _video == null;
@@ -883,10 +899,18 @@ public class VideoPlayer : UIContainer
                     _selectedAudio = selected;
                     _audioContext = ctx;
                     _audioBase = start;
+
+                    // 启动期间又来了定位请求：这批刚建好的流起点是旧的，按最新目标重接
+                    if (_pendingAudioSeek.HasValue)
+                    {
+                        reseat = _pendingAudioSeek;
+                        _pendingAudioSeek = null;
+                    }
                 }
                 else
                 {
                     selected = null;
+                    _pendingAudioSeek = null;
                 }
                 _audioStarting = false;
             }
@@ -896,6 +920,13 @@ public class VideoPlayer : UIContainer
                 // 实例已经换了/释放了、或者这条视频没起来音轨：刚建的直接还回去
                 foreach (var t in created)
                     t.StopAndDispose();
+                return;
+            }
+
+            if (reseat.HasValue)
+            {
+                // 按最新目标重接（旧的这批当作 oldAudios 一起收掉）；时钟已经由 Seek 挪过去了
+                StartAudio(ctx, channel, reseat.Value, created);
                 return;
             }
 
@@ -972,6 +1003,7 @@ public class VideoPlayer : UIContainer
             _selectedAudio = null;
             _audioContext = null;
             _audioBase = default;
+            _pendingAudioSeek = null;
         }
         if (audios.Count == 0)
             return;

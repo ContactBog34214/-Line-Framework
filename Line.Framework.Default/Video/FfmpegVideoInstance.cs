@@ -20,6 +20,12 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
 
     private readonly string path;
 
+    /// <summary>子进程字段的互斥：worker 线程启动子进程，Dispose 会从别的线程打断（杀进程）。</summary>
+    private readonly object procGate = new();
+
+    /// <summary>已请求释放（Dispose）：之后 worker 不许再拉起新的子进程。</summary>
+    private bool stopping;
+
     private Process process;
     private Stream stdout;
     private BlockingCollection<double> stderrTimestamps;
@@ -158,14 +164,32 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
 
     /// <summary>
     /// Dispose 时从别的线程打断阻塞读：直接杀掉子进程让 stdout.Read 返回。
-    /// <see cref="KillProcess"/> 自己把字段清空 + 捕获所有异常，可重复调用。
+    /// 同时置 <see cref="stopping"/>：worker 正在启动的进程会被它拦下（不会再起新的）。
     /// </summary>
-    protected override void InterruptCore() => KillProcess();
+    protected override void InterruptCore()
+    {
+        lock (procGate)
+        {
+            stopping = true;
+            KillProcessLocked();
+        }
+    }
 
     private void StartProcess(TimeSpan seekTo)
     {
-        KillProcess();
+        // 整个「拉起子进程 + 发布字段」都在锁里：否则 Dispose 的 KillProcess 可能正好插在
+        // Process.Start 之后、stdout 赋值之前把字段置空（NRE），或者在它之后又起一个新进程。
+        lock (procGate)
+        {
+            if (stopping)
+                return;
+            KillProcessLocked();
+            StartProcessLocked(seekTo);
+        }
+    }
 
+    private void StartProcessLocked(TimeSpan seekTo)
+    {
         string exe = FfmpegTools.Require("ffmpeg");
         var sb = new System.Text.StringBuilder();
         // showinfo 把每一输出帧的真实 PTS 打到 stderr（-copyts 保留源时间轴），
@@ -185,20 +209,43 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+        Process proc;
         try
         {
-            process = Process.Start(psi) ?? throw FfmpegTools.MissingTool("ffmpeg");
+            proc = Process.Start(psi) ?? throw FfmpegTools.MissingTool("ffmpeg");
         }
         catch (Exception ex) when (ex is not NotSupportedException)
         {
             throw FfmpegTools.MissingTool("ffmpeg", ex);
         }
-        stdout = process.StandardOutput.BaseStream;
+
+        Stream outStream;
+        try
+        {
+            outStream = proc.StandardOutput.BaseStream;
+        }
+        catch
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            try { proc.Dispose(); } catch { }
+            throw;
+        }
+
+        if (stopping)
+        {
+            // 起进程的过程中被 Dispose 了：立刻还回去，不留子进程
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            try { outStream.Dispose(); } catch { }
+            try { proc.Dispose(); } catch { }
+            return;
+        }
+
+        process = proc;
+        stdout = outStream;
         seekStartFrame = Info.Format.TimeToIndex(seekTo);
         decodedIndex = 0;
         var queue = new BlockingCollection<double>(new ConcurrentQueue<double>());
         stderrTimestamps = queue;
-        var proc = process;
         // 后台排空 stderr（showinfo 帧时间戳 + 错误信息），避免管道写满卡住子进程。
         // 这个泵比方法活得久是故意的（它跟着子进程走到 EOF），queue 的生命周期由本类管理，
         // 所以这里关掉 TAL010。
@@ -249,6 +296,12 @@ public sealed class FfmpegVideoInstance : VideoInstanceBase
     }
 
     private void KillProcess()
+    {
+        lock (procGate)
+            KillProcessLocked();
+    }
+
+    private void KillProcessLocked()
     {
         var proc = process;
         if (proc == null)

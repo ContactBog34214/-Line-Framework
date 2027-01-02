@@ -115,21 +115,37 @@ public sealed class AudioPlaybackContext : IAudioPlaybackContext
 
             // 固定 48kHz 立体声：避免默认 192kHz 的高混音开销；多输出要求各设备格式一致
             var opened = new List<IAudioDevice>(ids.Length);
-            foreach (var id in ids)
+            IAudioOutput newOutput = null;
+            IAudioGroup newGroup = null;
+            try
             {
-                opened.Add(
-                    system.CreateDevice(
-                        new AudioDeviceCreateInfo
-                        {
-                            DeviceId = id,
-                            Channels = 2,
-                            SampleRate = 48000,
-                        }
-                    )
-                );
+                foreach (var id in ids)
+                {
+                    opened.Add(
+                        system.CreateDevice(
+                            new AudioDeviceCreateInfo
+                            {
+                                DeviceId = id,
+                                Channels = 2,
+                                SampleRate = 48000,
+                            }
+                        )
+                    );
+                }
+                newOutput = system.CreateOutput(opened.ToArray());
+                newGroup = newOutput.CreateGroup();
             }
-            var newOutput = system.CreateOutput(opened.ToArray());
-            var newGroup = newOutput.CreateGroup();
+            catch
+            {
+                // 部分创建失败：局部已经建好的东西还没写进字段，必须在这里自己还回去
+                try { newGroup?.Dispose(); } catch { }
+                try { newOutput?.Dispose(); } catch { }
+                foreach (var d in opened)
+                {
+                    try { d?.Dispose(); } catch { }
+                }
+                throw;
+            }
 
             var stale = false;
             lock (gate)
@@ -180,22 +196,53 @@ public sealed class AudioPlaybackContext : IAudioPlaybackContext
         }
     }
 
-    /// <summary>释放全部（幂等）。Group / Output 由自己创建，所以自己释放；设备也是。</summary>
-    public void Dispose()
+    private Task cleanupTask;
+
+    /// <summary>
+    /// 释放全部（幂等）。Group / Output 由自己创建，所以自己释放；设备也是。
+    /// <para>
+    /// 关设备可能阻塞（<c>ma_device_uninit</c>），所以清理丢到线程池，不卡调用方
+    /// （渲染 / 更新线程）；需要「清理完再干别的」的调用方用 <see cref="DisposeAsync"/> 等它。
+    /// </para>
+    /// </summary>
+    public void Dispose() => _ = DisposeAsync();
+
+    /// <summary>
+    /// 释放全部并返回「清理完成」的任务（幂等）：等在途的 <see cref="EnsureStartedAsync"/> 结束
+    /// （它可能正在建设备）→ 再释放设备/输出/组。
+    /// <para>
+    /// 给 <c>AudioModule</c> 用：它要等设备/输出/组都释放完才能销毁底层的 <see cref="IAudioSystem"/>
+    /// （反过来会 use-after-free）。
+    /// </para>
+    /// </summary>
+    public Task DisposeAsync()
     {
+        Task start;
         lock (gate)
         {
             if (disposed)
-                return;
+                return cleanupTask ?? Task.CompletedTask;
             disposed = true;
             available = false;
+            start = starting;
+            cleanupTask = Task.Run(async () =>
+            {
+                if (start != null)
+                {
+                    try
+                    {
+                        await start.ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // 启动本身失败不影响清理
+                    }
+                }
+                lock (gate)
+                    Cleanup();
+            });
+            return cleanupTask;
         }
-        // 关设备也可能阻塞（ma_device_uninit）：丢到线程池，别卡调用方（渲染 / 更新线程）
-        Task.Run(() =>
-        {
-            lock (gate)
-                Cleanup();
-        });
     }
 
     private void Cleanup()

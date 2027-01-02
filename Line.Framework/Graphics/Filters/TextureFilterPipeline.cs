@@ -188,13 +188,30 @@ public sealed class TextureFilterPipeline : IDisposable
     /// <summary>每次滤镜产出新纹理时用的内容版本（单调递增，全局即可）。</summary>
     private long versionCounter;
 
-    /// <summary>本管线曾经产出/输出过的纹理（释放用；实现不拥有输入纹理）。</summary>
+    /// <summary>
+    /// 释放管线：<b>连同管线里的滤镜一起 Dispose</b>（滤镜自己持有 GPU 资源：离屏目标、着色器、管线…）。
+    /// <para>滤镜的 Dispose 应走设备的延迟释放（<c>DisposeWhenIdle</c>），别在 GPU 还在用的时候直接销毁。</para>
+    /// </summary>
     public void Dispose()
     {
+        ITextureFilter[] snapshot;
         lock (gate)
         {
+            snapshot = filters.ToArray();
             filters.Clear();
             caches = [];
+        }
+
+        foreach (var f in snapshot)
+        {
+            try
+            {
+                f.Dispose();
+            }
+            catch
+            {
+                // 单个滤镜释放失败不影响其余
+            }
         }
     }
 }

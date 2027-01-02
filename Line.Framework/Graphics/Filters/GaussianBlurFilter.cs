@@ -53,6 +53,9 @@ public sealed class GaussianBlurFilter : ITextureFilter
 
     private const int VertexStride = 8; // vec2 Position
 
+    /// <summary>上次用过的设备（Dispose 时用它做延迟释放；GPU 可能还在跑上一帧的模糊）。</summary>
+    private IGraphicsDevice device;
+
     private IResourceLayout textureLayout; // set 0：被采样的纹理
     private IResourceLayout uniformLayout; // set 1：模糊参数 UBO
     private IResourceLayout shaderHintLayout; // 合并：给 SDL3 创建着色器时统计资源用
@@ -85,6 +88,7 @@ public sealed class GaussianBlurFilter : ITextureFilter
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(input);
 
+        this.device = device;
         EnsurePipeline(device);
 
         if (rtA == null || width != input.Width || height != input.Height || format != input.Format)
@@ -374,26 +378,70 @@ public sealed class GaussianBlurFilter : ITextureFilter
             lastFence.Dispose();
             lastFence = null;
         }
-        // 这里拿不到 device：资源交给 GC 前由调用方（持有 device 的管线/容器）释放；
-        // 常规用法是随容器一起被设备延迟释放。
-        rtA?.Dispose();
-        rtB?.Dispose();
-        rtASampleSet?.Dispose();
-        cachedInputSet?.Dispose();
-        horizontalSet?.Dispose();
-        verticalSet?.Dispose();
-        horizontalUbo?.Dispose();
-        verticalUbo?.Dispose();
-        vertexBuffer?.Dispose();
-        commandList?.Dispose();
-        pipeline?.Dispose();
-        fragmentShader?.Dispose();
-        vertexShader?.Dispose();
-        textureLayout?.Dispose();
-        uniformLayout?.Dispose();
-        shaderHintLayout?.Dispose();
+
+        // 走设备的延迟释放：调用方（FilterContainer）释放时，上一帧的模糊可能还在 GPU 上跑。
+        Release(rtA);
+        Release(rtB);
+        Release(rtASampleSet);
+        Release(cachedInputSet);
+        Release(horizontalSet);
+        Release(verticalSet);
+        Release(horizontalUbo);
+        Release(verticalUbo);
+        Release(vertexBuffer);
+        Release(commandList);
+        Release(pipeline);
+        Release(fragmentShader);
+        Release(vertexShader);
+        Release(textureLayout);
+        Release(uniformLayout);
+        Release(shaderHintLayout);
+
         rtA = null;
         rtB = null;
+        rtASampleSet = null;
+        cachedInputSet = null;
+        cachedInput = null;
+        horizontalSet = null;
+        verticalSet = null;
+        horizontalUbo = null;
+        verticalUbo = null;
+        vertexBuffer = null;
+        commandList = null;
+        pipeline = null;
+        fragmentShader = null;
+        vertexShader = null;
+        textureLayout = null;
+        uniformLayout = null;
+        shaderHintLayout = null;
+        device = null;
+    }
+
+    private void Release(IDisposable resource)
+    {
+        if (resource == null)
+            return;
+        var dev = device;
+        if (dev != null)
+        {
+            try
+            {
+                dev.DisposeWhenIdle(resource);
+                return;
+            }
+            catch
+            {
+                // 落回直接释放
+            }
+        }
+        try
+        {
+            resource.Dispose();
+        }
+        catch
+        {
+            // 忽略
+        }
     }
 
     // ------------------------------------------------------------------ 着色器

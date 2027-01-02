@@ -33,6 +33,9 @@ namespace Line.Framework.Default.App.Modules.Audio
         /// <summary>自定义音频系统工厂；为 null 时用内置的 miniaudio 后端。</summary>
         public Func<IAudioSystem> CreateSystem { get; init; }
 
+        /// <summary>重建播放环境的串行锁：快速连点「换后端/换设备」时不能两个重建同时改字段。</summary>
+        private readonly object playbackGate = new();
+
         protected override void Init()
         {
             system = CreateSystem?.Invoke() ?? new MiniaudioAudioSystem();
@@ -55,39 +58,59 @@ namespace Line.Framework.Default.App.Modules.Audio
         /// <param name="deviceId">设备 ID（逗号分隔多输出）；null = 默认设备。</param>
         public IAudioPlaybackContext RebuildPlayback(Func<IAudioSystem> createSystem = null, string deviceId = null)
         {
-            var ui = UiModule();
-            if (ui != null && playback != null)
-                ui.UnbindContextValue<IAudioPlaybackContext>(playback);
+            // 串行化：两个并发重建会读到同一个旧环境并重复释放，或后一个覆盖前一个刚建的新环境
+            // （新环境连同它的设备/输出就泄漏了，UIContext 的绑定顺序也乱）。
+            lock (playbackGate)
+            {
+                var ui = UiModule();
+                if (ui != null && playback != null)
+                    ui.UnbindContextValue<IAudioPlaybackContext>(playback);
 
-            // 老环境 / 老系统（关设备可能阻塞）都在后台收掉，别堵调用方（可能是渲染线程）
-            var oldPlayback = playback;
-            var oldSystem = system;
-            oldPlayback?.Dispose();
-            if (oldSystem != null)
-                Task.Run(() =>
-                {
-                    try
+                // 老环境 / 老系统（关设备可能阻塞）都在后台收掉，别堵调用方（可能是渲染线程）。
+                // 顺序要紧：先等「老环境的设备/输出/组」清理完，再销毁老系统
+                // （反了就是拿已经没了的系统去释放设备 → use-after-free）。
+                var oldPlayback = playback;
+                var oldSystem = system;
+                var cleanup = (oldPlayback as AudioPlaybackContext)?.DisposeAsync();
+                if (oldPlayback != null && cleanup == null)
+                    oldPlayback.Dispose();
+                if (oldSystem != null)
+                    Task.Run(async () =>
                     {
-                        oldSystem.Dispose();
-                    }
-                    catch
-                    {
-                        // 释放失败不影响新环境
-                    }
-                });
+                        if (cleanup != null)
+                        {
+                            try
+                            {
+                                await cleanup.ConfigureAwait(false);
+                            }
+                            catch
+                            {
+                                // 清理失败也继续销毁系统
+                            }
+                        }
+                        try
+                        {
+                            oldSystem.Dispose();
+                        }
+                        catch
+                        {
+                            // 释放失败不影响新环境
+                        }
+                    });
 
-            system = (createSystem ?? CreateSystem)?.Invoke() ?? new MiniaudioAudioSystem();
-            playback = new AudioPlaybackContext(system, deviceId);
+                system = (createSystem ?? CreateSystem)?.Invoke() ?? new MiniaudioAudioSystem();
+                playback = new AudioPlaybackContext(system, deviceId);
 
-            // 新环境的设备同样在后台开（调用方按帧轮询 Available）
-            _ = playback.EnsureStartedAsync();
+                // 新环境的设备同样在后台开（调用方按帧轮询 Available）
+                _ = playback.EnsureStartedAsync();
 
-            TryRegisterResourceType();
+                TryRegisterResourceType();
 
-            if (ui != null)
-                ui.BindContextValue<IAudioPlaybackContext>(playback);
+                if (ui != null)
+                    ui.BindContextValue<IAudioPlaybackContext>(playback);
 
-            return playback;
+                return playback;
+            }
         }
 
         private Line.Framework.Default.App.Modules.UI.UIModule UiModule() =>
@@ -141,12 +164,40 @@ namespace Line.Framework.Default.App.Modules.Audio
                 res.Resource.DisposeType("Audio");
             }
 
-            UiModule()?.UnbindContextValue<IAudioPlaybackContext>(playback);
+            // 和 RebuildPlayback 串行：拆除期间不能有重建在改字段。
+            // 顺序同重建：先等环境（设备/输出/组）清理完，再销毁系统。
+            lock (playbackGate)
+            {
+                UiModule()?.UnbindContextValue<IAudioPlaybackContext>(playback);
 
-            playback?.Dispose();
-            playback = null;
-            system?.Dispose();
-            system = null;
+                var oldPlayback = playback;
+                var oldSystem = system;
+                playback = null;
+                system = null;
+
+                var cleanup = (oldPlayback as AudioPlaybackContext)?.DisposeAsync();
+                if (oldPlayback != null && cleanup == null)
+                    oldPlayback.Dispose();
+                if (cleanup != null)
+                {
+                    try
+                    {
+                        cleanup.Wait(2000);
+                    }
+                    catch
+                    {
+                        // 清理超时/失败也继续销毁系统
+                    }
+                }
+                try
+                {
+                    oldSystem?.Dispose();
+                }
+                catch
+                {
+                    // 退出路径：释放异常忽略
+                }
+            }
         }
     }
 }
