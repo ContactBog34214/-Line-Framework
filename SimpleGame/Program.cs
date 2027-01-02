@@ -1808,14 +1808,13 @@ void main()
                     if (v == null)
                         return;
                     if (v.State == VideoPlayerState.Playing)
-                        v.Pause();
-                    else if (v.State == VideoPlayerState.Ended)
-                    {
-                        videoPlayer.Seek(TimeSpan.Zero); // Ended 后要先定位（Play 会 no-op）
-                        v.Play();
-                    }
+                        v.State = VideoPlayerState.Paused; // 状态可以直接赋值
                     else
-                        v.Play();
+                    {
+                        if (v.State == VideoPlayerState.Ended)
+                            videoPlayer.Seek(TimeSpan.Zero); // 播完后要先定位回开头
+                        v.State = VideoPlayerState.Playing;
+                    }
                 }
             );
             MakeVideoButton(
@@ -1823,7 +1822,7 @@ void main()
                 102,
                 () =>
                 {
-                    videoPlayer.Video?.Stop();
+                    videoPlayer.Video.State = VideoPlayerState.Stopped;
                     videoPlayer.Seek(TimeSpan.Zero);
                 }
             );

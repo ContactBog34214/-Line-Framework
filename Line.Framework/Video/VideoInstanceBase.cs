@@ -202,6 +202,23 @@ public abstract class VideoInstanceBase : IVideo
             lock (gate)
                 return state;
         }
+        set
+        {
+            // 赋值就是对应的动作（和 Play()/Pause()/Stop() 等价）。
+            // Ended 是「播到末尾」自然进入的只读状态：赋它不做事。
+            switch (value)
+            {
+                case VideoPlayerState.Playing:
+                    Play();
+                    break;
+                case VideoPlayerState.Paused:
+                    Pause();
+                    break;
+                case VideoPlayerState.Stopped:
+                    Stop();
+                    break;
+            }
+        }
     }
 
     public bool Loop

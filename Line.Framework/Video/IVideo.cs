@@ -45,8 +45,16 @@ public interface IVideo : IDisposable
     /// </summary>
     DynamicValue<TimeSpan> Position { get; set; }
 
-    /// <summary>播放状态。</summary>
-    VideoPlayerState State { get; }
+    /// <summary>
+    /// 播放状态（<b>可赋值</b>，写法同音频的 <c>Play()/Pause()/Stop()</c>）：
+    /// <list type="bullet">
+    /// <item><see cref="VideoPlayerState.Playing"/> = 播放（= <see cref="Play"/>）</item>
+    /// <item><see cref="VideoPlayerState.Paused"/> = 暂停（= <see cref="Pause"/>）</item>
+    /// <item><see cref="VideoPlayerState.Stopped"/> = 停止并回到开头（= <see cref="Stop"/>）</item>
+    /// <item><see cref="VideoPlayerState.Ended"/> = <b>只读结果</b>（播到末尾自然进入），赋值无效</item>
+    /// </list>
+    /// </summary>
+    VideoPlayerState State { get; set; }
 
     /// <summary>是否循环播放。</summary>
     bool Loop { get; set; }
