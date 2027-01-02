@@ -30,3 +30,12 @@
 
 - 新增注解处要求零 `TAC*` 诊断；`TAC303` 建议补契约时按建议补上。
 - 构建：`dotnet build LineFramework.sln`，目前 Const 相关 0 warning。
+
+## Maintenance：维护记录
+
+- 用结构化注解替代无主的 `TODO` / 注释：`[Workaround]`（外部缺陷/限制）、`[TemporaryImplementation]`（有意未完成）、
+  `[TechnicalDebt(kind, reason)]`（明确取舍）、`[CleanupRequired]`（可移除的过渡代码）。
+- 必须写清原因与可判定的 `RemoveWhen` 条件；当前标注：
+  - `SDL2EventConverter.Convert`：事件时间暂用本地单调时钟（SDL2-CS 拿不到原生时间戳）。
+  - `SDL3EventConverter.ToPenEvent`：笔倾斜/压力暂给中性值（未解析 PenAxis 事件流）。
+  - `ShaderContainer.SetUniforms`：材质参数单 UBO 整块上传，暂不做按字段增量更新。

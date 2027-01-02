@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Line.Framework.IO;
 using Line.Framework.IO.Events;
 using SDL3;
+using TedToolkit.Annotations.Maintenance;
 
 namespace Line.Framework.Default.Graphics.SDL3;
 
@@ -244,6 +245,11 @@ internal static class SDL3EventConverter
     /// 换算成逻辑坐标是上层的事（它才知道窗口尺寸与缩放）。
     /// </para>
     /// </summary>
+    [TemporaryImplementation(
+        "笔倾斜与压力暂给中性值：SDL3 把倾斜/压力放在独立的 PenAxis 事件流里，"
+            + "需要维护每支笔的状态才能合并进单个 PenEvent。",
+        RemoveWhen = "需要画笔倾斜/压力并解析 SDL3 PenAxis 事件时。"
+    )]
     private static PenEvent ToPenEvent(
         IWindow window,
         TimeSpan time,

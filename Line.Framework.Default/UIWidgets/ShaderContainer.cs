@@ -4,6 +4,7 @@ using System.Text;
 using Line.Framework.Graphics;
 using Line.Framework.Types;
 using Line.Framework.UI;
+using TedToolkit.Annotations.Maintenance;
 
 namespace Line.Framework.Default.UIWidgets;
 
@@ -270,6 +271,11 @@ public class ShaderContainer : UIContainer
     /// 允许短写会让未覆盖的尾部保留上一帧的旧值，这类 bug 很难察觉。
     /// </para>
     /// </summary>
+    [TechnicalDebt(
+        TechnicalDebtKind.PERFORMANCE,
+        "材质参数只有单个 std140 UBO，SetUniforms 整块更新，不做按字段增量更新。",
+        RemoveWhen = "材质参数字段频繁变化、整块上传成为性能瓶颈时。"
+    )]
     public void SetUniforms(ReadOnlySpan<byte> data)
     {
         if (materialUniformBytes <= 0)

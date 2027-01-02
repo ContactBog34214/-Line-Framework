@@ -3,6 +3,7 @@ using System.Text;
 using Line.Framework.IO;
 using Line.Framework.IO.Events;
 using S2 = SDL2.SDL;
+using TedToolkit.Annotations.Maintenance;
 
 namespace Line.Framework.Default.IO;
 
@@ -39,6 +40,11 @@ internal static class SDL2EventConverter
     /// <c>unsafe</c>：文本事件里的 <c>text</c> 是定长缓冲，取址需要非安全上下文。
     /// </para>
     /// </summary>
+    [TemporaryImplementation(
+        "SDL2 事件时间戳暂用本地单调时钟：SDL2-CS 1.0.82 的 SDL_Event 拿不到原生 timestamp，"
+            + "队列积压时记录的是分发时刻而非事件发生时刻。",
+        RemoveWhen = "确认 SDL2-CS 的 SDL_Event 时间戳字段并改用原生时间戳。"
+    )]
     public static unsafe IWindowEvent Convert(IWindow window, S2.SDL_Event evt)
     {
         // TODO(sdl2): 用 SDL 的事件时间戳而不是本地时钟。
