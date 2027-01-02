@@ -1,17 +1,34 @@
 # 2027 H1 路线图实施方案
 
-状态：**进行中**（2026-12-27 起）。范围与顺序来自记忆图谱里的「Line.Framework 2027 H1 路线图」，
-本文档给出每个条目的设计、接口、验收点与风险。标签：C = `Line.Framework`（Core）、
-D = `Line.Framework.Default`、3C/3D = DepthScope（本期无条目）。
+状态：**12 条全部已完成**（2026-12-27 起，2027-01-02 收尾）。范围与顺序来自记忆图谱里的
+「Line.Framework 2027 H1 路线图」，本文档给出每个条目的设计、接口、验收点与风险。
+标签：C = `Line.Framework`（Core）、D = `Line.Framework.Default`、3C/3D = DepthScope（本期无条目）。
 
-已完成的路线图条目：**4) D Audio｜内置 miniaudio 多平台原生库**（PR #132/#133，10 平台原生库 +
-iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
+完成情况（PR 编号）：
+
+| # | 条目 | PR |
+|---|---|---|
+| 1 | D Audio｜流式缓冲自动卸载 | #136 |
+| 2 | C Audio｜混响 / 压缩 / EQ 插件 | #137 |
+| 3 | D Video｜视频解码 | #138 → #146 → #147 |
+| 4 | D Audio｜miniaudio 多平台原生库 | #132 / #133 |
+| 5 | D Text｜复杂文本（shaping） | #139 |
+| 6 | D Text｜富文本 | #139 |
+| 7 | C Input｜外设事件类型 | #140 |
+| 8 | D Input｜外设事件的具体实现 | #140 |
+| 9 | D Audio｜变调插件 | #137 |
+| 10 | C Audio｜实例瞬时 / 频点 dB | #136 |
+| 11 | C Graphics｜FilterContainer | #141 → 重做于 #147 |
+| 12 | C Localization｜指定语言获取 | #142 |
+
+（3) 视频解码在 #147 里又做了一次架构重构：后端 → Channel → 实例，见 `docs/video.md`；
+11) FilterContainer 在 #147 里从 CPU 像素管线改成「纹理→纹理」的 GPU 滤镜 + UI 容器，见 `docs/filter.md`。）
 
 明确的非目标（不变）：不做控件库、不做动画变换系统、不做配置管理层、不做「按清单创建实例」层。
 
 ---
 
-## 1) D Audio｜Miniaudio 流式缓冲自动卸载
+## 1) D Audio｜Miniaudio 流式缓冲自动卸载 —— 已完成（PR #136）
 
 ### 问题
 
@@ -92,7 +109,7 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 ---
 
-## 2) C Audio｜混响 / 压缩 / EQ 等音频插件
+## 2) C Audio｜混响 / 压缩 / EQ 等音频插件 —— 已完成（PR #137）
 
 在 `Line.Framework/Audio/Plugins/`（纯托管、跨后端、实现 `IPcmAudioPlugin`）：
 
@@ -151,7 +168,7 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 ---
 
-## 5) D Text｜复杂文本（shaping）
+## 5) D Text｜复杂文本（shaping） —— 已完成（PR #139）
 
 现状：HarfBuzz 整形 + Skia 光栅化已落地（PR #113），但只有**词/字级别的逐字素断行**
 （任意位置可断）与**单方向左→右**输出：缺 bidi（双向文本）、缺 UAX #14 断行机会、
@@ -191,7 +208,7 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 ---
 
-## 6) D Text｜富文本
+## 6) D Text｜富文本 —— 已完成（PR #139）
 
 ### 设计
 
@@ -225,7 +242,7 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 ---
 
-## 7) C Input｜手柄 / Joystick / MIDI / Tablet / Pen 的事件类型
+## 7) C Input｜手柄 / Joystick / MIDI / Tablet / Pen 的事件类型 —— 已完成（PR #140）
 
 现状：`TouchEvent`、`PenEvent`、`KeyboardEvent`、`Mouse*Event`、`TextInputEvent` 已有
 （`IO/Events/`）；缺手柄、Joystick、MIDI。Tablet = 数位板/笔，`PenEvent` 已覆盖
@@ -277,7 +294,7 @@ PenMotion/PenDown 时合入。）
 
 ---
 
-## 8) D Input｜外设事件的具体实现
+## 8) D Input｜外设事件的具体实现 —— 已完成（PR #140）
 
 - **SDL3 事件转换** `SDL3EventConverter`：`SDL.EventType.GamepadAxisMotion/GamepadButtonDown/Up/
   GamepadAdded/Removed、JoystickAxisMotion/JoystickButtonDown/Up/JoystickHatMotion/
@@ -329,7 +346,7 @@ PenMotion/PenDown 时合入。）
 
 ---
 
-## 9) D Audio｜变调插件（抵消变速变调）
+## 9) D Audio｜变调插件（抵消变速变调） —— 已完成（PR #137）
 
 ### 设计
 
@@ -364,7 +381,7 @@ PenMotion/PenDown 时合入。）
 
 ---
 
-## 10) C Audio｜实例某一时刻的 dB 与某一频率的 dB
+## 10) C Audio｜实例某一时刻的 dB 与某一频率的 dB —— 已完成（PR #136）
 
 ### 设计
 
@@ -416,54 +433,33 @@ PenMotion/PenDown 时合入。）
 
 ---
 
-## 11) C Graphics｜FilterContainer
+## 11) C Graphics｜FilterContainer —— 已完成（PR #141 初版 CPU 管线 → PR #147 重做为 GPU 纹理滤镜）
 
-> 路线图：一条管线，泛型 `GraphicsFilter`，Filter 结构是输入材质并原地更改，附带默认预设滤镜（标签 C）。
+> 路线图原案是「一条管线，泛型 `GraphicsFilter`，Filter 结构是输入材质并原地更改，附带默认预设滤镜」。
+> 实际落地时做了两处调整（2027-01-02）：①滤镜系统认识 Graphics，滤镜是**吃纹理吐纹理**（GPU 端）；
+> ②`FilterContainer` 是一个 **UI 容器**（不是纯数据结构），给子树套一层滤镜。原 CPU 像素管线
+> （`PixelMaterial` / `IPixelFilter` / 预设像素材质滤镜）已删除。详见 `docs/filter.md`。
 
-### 设计（`Line.Framework/Graphics/Filters/`，纯 CPU、零后端依赖）
+### 最终形态
 
-- 材质：`PixelMaterial`（核心的「材质」= 可被滤镜原地修改的像素缓冲）：
-  - `int Width`、`int Height`、`float[] Pixels`（交错 RGBA，长度 `Width*Height*4`，线性 0..1）；
-  - 构造 `PixelMaterial(int width, int height)`、`PixelMaterial(int width, int height, RgbaFloat[]/float[])`、
-    `Clone()`、`Clear(RgbaFloat)`、`GetPixel/SetPixel`、`ToRgba32(Span<byte>)` / `FromRgba32`。
-- 滤镜契约：
-  - `public delegate void GraphicsFilterDelegate<TMaterial>(ref TMaterial material);`
-  - `public readonly struct GraphicsFilter<TMaterial>`：包装 `GraphicsFilterDelegate<TMaterial>`，
-    `Apply(ref TMaterial material)`，从委托隐式转换（委托与结构体名字不同，避免同名冲突）；
-    它**本身没有 Enabled 字段**——容器项就是它；「启用/禁用」由 `IPixelFilter` 包装委托内部检查
-    `filter.Enabled`（泛型容器里的自定义委托自己去判断，容器不额外建模 Enabled）；
-  - `public interface IGraphicsFilter`：`string Name { get; }`、`bool Enabled { get; }`、
-    `void Apply(IGraphicsMaterial material)`（可选，方便异构管线）；`IGraphicsMaterial` 抽象
-    `Width/Height/Pixels`。
-  - `IPixelFilter` 定义：`string Name { get; }`、`bool Enabled { get; set; }`、
-    `void Apply(ref PixelMaterial material)`，并提供抽象基类 `PixelFilter`（含可变 `Enabled` 默认 true）；
-    `FilterContainer` 的 `Add(IPixelFilter)` 包装成 `GraphicsFilter<PixelMaterial>` 委托，委托内部检查
-    `Enabled` 决定是否执行（泛型容器里的自定义委托自己判断启用状态）。
-  - 预设滤镜都是**类**（继承 `PixelFilter`，含可变 `Enabled`）且同时提供泛型 `GraphicsFilter` 便捷构造：
-    - `GrayscaleFilter(WeightR/G/B)`、`InvertFilter`、`BrightnessFilter(Offset)`、
-      `ContrastFilter(Factor)`、`SaturationFilter(Factor)`、`SepiaFilter`、`TintFilter(RgbaFloat)`、
-      `GammaFilter(Gamma)`、`ThresholdFilter(Level)`、`BoxBlurFilter(Radius)`（可分离）、
-      `SharpenFilter(Amount)`、`VignetteFilter(Strength)`、`ChannelMixerFilter`（3×3 + offset）。
-- 容器：`FilterContainer<TMaterial>`（泛型）+ 默认 `FilterContainer`（操作 `PixelMaterial`）：
-  - 有序管线 `Add` / `Insert` / `Remove` / `Clear`、`Count`、`this[int]`；
-  - `Apply(ref TMaterial material)`：按顺序执行所有启用滤镜（**原地修改**，不分配）；
-  - 泛型容器**不提供**值传递的 `Apply(TMaterial)` 重载（值类型会拿到拷贝、无法回写）；
-    `PixelMaterial` 容器（引用类型）另提供 `Apply(PixelMaterial)` 与返回新材质的 `ApplyCopy(PixelMaterial)`；
-  - 支持把一条管线接另一条（`AddRange`）。
-- 备注：GPU 着色器容器（`ShaderContainer`）与 UI 材质在 Default；Core 的 FilterContainer 是
-  与后端无关的滤镜管线，Default 可以把它用在 `UIImage`/纹理读回（后续接入点）。
+- `Line.Framework/Graphics/Filters/ITextureFilter`：`string Name`、`bool Enabled`、`long Version`（参数版本）、
+  `ITexture Apply(IGraphicsDevice device, ITexture input)`。
+- `TextureFilterPipeline`：有序管线 + **按级缓存**（每级记「输入纹理引用 + 输入版本 + 滤镜版本 + 启用状态」
+  和输出纹理）：没变就复用，哪一级变了只从那一级往后重跑；`Enabled = false` 直通（不跑 GPU、不占输出）。
+- `GaussianBlurFilter`：GPU 可分离高斯（横、纵两遍 + 两个离屏目标），参数 `Radius`（像素）。
+- `Line.Framework.Default/UIWidgets/FilterContainer`：UI 容器，`CanScale => true`；
+  内容变了（子树 `ContentVersion` / `LayoutDirty` / 尺寸 / 缩放 / `Refresh`）才把子树画进离屏材质，
+  再过滤镜管线，最后作为一个 quad 合成回父容器；只改滤镜参数时子树不重画、只重跑受影响的级。
+  异步内容（视频帧）靠 `UIWidget.PollContentDirty()` 钩子在判定脏之前标脏。
 
-### 验收
+### 验收（已达成）
 
-- 预置滤镜各自作用于已知像素得到预期值（灰度公式、反相 1-p、亮度/对比度钳制、
-  模糊核归一化、阈值二值化）；管线顺序敏感（先灰度后色调 vs 反之）。
-- 大图（1920×1080）应用若干滤镜的**稳态不产生新的托管堆分配**：需要临时缓冲的滤镜
-  （盒式模糊/锐化等）从 `ArrayPool<float>.Shared` 租借并在 `finally` 归还（不是 `new` 数组、
-  也不用实例字段缓存以免并发调用互相踩踏），池化复用后不产生 GC 压力。
+- 视频框 `VideoPlayer` 包进 `FilterContainer` + `GaussianBlurFilter(3)`：画面模糊可见，开关即时生效。
+- 播放中不再停在第一帧（`PollContentDirty`）；切 vgpu 后端 / 缩放后画面正常。
 
 ---
 
-## 12) C Localization｜指定语言获取结果
+## 12) C Localization｜指定语言获取结果 —— 已完成（PR #142）
 
 ### 设计（`Line.Framework/Localization.cs`）
 
@@ -486,7 +482,7 @@ PenMotion/PenDown 时合入。）
 
 ## 实施顺序与提交
 
-按路线图顺序：1 → 2 → 3 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12。
+按路线图顺序：1 → 2 → 3 → 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12（已全部完成，PR 编号见文首表格）。
 每项完成后 `dotnet build` 全解决方案通过，并在合适处补自测（临时控制台或仓库内验证脚本，
 不引入新测试工程——测试基建不在本期路线图里）。文档同步：`readme.md` 路线图更新、
 `docs/audio.md` §6 对应条目划掉/更新。
