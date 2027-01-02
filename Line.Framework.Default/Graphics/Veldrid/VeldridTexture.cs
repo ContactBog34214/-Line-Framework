@@ -1,4 +1,5 @@
 using Line.Framework.Graphics;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Default.Graphics.Veldrid;
 
@@ -283,7 +284,7 @@ public partial class VeldridResourceFactory
 public partial class VeldridConverter
 {
     public static global::Veldrid.TextureDescription ConvertTextureDescription(
-        TextureCreateInfo createInfo
+        [Const(ConstDepth.DEPTH1_OR_GREATER)] TextureCreateInfo createInfo
     )
     {
         if (createInfo.Width == 0)

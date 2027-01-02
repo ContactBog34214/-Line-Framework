@@ -2,6 +2,7 @@ using Line.Framework.Graphics;
 using SDL3;
 using static SDL3.SDL;
 using PixelFormat = Line.Framework.Graphics.PixelFormat;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Default.Graphics.SDL3;
 
@@ -39,7 +40,7 @@ public sealed class SDL3Texture : ITexture
     public TextureUsage Usage { get; }
     public string Name { get; internal set; } = "SDL3Texture";
 
-    internal SDL3Texture(IntPtr device, IntPtr texture, TextureCreateInfo ci)
+    internal SDL3Texture(IntPtr device, IntPtr texture, [Const(ConstDepth.DEPTH1_OR_GREATER)] TextureCreateInfo ci)
     {
         dev = device;
         handle = texture;

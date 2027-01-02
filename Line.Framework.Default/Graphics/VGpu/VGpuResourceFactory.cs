@@ -1,6 +1,7 @@
 using Line.Framework.Graphics;
 using Line.Framework.Default.Graphics.SDL3;
 using Line.Framework.Default.Graphics.Veldrid;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Default.Graphics.VGpu;
 
@@ -114,7 +115,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
 
     private static IDeviceBuffer RebuildBuffer(
         IGraphicsDevice target,
-        BufferCreateInfo desc,
+        [Const(ConstDepth.DEPTH1_OR_GREATER)] BufferCreateInfo desc,
         IDeviceBuffer old
     )
     {
@@ -174,7 +175,7 @@ internal sealed class VGpuResourceFactory : IResourceFactory
 
     private static ITexture RebuildTexture(
         IGraphicsDevice target,
-        TextureCreateInfo desc,
+        [Const(ConstDepth.DEPTH1_OR_GREATER)] TextureCreateInfo desc,
         ITexture old
     )
     {

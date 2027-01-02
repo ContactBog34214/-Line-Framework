@@ -1,8 +1,11 @@
+using TedToolkit.Annotations.Const;
+
 namespace Line.Framework.Audio;
 
 /// <summary>
 /// 枚举得到的音频设备描述（只读信息，不是打开的 <see cref="IAudioDevice"/>）。
 /// </summary>
+[Const(ConstDepth.DEPTH0_OR_GREATER)]
 public sealed class AudioDeviceInfo
 {
     /// <summary>

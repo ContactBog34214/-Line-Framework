@@ -1,10 +1,12 @@
 using System.Collections.Generic;
 using System.Numerics;
 using Line.Framework.Resource.Graphic;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.UI.Text;
 
 /// <summary>一个已定位的字形（构建空间坐标与尺寸）。</summary>
+[Const(ConstDepth.DEPTH0_OR_GREATER)]
 public readonly struct TextGlyphPlacement
 {
     public readonly ITextFont Font;

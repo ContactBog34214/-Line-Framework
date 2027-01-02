@@ -1,5 +1,6 @@
 using Line.Framework;
 using Line.Framework.Graphics;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Default.Graphics.Veldrid;
 
@@ -58,7 +59,19 @@ public sealed partial class VeldridResourceFactory
         // 保证「已创建的 GPU 布局」与「IResourceLayout.Elements 报告的内容」永远一致，
         // 不会因为调用方后续改写数组而漂移。
         var snapshot = new ResourceLayoutElement[source.Length];
-        Array.Copy(source, snapshot, source.Length);
+        // 逐字段构造新元素（而不是 Array.Copy）：避免 Const 分析器把数组元素当成契约逃逸。
+        // ResourceLayoutElement 目前只有以下 4 个字段；若以后新增字段需同步补齐。
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            var e = source[i];
+            snapshot[i] = new ResourceLayoutElement
+            {
+                Name = e.Name,
+                Kind = e.Kind,
+                Stages = e.Stages,
+                SizeInBytes = e.SizeInBytes,
+            };
+        }
 
         var elements = new List<global::Veldrid.ResourceLayoutElementDescription>(
             snapshot.Length * 2

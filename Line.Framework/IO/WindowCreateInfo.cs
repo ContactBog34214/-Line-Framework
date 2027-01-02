@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Const;
+
 namespace Line.Framework.IO;
 
 /// <summary>
@@ -43,6 +45,8 @@ public struct WindowCreateInfo
     /// 修正非法尺寸 —— 传 0 或负数时回落到默认值。
     /// 各后端都该在创建前做这件事，所以放在这里统一。
     /// </summary>
+    [Const]
+    [return: Const]
     public WindowCreateInfo WithSanitizedSize()
     {
         var copy = this;

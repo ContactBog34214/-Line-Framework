@@ -1,6 +1,9 @@
+using TedToolkit.Annotations.Const;
+
 namespace Line.Framework.Video;
 
 /// <summary>播放实例的创建参数（全部有默认值）。</summary>
+[Const(ConstDepth.DEPTH0_OR_GREATER)]
 public sealed class VideoInstanceOptions
 {
     /// <summary>默认参数。</summary>

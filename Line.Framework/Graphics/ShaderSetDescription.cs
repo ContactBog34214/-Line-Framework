@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Const;
+
 namespace Line.Framework.Graphics;
 
 /// <summary>
@@ -26,11 +28,13 @@ public struct ShaderSetDescription : IEquatable<ShaderSetDescription>
     /// <see cref="VertexLayouts"/> 的<b>顺序有意义</b>（下标即槽位），顺序比较。
     /// </para>
     /// </remarks>
+    [Const]
     public readonly bool Equals(ShaderSetDescription other) =>
         GraphicsEquality.ArraysEqual(other.VertexLayouts, VertexLayouts)
         && GraphicsEquality.ArraysEqual(other.Shaders, Shaders);
 
     /// <inheritdoc/>
+    [Const]
     public readonly override bool Equals(object obj) =>
         obj is ShaderSetDescription other && Equals(other);
 

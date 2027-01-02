@@ -1,8 +1,10 @@
 using Line.Framework.IO.Events;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.IO;
 
 /// <summary>一条解析后的 MIDI 消息（不含窗口/时间，供任意后端复用）。</summary>
+[Const(ConstDepth.DEPTH0_OR_GREATER)]
 public readonly struct MidiMessage
 {
     public MidiMessage(
