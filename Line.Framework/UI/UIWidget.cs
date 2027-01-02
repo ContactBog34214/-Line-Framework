@@ -355,6 +355,21 @@ public abstract class UIWidget : IDisposable
     #region 内容与脏标记
 
     /// <summary>
+    /// 「该重画了没」的廉价轮询钩子（给「内容不变就不重画子树」的容器用，例如
+    /// <c>FilterContainer</c> / <c>ShaderContainer</c>）：派生类在这里检查<b>异步源</b>
+    /// （例如视频帧版本）有没有变，变了就 <see cref="InvalidateContent"/>。
+    /// <para>
+    /// 为什么需要它：这类容器判断「子树要不要重画」用的是子项的
+    /// <see cref="ContentVersion"/>，可异步内容的变化发生在<b>子项自己的 OnComposing</b> 里 ——
+    /// 而 OnComposing 只有在容器决定重画、去 Compose 子项时才会跑，于是成了死循环：
+    /// 内容不变 → 不 Compose → 子项发现不了新帧 → 内容永远不变。
+    /// 容器在判定前调这个钩子，把「轮询异步源」这一步挪到判定之前。
+    /// </para>
+    /// <para>不触发布局、不写顶点，可以在渲染线程上每帧调。</para>
+    /// </summary>
+    protected internal virtual void PollContentDirty() { }
+
+    /// <summary>
     /// 内容版本号。任何使“已缓存顶点”失效的自身变化都应 +1
     /// （文本改了、颜色变了、进度值变了…）。
     /// </summary>

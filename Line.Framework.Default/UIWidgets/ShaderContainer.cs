@@ -372,6 +372,10 @@ public class ShaderContainer : UIContainer
 
     private bool NeedsMaterialRefresh(Vector2 size, float scale)
     {
+        // 先给子树里「内容来自异步源」的控件一个标脏的机会（视频换帧、音频状态变化…），
+        // 否则「内容没变 → 不 Compose → 子项发现不了新帧 → 内容永远不变」。
+        PollSubtreeContentDirty();
+
         if (!hasMaterial)
             return true;
 

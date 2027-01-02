@@ -637,6 +637,21 @@ public class UIContainer : UIWidget
     protected virtual void OnComposing(Vector2 size, float scale) { }
 
     /// <summary>
+    /// 轮询整棵子树的 <see cref="UIWidget.PollContentDirty"/>（含自己）。
+    /// 「内容不变就不重画子树」的容器在判定脏之前调它，给异步内容的子项一个把自己标脏的机会。
+    /// </summary>
+    protected internal void PollSubtreeContentDirty()
+    {
+        PollContentDirty();
+        foreach (var child in Children)
+        {
+            child.PollContentDirty();
+            if (child is UIContainer childContainer)
+                childContainer.PollSubtreeContentDirty();
+        }
+    }
+
+    /// <summary>
     /// 把本容器的全部内容写进 arena，返回自己占用的顶点区间。
     /// </summary>
     /// <param name="arena">共享顶点缓冲（渲染线程独占）</param>

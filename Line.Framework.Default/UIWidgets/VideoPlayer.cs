@@ -1149,7 +1149,16 @@ public class VideoPlayer : UIContainer
     /// 所以必须在这里「发现新帧 → <c>InvalidateContent()</c>」，否则画面会停在第一帧。
     /// </para>
     /// </summary>
-    protected override void OnComposing(Vector2 size, float scale)
+    protected override void OnComposing(Vector2 size, float scale) => PollVideoContent();
+
+    /// <summary>
+    /// 被「内容不变就不重画子树」的容器（<c>FilterContainer</c> 等）轮询：
+    /// 管音频 + 检查有没有换帧（换帧就 <see cref="UIWidget.InvalidateContent"/>）。
+    /// 不这样做的话，套在滤镜容器里的视频会永远停在第一帧。
+    /// </summary>
+    protected override void PollContentDirty() => PollVideoContent();
+
+    private void PollVideoContent()
     {
         var video = _video;
         if (video == null)
