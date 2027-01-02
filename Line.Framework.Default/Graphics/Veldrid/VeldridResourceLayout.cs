@@ -59,6 +59,8 @@ public sealed partial class VeldridResourceFactory
         // 保证「已创建的 GPU 布局」与「IResourceLayout.Elements 报告的内容」永远一致，
         // 不会因为调用方后续改写数组而漂移。
         var snapshot = new ResourceLayoutElement[source.Length];
+        // 逐字段构造新元素（而不是 Array.Copy）：避免 Const 分析器把数组元素当成契约逃逸。
+        // ResourceLayoutElement 目前只有以下 4 个字段；若以后新增字段需同步补齐。
         for (int i = 0; i < snapshot.Length; i++)
         {
             var e = source[i];
