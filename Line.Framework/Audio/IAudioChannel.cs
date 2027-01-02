@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Lifetime;
+
 namespace Line.Framework.Audio;
 
 /// <summary>
@@ -15,6 +17,7 @@ namespace Line.Framework.Audio;
 public interface IAudioChannel : IDisposable
 {
     /// <summary>底层 PCM 数据流（编码由 <see cref="Format"/> 描述）。</summary>
+    [return: Borrow]
     Stream Stream { get; }
 
     /// <summary>PCM 样本格式（目前为交错 float32）。</summary>

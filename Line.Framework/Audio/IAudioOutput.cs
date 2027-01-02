@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Lifetime;
+
 namespace Line.Framework.Audio;
 
 /// <summary>
@@ -9,9 +11,11 @@ namespace Line.Framework.Audio;
 public interface IAudioOutput : IDisposable, IVariableVolume
 {
     /// <summary>所属系统。</summary>
+    [return: Borrow]
     IAudioSystem System { get; }
 
     /// <summary>输出到的设备（长度 1 = 单输出；>1 = 多输出）。</summary>
+    [return: Borrow]
     IReadOnlyList<IAudioDevice> Devices { get; }
 
     /// <summary>混音格式的声道数（= 设备输出声道数）。</summary>

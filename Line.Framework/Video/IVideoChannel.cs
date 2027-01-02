@@ -1,4 +1,5 @@
 using Line.Framework.Audio;
+using TedToolkit.Annotations.Lifetime;
 
 namespace Line.Framework.Video;
 
@@ -41,6 +42,7 @@ public interface IVideoChannel : IDisposable
     /// <c>IAudioChannel</c>/<c>IAudio</c>（挂同一个 Group），切轨只切谁出声，不重开流。
     /// </para>
     /// </summary>
+    [return: Borrow]
     IReadOnlyList<IVideoAudioTrack> AudioTracks { get; }
 
     /// <summary>音轨数量。</summary>

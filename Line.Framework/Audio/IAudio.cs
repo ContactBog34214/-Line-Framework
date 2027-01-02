@@ -1,4 +1,5 @@
 using Line.Framework.Types;
+using TedToolkit.Annotations.Lifetime;
 
 namespace Line.Framework.Audio;
 
@@ -12,9 +13,11 @@ namespace Line.Framework.Audio;
 public interface IAudio : IDisposable, IVariableVolume
 {
     /// <summary>音频数据。</summary>
+    [return: Borrow]
     IAudioChannel Channel { get; }
 
     /// <summary>所属输出端（只读，全程不变）。</summary>
+    [return: Borrow]
     IAudioOutput Output { get; }
 
     /// <summary>
@@ -85,6 +88,7 @@ public interface IAudio : IDisposable, IVariableVolume
     event Action<IAudio> Ended;
 
     /// <summary>已挂插件（链序）。</summary>
+    [return: Borrow]
     IReadOnlyList<IAudioPlugin> Plugins { get; }
 
     /// <summary>挂一个插件（同一插件重复挂抛 <see cref="InvalidOperationException"/>）。</summary>

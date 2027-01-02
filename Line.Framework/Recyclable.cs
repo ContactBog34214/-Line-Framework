@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using TedToolkit.Annotations.Lifetime;
 
 namespace Line.Framework;
 
@@ -20,6 +21,7 @@ public static class Recyclable
         result = pool;
         return exist;
     }
+    [return: Owned(ReleasedBy = nameof(Free))]
     public static T New<T>() where T : class, IRecyclable, new()
     {
         Type type = typeof(T);
@@ -32,6 +34,7 @@ public static class Recyclable
         if (!exist) ObjectPool.TryAdd(type, pool);
         return result;
     }
+    [return: Owned(ReleasedBy = nameof(Free))]
     public static T Get<T>() where T : class, IRecyclable
     {
         Type type = typeof(T);
@@ -44,7 +47,7 @@ public static class Recyclable
         if (!exist) ObjectPool.TryAdd(type, pool);
         return result;
     }
-    public static void Free<T>(this T obj) where T : class, IRecyclable
+    public static void Free<T>([Release] this T obj) where T : class, IRecyclable
     {
         Type type = typeof(T);
         bool exist = FindPool<T>(true, out var pool);
@@ -80,6 +83,7 @@ public static class Recyclable<T> where T : class, IRecyclable, new()
     /// It is a soft limiter
     /// </summary>
     public static int? Limit { get; set; } = null;
+    [return: Owned(ReleasedBy = nameof(Free))]
     public static T New(bool reset = false)
     {
         if (!Enabled) return new();
@@ -88,6 +92,7 @@ public static class Recyclable<T> where T : class, IRecyclable, new()
         if (reset) result.Reset();
         return result;
     }
+    [return: Owned(ReleasedBy = nameof(Free))]
     public static T Get(bool reset = false)
     {
         if (!Enabled) return default;
@@ -96,7 +101,7 @@ public static class Recyclable<T> where T : class, IRecyclable, new()
         if (reset) result.Reset();
         return result;
     }
-    public static void Free(T obj)
+    public static void Free([Release] T obj)
     {
         if (!Enabled) return;
         if (Limit != null)
