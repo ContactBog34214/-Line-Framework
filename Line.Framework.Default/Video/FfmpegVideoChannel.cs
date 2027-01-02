@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Text.Json;
 using Line.Framework.Audio;
 using Line.Framework.Video;
+using TedToolkit.Annotations.Documentations;
+using TedToolkit.Assertions;
 
 namespace Line.Framework.Default.Video;
 
@@ -29,10 +31,13 @@ public sealed class FfmpegVideoChannel : IVideoChannel
     }
 
     /// <summary>从文件路径打开（不复制数据）。</summary>
-    public static FfmpegVideoChannel FromFile(string path)
+    /// <exception cref="ArgumentException"><paramref name="path"/> 为空。</exception>
+    /// <exception cref="FileNotFoundException">文件不存在。</exception>
+    public static FfmpegVideoChannel FromFile(
+        [BeNonEmptyStringPrecondition(exceptionType: typeof(ArgumentException))] string path
+    )
     {
-        if (string.IsNullOrEmpty(path))
-            throw new ArgumentException("路径不能为空。", nameof(path));
+        path.Must().BeNonEmptyString();
         if (!File.Exists(path))
             throw new FileNotFoundException("视频文件不存在。", path);
         return new FfmpegVideoChannel(path, null, Probe(path));

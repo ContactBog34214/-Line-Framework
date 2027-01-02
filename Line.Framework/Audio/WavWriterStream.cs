@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using TedToolkit.Annotations.Documentations;
+using TedToolkit.Assertions;
 
 namespace Line.Framework.Audio;
 
@@ -36,14 +38,22 @@ public sealed class WavWriterStream : Stream
     public TimeSpan Duration =>
         TimeSpan.FromSeconds((double)dataBytes / (Channels * sizeof(float) * SampleRate));
 
-    public WavWriterStream(Stream inner, int channels, int sampleRate, bool leaveOpen = false)
+    /// <exception cref="ArgumentNullException"><paramref name="inner"/> 为 null。</exception>
+    /// <exception cref="ArgumentException"><paramref name="inner"/> 不可写或不可定位。</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="channels"/> 或 <paramref name="sampleRate"/> 不为正。</exception>
+    public WavWriterStream(
+        [BeWritableStreamPrecondition(exceptionType: typeof(ArgumentException))]
+        [BeSeekableStreamPrecondition(exceptionType: typeof(ArgumentException))]
+        Stream inner,
+        int channels,
+        int sampleRate,
+        bool leaveOpen = false
+    )
     {
         if (inner == null)
             throw new ArgumentNullException(nameof(inner));
-        if (!inner.CanWrite)
-            throw new ArgumentException("底层流不可写。", nameof(inner));
-        if (!inner.CanSeek)
-            throw new ArgumentException("WavWriterStream 需要可定位（可 Seek）的底层流。", nameof(inner));
+        inner.Must().BeWritableStream();
+        inner.Must().BeSeekableStream();
         if (channels <= 0)
             throw new ArgumentOutOfRangeException(nameof(channels), "声道数必须大于 0。");
         if (sampleRate <= 0)

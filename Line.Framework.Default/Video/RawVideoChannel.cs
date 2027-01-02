@@ -1,5 +1,7 @@
 using Line.Framework.Audio;
 using Line.Framework.Video;
+using TedToolkit.Annotations.Documentations;
+using TedToolkit.Assertions;
 
 namespace Line.Framework.Default.Video;
 
@@ -19,13 +21,17 @@ public sealed class RawVideoChannel : IVideoChannel
     private readonly VideoInfo info;
     private readonly long frameCount;
 
-    public RawVideoChannel(Stream rawFrames, VideoFormat format)
+    /// <exception cref="ArgumentNullException">参数为 null。</exception>
+    /// <exception cref="ArgumentException"><paramref name="format"/> 的宽高不为正。</exception>
+    public RawVideoChannel(
+        Stream rawFrames,
+        [BePositiveVideoFormatPrecondition(exceptionType: typeof(ArgumentException))] VideoFormat format
+    )
     {
         if (rawFrames == null)
             throw new ArgumentNullException(nameof(rawFrames));
         this.format = format ?? throw new ArgumentNullException(nameof(format));
-        if (format.Width <= 0 || format.Height <= 0)
-            throw new ArgumentException("VideoFormat 的宽高必须为正。", nameof(format));
+        format.Must().BePositiveVideoFormat();
 
         source = new RawFrameSource(rawFrames, format);
         frameCount = source.FrameCount;
