@@ -338,6 +338,97 @@ public abstract class UIWidget : IDisposable
         local.X >= 0f && local.Y >= 0f && local.X < size.X && local.Y < size.Y;
 
     /// <summary>
+    /// 把本控件的<b>局部坐标</b>换算成 UI 全局（屏幕）坐标（<see cref="IsTopmostAt"/> 要的就是这种）。
+    /// <para>
+    /// <c>UIMouseHandler</c>/<c>UITouchHandler</c> 给到控件的事件坐标是<b>局部</b>的，
+    /// 而命中测试要的是全局坐标 —— 两者之间就用这个换算。
+    /// </para>
+    /// </summary>
+    public Vector2 LocalToScreen(Vector2 local)
+    {
+        lock (FrameworkSync.Gate)
+        {
+            var view = ParentContainer?.FindView(this);
+            return view != null ? Vector2.Transform(local, view.Matrix) : local;
+        }
+    }
+
+    /// <summary>
+    /// 用<b>本控件局部坐标</b>判「这个点处最上层的命中控件是不是自己」。
+    /// <para>
+    /// 局部 → 全局的换算和命中测试在<b>同一把锁</b>里完成：分两次加锁的话，
+    /// 渲染线程可能正好在两次之间重建布局（控件挪了位置），两次读到的矩阵/矩形就不是同一版。
+    /// </para>
+    /// <para>只用已有布局快照，不触发布局重建；要拿 <see cref="FrameworkSync.Gate"/>（与
+    /// <see cref="IsTopmostAt"/> 相同）。</para>
+    /// </summary>
+    public bool IsTopmostAtLocal(Vector2 localPoint)
+    {
+        lock (FrameworkSync.Gate)
+        {
+            var parent = ParentContainer;
+            if (parent == null)
+                return false;
+
+            var view = parent.FindView(this);
+            Vector2 screen = view != null ? Vector2.Transform(localPoint, view.Matrix) : localPoint;
+
+            var root = parent.FocusRoot ?? parent;
+            var hit = root.HitTestSnapshot(screen, out _);
+            if (hit == null)
+                return false;
+
+            for (UIWidget w = hit; w != null; w = w.ParentContainer)
+            {
+                if (ReferenceEquals(w, this))
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 屏幕坐标处的<b>最上层命中控件是不是自己</b>（被别的控件盖住时为 false）。
+    /// <para>
+    /// <see cref="HitTestLocal"/> 只回答「点在不在我的矩形里」，不看遮挡 ——
+    /// 事件驱动的控件（按钮、输入框）如果只判它，被上层控件盖住时照样会响应点击。
+    /// 这里走容器的命中测试（逆层次顺序 → 最上层优先），跟焦点系统同一套规则。
+    /// </para>
+    /// <para>
+    /// 只用已有布局快照（<see cref="UIContainer.HitTestSnapshot"/>），<b>不触发布局重建</b>，
+    /// 可以在输入回调线程上调用。
+    /// </para>
+    /// <para>
+    /// <b>关于阻塞</b>：读 UI 状态要拿 <see cref="FrameworkSync.Gate"/>（和原来的
+    /// <c>HitTestLocal</c> 一样）—— 渲染线程正在 Compose 时会短暂持有它。
+    /// 这里能保证的是「不再由输入线程自己触发一次完整布局重建（含 OnComposing / 字体加载）」，
+    /// 而不是「完全不等待渲染线程」；后者是这把全局锁的固有代价。
+    /// </para>
+    /// </summary>
+    public bool IsTopmostAt(Vector2 screenPoint)
+    {
+        lock (FrameworkSync.Gate)
+        {
+            var parent = ParentContainer;
+            if (parent == null)
+                return false;
+
+            var root = parent.FocusRoot ?? parent;
+            var hit = root.HitTestSnapshot(screenPoint, out _);
+            if (hit == null)
+                return false;
+
+            // 命中的是自己，或者是自己的子树里的控件 → 自己确实在最上层
+            for (UIWidget w = hit; w != null; w = w.ParentContainer)
+            {
+                if (ReferenceEquals(w, this))
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 用<b>本控件局部坐标</b>做命中判定。
     /// <para>输入处理器已经把坐标反解到局部空间时用这个，不要再绕回屏幕坐标。</para>
     /// </summary>

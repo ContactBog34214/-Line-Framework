@@ -1053,14 +1053,29 @@ public class UIContainer : UIWidget
     public virtual UIWidget HitTest(Vector2 point, out UIView hitView, bool includeSelf = true)
     {
         lock (FrameworkSync.Gate)
-            return HitTestCore(point, out hitView, includeSelf);
+            return HitTestCore(point, out hitView, includeSelf, rebuild: true);
     }
 
-    private UIWidget HitTestCore(Vector2 point, out UIView hitView, bool includeSelf)
+    /// <summary>
+    /// 与 <see cref="HitTest"/> 相同，但<b>不触发布局重建</b>（只用已有的 view 矩形）。
+    /// <para>
+    /// 给「事件驱动的控件」用（<c>UIButton</c>/<c>UIInput</c> 在自己的输入回调里判断
+    /// 「我是不是被遮住了」）：那些回调不一定在渲染线程上，而
+    /// <see cref="EnsureLayoutForQuery"/> 会跑 <c>OnComposing</c>、可能同步加载字体，不能乱调。
+    /// </para>
+    /// <para>代价：布局刚变过、这一帧还没重建时，矩形是上一帧的（最多差一帧）。</para>
+    /// </summary>
+    public UIWidget HitTestSnapshot(Vector2 point, out UIView hitView)
+    {
+        lock (FrameworkSync.Gate)
+            return HitTestCore(point, out hitView, includeSelf: true, rebuild: false);
+    }
+
+    private UIWidget HitTestCore(Vector2 point, out UIView hitView, bool includeSelf, bool rebuild)
     {
         // 根上的命中查询先按需重建布局：否则读到的会是上一帧的 view 矩形。
         // 子树递归调用时 FocusRoot != this，不会重复构建。
-        if (ReferenceEquals(FocusRoot, this))
+        if (rebuild && ReferenceEquals(FocusRoot, this))
             EnsureLayoutForQuery();
 
         for (int i = _ordered.Count - 1; i >= 0; i--)
