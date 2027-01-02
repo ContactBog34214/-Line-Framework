@@ -333,7 +333,9 @@ public abstract class VideoInstanceBase : IVideo
     {
         lock (gate)
         {
-            if (state == VideoPlayerState.Playing)
+            // Ended 也允许「暂停」→ Paused：这样播完之后定位/再次 Play 才走得通
+            // （Play 在 Ended 时是 no-op，得先离开 Ended）
+            if (state == VideoPlayerState.Playing || state == VideoPlayerState.Ended)
             {
                 state = VideoPlayerState.Paused;
                 nextDeadlineTicks = 0;
@@ -495,13 +497,21 @@ public abstract class VideoInstanceBase : IVideo
                     HandleGet(get);
                     continue;
                 }
-                if (playing)
+                if (UsingExternalClock)
                 {
-                    // 跟着外部时钟（例如绑到音频）时由时钟决定当前帧；否则按自己的节拍推进
-                    if (UsingExternalClock)
-                        FollowClockStep();
-                    else
-                        PlayStep();
+                    // 跟着外部时钟（例如绑到音频）时由时钟决定当前帧；
+                    // 不播放时也对齐一次（暂停/播完后定位，画面要跟着时钟走）
+                    FollowClockStep(playing);
+                    if (!playing)
+                    {
+                        PrefetchAheadFrames();
+                        TrimWindow();
+                        WaitIdle();
+                    }
+                }
+                else if (playing)
+                {
+                    PlayStep();
                 }
                 else
                 {
@@ -803,7 +813,7 @@ public abstract class VideoInstanceBase : IVideo
     /// 读一次时钟，把当前帧对齐过去。命中预取窗口时几乎零开销，时钟追上来了就丢帧/重开解码器。
     /// </summary>
     [Mutable]
-    private void FollowClockStep()
+    private void FollowClockStep(bool playing)
     {
         TimeSpan target;
         try
@@ -836,6 +846,9 @@ public abstract class VideoInstanceBase : IVideo
         }
 
         SeekAndPublish(target, forceRestart: false);
+
+        if (!playing)
+            return; // 暂停/播完态：只对齐帧，不睡
 
         // 时钟由别人推进，这里不用按帧率睡整帧：小睡一下再看（半个帧周期，4~33ms）
         double sp;

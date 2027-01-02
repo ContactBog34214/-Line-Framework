@@ -244,6 +244,11 @@ public class VideoPlayer : UIContainer
             audioCtx = _audioContext;
         }
 
+        // 播完之后（Ended）要先离开 Ended，否则后续 Play() 是 no-op（「点了播放什么也没有」）。
+        // Pause 允许从 Ended 进 Paused，之后画面由时钟对齐到新位置。
+        if (_video.State == VideoPlayerState.Ended)
+            _video.Pause();
+
         var ctx = AudioEnabled && selected != null && channel != null && channel.HasAudio
             ? ResolveAudioContext()
             : null;
@@ -829,7 +834,11 @@ public class VideoPlayer : UIContainer
                 {
                     _trackAudios.Clear();
                     _trackAudios.AddRange(created);
-                    selected = created.FirstOrDefault(t => t.Track == _audioTrack) ?? created[0];
+                    // 选中的轨可能超出这条视频的音轨数（换了片源）：夹回合法范围，
+                    // 并把 _audioTrack 同步成实际选中的那条（否则每帧都会以为「要切轨」）
+                    int want = Math.Clamp(_audioTrack, 0, created.Count - 1);
+                    selected = created[want];
+                    _audioTrack = selected.Track;
                     _selectedAudio = selected;
                     _audioContext = ctx;
                     _audioBase = start;
@@ -923,8 +932,14 @@ public class VideoPlayer : UIContainer
             _audioContext = null;
             _audioBase = default;
         }
-        foreach (var t in audios)
-            t.StopAndDispose();
+        if (audios.Count == 0)
+            return;
+        // 释放会杀 ffmpeg 子进程 + 等它退出（可达几百毫秒），放后台，别卡渲染/更新线程
+        Task.Run(() =>
+        {
+            foreach (var t in audios)
+                t.StopAndDispose();
+        });
     }
 
     private void ReleaseInstance()
