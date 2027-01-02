@@ -96,6 +96,9 @@ public class VideoPlayer : UIContainer
     private bool _audioStarting;
     private bool _audioWarned;
 
+    /// <summary>当前这轮音频是否已经自然放完（0/1）。放完后再调 Play 会把流「从头重播」，所以要先挡住。</summary>
+    private int _audioEnded;
+
     /// <summary>一条音轨的音频对象（Channel ≈ 数据源，Audio ≈ 播放实例）。</summary>
     private sealed class TrackAudio
     {
@@ -338,6 +341,7 @@ public class VideoPlayer : UIContainer
                 _video = video;
                 // 时间轴交给时钟：优先音频时间，音频不可用时是计时器
                 // （视频解码不需要效果器，时间轴可以完全由别人当主时钟）
+                _clock.SetDuration(video.Info.HasKnownDuration ? video.Info.Duration : TimeSpan.Zero);
                 video.Position = new DynamicValue<TimeSpan>(() => _clock.Now());
                 _clock.ToTimer(TimeSpan.Zero);
             }
@@ -649,6 +653,11 @@ public class VideoPlayer : UIContainer
         if (starting)
             return;
 
+        // 音频已经放完（音频流通常比视频最后一点早几毫秒结束）：
+        // 时钟切回计时器让它走到末尾，视频就会正常进 Ended；同时别再 Play 音频（会重播）。
+        if (Volatile.Read(ref _audioEnded) != 0)
+            _clock.ToTimer();
+
         if (selected != null && !ReferenceEquals(audioCtx, ctx))
         {
             // 音频环境换了（上层换了音频后端/设备）：旧的音频对象不能再用，按当前时间重挂
@@ -665,6 +674,13 @@ public class VideoPlayer : UIContainer
         // 切轨：只切谁出声（音量），不重开流
         if (selected.Track != wantTrack)
             SwitchAudioTrack(channel, wantTrack, video);
+
+        // 播完了：循环播放就把时钟拨回 0 再播（外部时钟模式下视频自己不会循环）
+        if (video.State == VideoPlayerState.Ended && video.Loop)
+        {
+            Seek(TimeSpan.Zero);
+            video.Play();
+        }
 
         SyncAudioState(video, SnapshotAudios());
     }
@@ -742,6 +758,7 @@ public class VideoPlayer : UIContainer
             if (_audioStarting)
                 return;
             _audioStarting = true;
+            Volatile.Write(ref _audioEnded, 0);
             _trackAudios.Clear();
             _selectedAudio = null;
             _audioContext = null;
@@ -775,6 +792,8 @@ public class VideoPlayer : UIContainer
                     {
                         var au = ac.CreateAudio(ctx.Output, ctx.Group);
                         au.Volume.SetValue(0d); // 默认静音，选中哪条再放开
+                        // 自然放完（音频流到末尾）时记一下：之后别再调 Play（流不可定位，重播会跳回缓冲窗口开头）
+                        au.Ended += _ => Volatile.Write(ref _audioEnded, 1);
                         created.Add(new TrackAudio { Track = i, Channel = ac, Audio = au });
                     }
                     catch
@@ -855,7 +874,7 @@ public class VideoPlayer : UIContainer
         });
     }
 
-    private static void SyncAudioState(IVideo video, List<TrackAudio> audios)
+    private void SyncAudioState(IVideo video, List<TrackAudio> audios)
     {
         foreach (var t in audios)
         {
@@ -867,7 +886,7 @@ public class VideoPlayer : UIContainer
                 switch (video.State)
                 {
                     case VideoPlayerState.Playing:
-                        if (audio.State != PlayState.Playing)
+                        if (audio.State != PlayState.Playing && Volatile.Read(ref _audioEnded) == 0)
                             audio.Play();
                         break;
                     case VideoPlayerState.Paused:
@@ -932,19 +951,39 @@ public class VideoPlayer : UIContainer
         private TimeSpan last;
         private IAudio audio;
         private TimeSpan audioBase;
+        private TimeSpan duration; // 0 = 未知，不夹
+
+        /// <summary>视频总时长（&gt;0 时把时间夹在 [0, 时长] 内：音频流到末尾后它的 Position 可能还会继续涨）。</summary>
+        public void SetDuration(TimeSpan value)
+        {
+            lock (gate)
+                duration = value > TimeSpan.Zero ? value : TimeSpan.Zero;
+        }
 
         /// <summary>现在应该显示的时间。</summary>
         public TimeSpan Now()
         {
             lock (gate)
             {
+                var t = NowCore();
+                if (duration > TimeSpan.Zero && t > duration)
+                    t = duration;
+                if (t < TimeSpan.Zero)
+                    t = TimeSpan.Zero;
+                last = t;
+                return t;
+            }
+        }
+
+        private TimeSpan NowCore()
+        {
+            {
                 var a = audio;
                 if (a != null)
                 {
                     try
                     {
-                        last = audioBase + a.Position;
-                        return last;
+                        return audioBase + a.Position;
                     }
                     catch
                     {
@@ -954,8 +993,7 @@ public class VideoPlayer : UIContainer
                         sw.Restart();
                     }
                 }
-                last = timerBase + sw.Elapsed;
-                return last;
+                return timerBase + sw.Elapsed;
             }
         }
 

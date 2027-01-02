@@ -818,7 +818,24 @@ public abstract class VideoInstanceBase : IVideo
             return;
         }
 
-        SeekAndPublish(ClampTime(target), forceRestart: false);
+        target = ClampTime(target);
+
+        // 时钟走到头了：切 Ended（不再往后再解帧）。
+        // 循环播放由外层（控件）把时钟拨回 0 再 Play —— 视频自己不知道外部时钟怎么循环。
+        if (info.HasKnownDuration && target >= info.Duration)
+        {
+            lock (gate)
+            {
+                if (state == VideoPlayerState.Playing)
+                {
+                    state = VideoPlayerState.Ended;
+                    Monitor.PulseAll(gate);
+                }
+            }
+            return;
+        }
+
+        SeekAndPublish(target, forceRestart: false);
 
         // 时钟由别人推进，这里不用按帧率睡整帧：小睡一下再看（半个帧周期，4~33ms）
         double sp;
