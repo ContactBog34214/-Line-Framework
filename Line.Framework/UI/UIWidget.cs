@@ -360,7 +360,16 @@ public abstract class UIWidget : IDisposable
     /// 事件驱动的控件（按钮、输入框）如果只判它，被上层控件盖住时照样会响应点击。
     /// 这里走容器的命中测试（逆层次顺序 → 最上层优先），跟焦点系统同一套规则。
     /// </para>
-    /// <para>只用已有布局快照，不触发布局重建，可以在输入回调线程上调用。</para>
+    /// <para>
+    /// 只用已有布局快照（<see cref="UIContainer.HitTestSnapshot"/>），<b>不触发布局重建</b>，
+    /// 可以在输入回调线程上调用。
+    /// </para>
+    /// <para>
+    /// <b>关于阻塞</b>：读 UI 状态要拿 <see cref="FrameworkSync.Gate"/>（和原来的
+    /// <c>HitTestLocal</c> 一样）—— 渲染线程正在 Compose 时会短暂持有它。
+    /// 这里能保证的是「不再由输入线程自己触发一次完整布局重建（含 OnComposing / 字体加载）」，
+    /// 而不是「完全不等待渲染线程」；后者是这把全局锁的固有代价。
+    /// </para>
     /// </summary>
     public bool IsTopmostAt(Vector2 screenPoint)
     {
