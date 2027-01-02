@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Const;
+
 namespace Line.Framework.Graphics
 {
     /// <summary>
@@ -24,14 +26,17 @@ namespace Line.Framework.Graphics
         /// <b>顺序有意义</b>：同类资源之间的先后决定 binding 编号
         /// （见类型注释），所以逐元素顺序比较，不排序。
         /// </remarks>
+        [Const]
         public readonly bool Equals(ResourceLayoutCreateInfo other) =>
             GraphicsEquality.ArraysEqual(other.Elements, Elements);
 
         /// <inheritdoc/>
+        [Const]
         public readonly override bool Equals(object obj) =>
             obj is ResourceLayoutCreateInfo other && Equals(other);
 
         /// <inheritdoc/>
+        [Const]
         public readonly override int GetHashCode() => GraphicsEquality.ArrayHash(Elements);
 
         public static bool operator ==(ResourceLayoutCreateInfo a, ResourceLayoutCreateInfo b) =>

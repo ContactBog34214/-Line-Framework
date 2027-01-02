@@ -11,6 +11,7 @@ using PixelFormat = Line.Framework.Graphics.PixelFormat;
 // SDL 也有一个 WindowFlags（嵌套在 SDL 类里）。用别名指向抽象层的那个，
 // 本文件里访问 SDL 的必须写全名 SDL.WindowFlags。
 using WindowFlags = Line.Framework.IO.WindowFlags;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Default.Graphics.SDL3;
 
@@ -454,7 +455,7 @@ public static class SDL3Converter
         };
     }
 
-    public static GPUSamplerCreateInfo ConvertSamplerDescription(SamplerCreateInfo ci)
+    public static GPUSamplerCreateInfo ConvertSamplerDescription([Const(ConstDepth.DEPTH1_OR_GREATER)] SamplerCreateInfo ci)
     {
         return new GPUSamplerCreateInfo
         {
@@ -544,7 +545,7 @@ public static class SDL3Converter
 
     // ---------------------------------------------------------------- Texture
 
-    public static GPUTextureCreateInfo ConvertTextureDescription(TextureCreateInfo ci)
+    public static GPUTextureCreateInfo ConvertTextureDescription([Const(ConstDepth.DEPTH1_OR_GREATER)] TextureCreateInfo ci)
     {
         if (ci.Width == 0)
             throw new ArgumentException(

@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Const;
+
 namespace Line.Framework.Graphics;
 
 /// <summary>
@@ -10,13 +12,13 @@ namespace Line.Framework.Graphics;
 public interface IResourceFactory
 {
     /// <summary>创建缓冲。<see cref="BufferCreateInfo.SizeInBytes"/> 必须显式赋值。</summary>
-    IDeviceBuffer CreateBuffer(BufferCreateInfo createInfo);
+    IDeviceBuffer CreateBuffer([Const(ConstDepth.DEPTH1_OR_GREATER)] BufferCreateInfo createInfo);
 
     /// <summary>创建纹理。<see cref="TextureCreateInfo.Usage"/> 决定后续可用性。</summary>
-    ITexture CreateTexture(TextureCreateInfo createInfo);
+    ITexture CreateTexture([Const(ConstDepth.DEPTH1_OR_GREATER)] TextureCreateInfo createInfo);
 
     /// <summary>创建采样器。不传时资源集会使用设备默认采样器。</summary>
-    ISampler CreateSampler(SamplerCreateInfo createInfo);
+    ISampler CreateSampler([Const(ConstDepth.DEPTH1_OR_GREATER)] SamplerCreateInfo createInfo);
 
     /// <summary>
     /// 创建着色器。
@@ -64,7 +66,7 @@ public interface IResourceFactory
     /// <summary>
     /// 创建资源布局。槽位编号规则见 <see cref="ResourceLayoutCreateInfo"/>。
     /// </summary>
-    IResourceLayout CreateResourceLayout(ResourceLayoutCreateInfo createInfo);
+    IResourceLayout CreateResourceLayout([Const(ConstDepth.DEPTH1_OR_GREATER)] ResourceLayoutCreateInfo createInfo);
 
     /// <summary>
     /// 按布局把实际资源装成一个可绑定的集合。

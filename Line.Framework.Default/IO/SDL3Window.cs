@@ -9,6 +9,7 @@ using Line.Framework.IO.Events;
 using Line.Framework.Resource.Graphic;
 using Line.Framework.Types;
 using SDL3;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Default.IO;
 
@@ -131,7 +132,7 @@ public sealed class SDL3Window : ISdl3Window
     /// 那三个对 Veldrid 只是干扰项，对 SDL GPU 则是建链失败的根源。
     /// </para>
     /// </summary>
-    public SDL3Window(WindowCreateInfo info, int eventCapacity = DefaultEventCapacity)
+    public SDL3Window([Const(ConstDepth.DEPTH1_OR_GREATER)] WindowCreateInfo info, int eventCapacity = DefaultEventCapacity)
     {
         info = info.WithSanitizedSize();
         EventCapacity = eventCapacity > 0 ? eventCapacity : DefaultEventCapacity;

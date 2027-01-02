@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Const;
+
 namespace Line.Framework.Types;
 
 /// <summary>
@@ -33,6 +35,7 @@ public enum AttributeModifierKind
 /// 即「什么也不改」，可以安全地当作「没有这条修饰」。
 /// </para>
 /// </summary>
+[Const(ConstDepth.DEPTH0_OR_GREATER)]
 public readonly struct AttributeModifier
 {
     public AttributeModifierKind Kind { get; }

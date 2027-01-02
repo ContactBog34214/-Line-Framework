@@ -1,8 +1,11 @@
+using TedToolkit.Annotations.Const;
+
 namespace Line.Framework.Audio;
 
 /// <summary>
 /// 打开音频设备的参数。各项为 <c>-1</c> 表示由后端自动决定。
 /// </summary>
+[Const(ConstDepth.DEPTH0_OR_GREATER)]
 public sealed class AudioDeviceCreateInfo
 {
     /// <summary>

@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Const;
+
 namespace Line.Framework.Graphics;
 
 /// <summary>
@@ -28,12 +30,14 @@ public struct VertexLayoutDescription : IEquatable<VertexLayoutDescription>
     /// <see cref="Attributes"/> 的<b>顺序有意义</b>（下标即 location），
     /// 所以是逐元素顺序比较，不排序。
     /// </remarks>
+    [Const]
     public readonly bool Equals(VertexLayoutDescription other) =>
         other.Stride == Stride
         && other.InputRate == InputRate
         && GraphicsEquality.ArraysEqual(other.Attributes, Attributes);
 
     /// <inheritdoc/>
+    [Const]
     public readonly override bool Equals(object obj) =>
         obj is VertexLayoutDescription other && Equals(other);
 

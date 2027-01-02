@@ -1,3 +1,5 @@
+using TedToolkit.Annotations.Const;
+
 namespace Line.Framework.Graphics;
 
 /// <summary>
@@ -83,7 +85,7 @@ public static class PixelFormatExtensions
     /// <summary>
     /// 整张纹理的紧密排列字节总数（按 mip 0 尺寸计算）。
     /// </summary>
-    public static ulong GetByteSize(this PixelFormat format, ITexture texture)
+    public static ulong GetByteSize(this PixelFormat format, [Const(ConstDepth.DEPTH1_OR_GREATER)] ITexture texture)
     {
         if (texture is null)
             throw new ArgumentNullException(nameof(texture));

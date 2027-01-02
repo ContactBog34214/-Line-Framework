@@ -1,4 +1,5 @@
 using Line.Framework.Types;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Graphics;
 
@@ -57,6 +58,7 @@ public struct BlendStateDescription : IEquatable<BlendStateDescription>
     /// <see cref="AttachmentStates"/> 允许为 null（表示“用后端默认”），
     /// 旧实现在这种情况下直接 NRE。
     /// </remarks>
+    [Const]
     public readonly bool Equals(BlendStateDescription other)
     {
         return other.AlphaToCoverageEnabled == AlphaToCoverageEnabled
@@ -68,6 +70,7 @@ public struct BlendStateDescription : IEquatable<BlendStateDescription>
     }
 
     /// <inheritdoc/>
+    [Const]
     public readonly override bool Equals(object obj) =>
         obj is BlendStateDescription other && Equals(other);
 

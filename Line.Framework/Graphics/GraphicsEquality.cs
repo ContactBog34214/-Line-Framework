@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Graphics;
 
@@ -24,7 +25,7 @@ internal static class GraphicsEquality
     /// </para>
     /// <para>同引用或同为 <c>null</c> 时视为相等。</para>
     /// </summary>
-    public static bool ArraysEqual<T>(T[] a, T[] b)
+    public static bool ArraysEqual<T>([Const(ConstDepth.DEPTH1_OR_GREATER)] T[] a, [Const(ConstDepth.DEPTH1_OR_GREATER)] T[] b)
     {
         if (ReferenceEquals(a, b))
             return true;
@@ -51,7 +52,7 @@ internal static class GraphicsEquality
     /// 会让 <c>Dictionary</c> / <c>HashSet</c> 出现“找到了但比较不相等”的诡异行为。
     /// </para>
     /// </summary>
-    public static int ArrayHash<T>(T[] values)
+    public static int ArrayHash<T>([Const(ConstDepth.DEPTH1_OR_GREATER)] T[] values)
     {
         if (values is null)
             return 0;

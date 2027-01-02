@@ -3,6 +3,7 @@ using Line.Framework.Default.IO;
 using Line.Framework.Graphics;
 using SDL3;
 using static SDL3.SDL;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Default.Graphics.SDL3;
 
@@ -653,7 +654,17 @@ public sealed partial class SDL3ResourceFactory : IResourceFactory
             );
 
         var snapshot = new ResourceLayoutElement[createInfo.Elements.Length];
-        Array.Copy(createInfo.Elements, snapshot, snapshot.Length);
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            var e = createInfo.Elements[i];
+            snapshot[i] = new ResourceLayoutElement
+            {
+                Name = e.Name,
+                Kind = e.Kind,
+                Stages = e.Stages,
+                SizeInBytes = e.SizeInBytes,
+            };
+        }
 
         // 槽位映射排查用，需要时打开：
         // Log.Debug($"[SDL3] layout slots: {ResourceLayoutOrdering.Describe(snapshot, sdl3: true)}");

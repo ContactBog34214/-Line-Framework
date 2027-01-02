@@ -1,6 +1,7 @@
 using Line.Framework.Default.IO;
 using Line.Framework.IO;
 using Line.Framework.IO.Events;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Default.App.Modules.IO
 {
@@ -25,7 +26,7 @@ namespace Line.Framework.Default.App.Modules.IO
 
         public virtual IWindow Window { get; protected set; }
 
-        protected virtual WindowCreateInfo WindowCreateInfo { get; init; }
+        protected virtual WindowCreateInfo WindowCreateInfo { [return: Const] get; init; }
 
         /// <summary>
         /// 输入事件流（序列语义：不可丢、必须保序）。
@@ -147,7 +148,7 @@ namespace Line.Framework.Default.App.Modules.IO
         /// <summary>把窗口操作队列排空到应用线程的线程（仅独立事件泵时需要）。</summary>
         private WindowActionThread windowActionThread;
 
-        protected WindowModule(WindowCreateInfo createInfo)
+        protected WindowModule([Const(ConstDepth.DEPTH1_OR_GREATER)] WindowCreateInfo createInfo)
         {
             WindowCreateInfo = createInfo;
         }
@@ -276,7 +277,7 @@ namespace Line.Framework.Default.App.Modules.IO
             }
         }
 
-        protected abstract IWindow CreateWindow(WindowCreateInfo createInfo);
+        protected abstract IWindow CreateWindow([Const(ConstDepth.DEPTH1_OR_GREATER)] WindowCreateInfo createInfo);
 
         protected override void OnDispose()
         {
@@ -289,9 +290,9 @@ namespace Line.Framework.Default.App.Modules.IO
     }
 
     /// <summary>SDL3 窗口。</summary>
-    public sealed class SDL3WindowModule(WindowCreateInfo createInfo) : WindowModule(createInfo)
+    public sealed class SDL3WindowModule([Const(ConstDepth.DEPTH1_OR_GREATER)] WindowCreateInfo createInfo) : WindowModule(createInfo)
     {
-        protected override IWindow CreateWindow(WindowCreateInfo info) => new SDL3Window(info);
+        protected override IWindow CreateWindow([Const(ConstDepth.DEPTH1_OR_GREATER)] WindowCreateInfo info) => new SDL3Window(info);
     }
 
     /// <summary>
@@ -301,8 +302,8 @@ namespace Line.Framework.Default.App.Modules.IO
     /// <c>PixelSize</c> 退化为逻辑尺寸；与 SDL3 同进程会抢键盘/鼠标。
     /// </para>
     /// </summary>
-    public sealed class SDL2WindowModule(WindowCreateInfo createInfo) : WindowModule(createInfo)
+    public sealed class SDL2WindowModule([Const(ConstDepth.DEPTH1_OR_GREATER)] WindowCreateInfo createInfo) : WindowModule(createInfo)
     {
-        protected override IWindow CreateWindow(WindowCreateInfo info) => new SDL2Window(info);
+        protected override IWindow CreateWindow([Const(ConstDepth.DEPTH1_OR_GREATER)] WindowCreateInfo info) => new SDL2Window(info);
     }
 }

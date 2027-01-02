@@ -8,6 +8,7 @@ using Line.Framework.IO.Events;
 using Line.Framework.Resource.Graphic;
 using Line.Framework.Types;
 using S2 = SDL2.SDL;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Default.IO;
 
@@ -59,7 +60,7 @@ public sealed class SDL2Window : ISdl2Window
 
     // ------------------------------------------------------------------ 构造
 
-    public SDL2Window(WindowCreateInfo info, int eventCapacity = DefaultEventCapacity)
+    public SDL2Window([Const(ConstDepth.DEPTH1_OR_GREATER)] WindowCreateInfo info, int eventCapacity = DefaultEventCapacity)
     {
         info = info.WithSanitizedSize();
         EventCapacity = eventCapacity > 0 ? eventCapacity : DefaultEventCapacity;

@@ -1,9 +1,11 @@
 using System.Globalization;
 using System.Text;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.UI.Text;
 
 /// <summary>一个字素簇（UTF-16 区间）与它的首个码位。</summary>
+[Const(ConstDepth.DEPTH0_OR_GREATER)]
 public readonly struct GraphemeSpan
 {
     public readonly int Start;

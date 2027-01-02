@@ -1,4 +1,5 @@
 using Line.Framework.Types;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Graphics;
 /// <summary>
@@ -21,6 +22,7 @@ namespace Line.Framework.Graphics;
 /// 写死的值会随框架演进而过时，注释是唯一的防线。
 /// </para>
 /// </summary>
+[Const(ConstDepth.DEPTH0_OR_GREATER)]
 public interface IGraphicsCapabilities
 {
     /// <summary>

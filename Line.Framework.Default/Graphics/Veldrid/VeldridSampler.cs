@@ -1,4 +1,5 @@
 using Line.Framework.Graphics;
+using TedToolkit.Annotations.Const;
 
 namespace Line.Framework.Default.Graphics.Veldrid;
 
@@ -188,7 +189,7 @@ public partial class VeldridConverter
     }
 
     public static global::Veldrid.SamplerDescription ConvertSamplerDescription(
-        SamplerCreateInfo createInfo
+        [Const(ConstDepth.DEPTH1_OR_GREATER)] SamplerCreateInfo createInfo
     )
     {
         return new()
