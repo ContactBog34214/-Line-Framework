@@ -584,8 +584,11 @@ namespace Line.Framework.Default.App.Modules.UI
                     gpu?.DisposeWhenIdle(slot.SampleSet);
                 if (slot.Target != null)
                     gpu?.DisposeWhenIdle(slot.Target);
+                if (slot.QuadBuffer != null)
+                    gpu?.DisposeWhenIdle(slot.QuadBuffer);
                 slot.SampleSet = null;
                 slot.Target = null;
+                slot.QuadBuffer = null;
             }
             state.PresentIndex = -1;
         }

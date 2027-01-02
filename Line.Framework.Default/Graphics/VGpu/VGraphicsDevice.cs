@@ -260,7 +260,13 @@ public sealed class VGraphicsDevice
             }
             catch (Exception ex)
             {
-                FailSwitch(ex);
+                // 把失败的那条资源带上：不然只剩一句「内存不足」，不知道是哪张纹理
+                FailSwitch(
+                    new InvalidOperationException(
+                        $"migrating {entry.Kind} '{entry.Name}' failed: {ex.Message}",
+                        ex
+                    )
+                );
                 return;
             }
             finally
