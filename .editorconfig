@@ -5,3 +5,36 @@ dotnet_diagnostic.CS8604.severity = silent
 
 # CS8618: 在退出构造函数时，不可为 null 的字段必须包含非 null 值。请考虑添加 "required" 修饰符或声明为可为 null。
 dotnet_diagnostic.CS8618.severity = suggestion
+
+# TedToolkit.Annotations 注解的检查强度：
+# annotated_only = 只检查我们显式写了 [Owned]/[Borrow]/[Release]/[Const] 的契约。
+# （balanced 会把整个既有代码库都按所有权规则检查，产生大量与本次无关的诊断。）
+tedtoolkit_lifetime_mode = annotated_only
+tedtoolkit_const_mode = annotated_only
+
+# TedToolkit 注解分析器的诊断一律降级为 warning：既有代码库里有大量未按所有权规则写的代码，
+# 先用 warning 让构建通过；新写的视频代码按注解契约写干净。
+dotnet_diagnostic.TAL001.severity = warning
+dotnet_diagnostic.TAL002.severity = warning
+dotnet_diagnostic.TAL003.severity = warning
+dotnet_diagnostic.TAL004.severity = warning
+dotnet_diagnostic.TAL005.severity = warning
+dotnet_diagnostic.TAL006.severity = warning
+dotnet_diagnostic.TAL007.severity = warning
+dotnet_diagnostic.TAL008.severity = warning
+dotnet_diagnostic.TAL009.severity = warning
+dotnet_diagnostic.TAL010.severity = warning
+dotnet_diagnostic.TAL011.severity = warning
+dotnet_diagnostic.TAL012.severity = warning
+dotnet_diagnostic.TAL013.severity = warning
+dotnet_diagnostic.TAL014.severity = warning
+dotnet_diagnostic.TAL015.severity = warning
+dotnet_diagnostic.TAC300.severity = warning
+dotnet_diagnostic.TAC301.severity = warning
+dotnet_diagnostic.TAC302.severity = warning
+dotnet_diagnostic.TAC303.severity = warning
+dotnet_diagnostic.TAC304.severity = warning
+dotnet_diagnostic.TAC305.severity = warning
+dotnet_diagnostic.TAC306.severity = warning
+dotnet_diagnostic.TAC307.severity = warning
+dotnet_diagnostic.TAC308.severity = warning

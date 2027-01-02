@@ -35,6 +35,20 @@ public class DynamicValue<T>
     private T val = default;
     private bool usingLambda = false;
 
+    /// <summary>
+    /// 当前是否是<b>动态（lambda）</b>形式：读一次就会重新求值。
+    /// <para>给「同一个 DynamicValue 既可能是个标量、也可能是绑到别处的时钟」这类场景用
+    /// （例如 <c>IVideo.Position</c>：标量 = 定位到该时间，lambda = 跟随外部时钟）。</para>
+    /// </summary>
+    public bool IsDynamic
+    {
+        get
+        {
+            lock (_lock)
+                return usingLambda;
+        }
+    }
+
     public DynamicValue(T value, bool readOnly = false)
     {
         SetValue(value);

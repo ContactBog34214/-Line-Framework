@@ -25,6 +25,8 @@
     <PackageReference Include="SDL3-CS.Linux" Version="3.4.16" />
     <PackageReference Include="SDL3-CS.MacOS" Version="3.4.16" />
     <PackageReference Include="SDL3-CS.Windows" Version="3.4.16" />
+    <PackageReference Include="TedToolkit.Annotations.Const" Version="2026.12.29" PrivateAssets="all" />
+    <PackageReference Include="TedToolkit.Annotations.Lifetime" Version="2026.12.29" PrivateAssets="all" />
     <PackageReference Include="Veldrid" Version="4.9.0" />
     <PackageReference Include="Veldrid.SPIRV" Version="1.0.15" />
 
@@ -109,13 +111,7 @@
     <MiniaudioUseCollected Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioHostRid)' != '' and '$(MiniaudioHostNativeFile)' != '' and Exists('nativeLibs/$(MiniaudioHostRid)/native/$(MiniaudioHostNativeFile)')">true</MiniaudioUseCollected>
   </PropertyGroup>
 
-  <Target
-    Name="BuildMiniaudioNative"
-    BeforeTargets="BeforeBuild"
-    Inputs="$(MiniaudioNativeSource);$(MiniaudioNativeHeader);$(MiniaudioNativeScript)"
-    Outputs="$(MiniaudioNativeOutput)"
-    Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioUseCollected)' != 'true' and '$(MiniaudioNativeOutput)' != '' and Exists('$(MiniaudioNativeSource)') and Exists('$(MiniaudioNativeScript)')"
-  >
+  <Target Name="BuildMiniaudioNative" BeforeTargets="BeforeBuild" Inputs="$(MiniaudioNativeSource);$(MiniaudioNativeHeader);$(MiniaudioNativeScript)" Outputs="$(MiniaudioNativeOutput)" Condition="'$(RuntimeIdentifier)' == '' and '$(MiniaudioUseCollected)' != 'true' and '$(MiniaudioNativeOutput)' != '' and Exists('$(MiniaudioNativeSource)') and Exists('$(MiniaudioNativeScript)')">
     <Exec Command="bash &quot;$(MiniaudioNativeScript)&quot;" />
   </Target>
 

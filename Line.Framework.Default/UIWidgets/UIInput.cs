@@ -225,6 +225,12 @@ public class UIInput : UIContainer
     /// <summary>禁用时不响应输入。</summary>
     public bool Enabled { get; set; } = true;
 
+    /// <summary>
+    /// 单行输入（<see cref="LineBreaks"/> = false）时按下回车的回调（例如「提交」）。
+    /// 多行模式下回车是换行，不会触发它。
+    /// </summary>
+    public event EventHandler<UIInput> WhenSubmit;
+
     // 横向 / 纵向滚动各自带惯性；读取时按真实经过时间推进。
     private readonly InertialValue _offsetX = new() { Friction = 6.0 };
     private readonly InertialValue _offsetY = new() { Friction = 6.0 };
@@ -1092,6 +1098,8 @@ public class UIInput : UIContainer
             case KeyCode.KpEnter:
                 if (LineBreaks)
                     AddText("\n");
+                else
+                    WhenSubmit?.Invoke(this, this);
                 break;
         }
     }

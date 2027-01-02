@@ -124,64 +124,24 @@ iOS xcframework + 托管侧平台化后端，已于 2026-12-26 发版）。
 
 ---
 
-## 3) D Video｜视频解码
+## 3) D Video｜视频解码 —— 已完成
 
-### Core 抽象（`Line.Framework/Video/`，零原生依赖）
+设计定稿与实现说明见 **`docs/video.md`**（2027-01-02 重构后的版本）。
 
-- `VideoInfo`：`Width`、`Height`、`FrameRate`（double）、`Duration`（TimeSpan，未知为负）、
-  `FrameCount`（long，未知为 -1）、`PixelFormat`（RGBA32）。
-- `VideoFrame`：`byte[] Pixels`（交错 RGBA，一行 `Width*4` 字节）、`Width`、`Height`、
-  `TimeSpan Time`、`long Index`；`CopyTo(Span<byte>)`。
-- `IVideoDecoder : IDisposable`：`VideoInfo Info`、`VideoFrame ReadFrame()`（返回 null = 读完）、
-  `bool Seek(TimeSpan position)`、`void Reset()`（不放 `Ended` 事件：`ReadFrame()` 返回 null 即表示读完）。
-- `IVideoDecoderFactory`：`bool CanDecode(string path)` / `IVideoDecoder Open(string path)` 与
-  `bool CanDecode(Stream)` / `IVideoDecoder Open(Stream)`（路径与流两套，`VideoDecoders.Open` 都经工厂探测）。
-  **流所有权**：传入的 `Stream` 始终归调用方所有——`Open(Stream)` 与解码器**不关闭、不释放**该流；
-  解码器只读取它（不可定位流被内部复制到临时文件/缓冲后会推进原流到末尾）。
-  为不可定位流创建的内部可定位缓冲/临时文件由**返回的解码器持有，在其 `Dispose` 时释放/删除**；
-  `FfmpegVideoDecoder` 只在拿到不可定位流时落**一次**临时文件（`Open(Stream)` 已缓冲的则直接复用
-  文件路径），不重复复制。
-  `VideoDecoders` 静态注册表（Core 提供 `Register` / `Open(string path)` / `Open(Stream)`，
-  Default 模块初始化时注册 FFmpeg 工厂）。
+分层对齐音频系统：`IVideoBackend`（默认 `FfmpegVideoBackend`，ffmpeg/ffprobe 子进程）
+→ `IVideoChannel`（元数据 + 帧数据 + 解码后的音频轨，`OpenAudioStream()` 直接给音频系统）
+→ `IVideo`（播放实例：`Position` / `Current` / `GetFrame(t)` + 前后预取窗口）。
 
-### Default 实现（`Line.Framework.Default/Video/`）
+- 依赖方向：**Video 认识 Audio**（`CreateAudioChannel(this IVideoChannel/IVideo, IAudioSystem)`），
+  Audio 不认识 Video；**Video 不认识 Graphics**（`ToTexture` 是 `Line.Framework.Graphics`
+  里的扩展方法）。
+- 性能：后台解码线程独占解码器（控制 API 全部非阻塞）、帧缓冲池 + 引用计数（零每帧分配）、
+  解码直写池缓冲（无二次拷贝）、窗口命中/小范围向前丢帧/其余重启解码器三级定位。
+- 生命周期/@不可变：`TedToolkit.Annotations.Lifetime`（`[Owned]`/`[Borrow]`，`Current` 借用、
+  `GetFrame` 自有）与 `TedToolkit.Annotations.Const`（`IVideoFrame`/`VideoFormat`/`VideoInfo` 不可变）。
 
-`FfmpegVideoDecoder`：不引入 P/Invoke 绑定，而是**调用 `ffmpeg` 子进程**产出 `rawvideo rgba`
-（`-i <path> -f rawvideo -pix_fmt rgba -vsync 0 -`），逐帧读 `Width*Height*4` 字节：
-
-- 打开时先 `ffprobe`（`-v quiet -print_format json -show_streams -show_format`）取宽高/帧率/时长；
-  没有 ffprobe 时退回 `ffmpeg -i` 解析（stderr 解析）。找不到 ffmpeg 抛
-  `NotSupportedException`（明确提示安装 FFmpeg）。
-- 流输入（`Stream`）：先落临时文件（`Path.GetTempFileName()`，`Dispose` 删除），
-  临时文件路径按 `VideoDecoders.Open(string path)` 打开；**打开失败路径（ffprobe/ffmpeg 探测
-  或启动抛异常）必须用 try/catch 删除已创建的临时文件**（对象未构造完成时 Dispose 不会执行）。
-- **工厂探测契约**：`VideoDecoders.Open(Stream)` 依次问各工厂的 `CanDecode(Stream)`，
-  因此 `CanDecode` **不得消费流**（只能读可回退的头部并在返回前恢复 `Position`，
-  或只检查 `CanSeek`/长度）；**`VideoDecoders.Open(Stream)` 内部处理不可定位流**：
-  探测前先把不可定位流一次性复制到可定位缓冲（或直接抛 `NotSupportedException` 明确拒绝），
-  不把"先缓冲"的责任推给调用方，避免多工厂探测把流读过头导致后续拿到截断数据。
-- `Seek`：重新启动子进程带 `-ss <seconds>`（粗定位）；记下 `-ss` 起点偏移并加到每帧的
-  `VideoFrame.Time`（与 `Index`）上，使 Seek 后首帧时间≈目标位置（不是从 0 重新开始）。
-- **帧时间限制**：rawvideo 管道只传 RGBA 字节、不解多路时间戳，`VideoFrame.Time` 按帧率/
-  帧序号重建，因此只对恒定帧率（CFR）输入准确；VFR 或带时间戳间隙的视频按名义帧率近似，
-  不保证逐帧 PTS（后续若要支持 VFR 需在 ffmpeg 侧用 `-vf showinfo`/mkv 等带时间戳的封装）。
-- 子进程 stdout 逐帧读取；**stderr 必须同时异步排空**（`RedirectStandardError` + 后台读取泵，
-  每个子进程绑定自己的泵并在 Dispose/结束时收尾），否则 stderr 管道写满会让 ffmpeg 阻塞、
-  进而卡住 stdout 读取（死锁）。结束时 stdout 读不满一帧即视为 EOF。
-  **子进程释放顺序**：Dispose / Seek 重启子进程前，必须先 `Kill` 旧进程 →
-  `WaitForExit` → 关闭并等待 stdout/stderr 读取泵结束（避免僵尸进程/未回收管道）。
-  **临时输入文件**只由 `Dispose` 删除：`Seek` 重启子进程仍要读同一个临时文件，
-  不能删除；Windows 上必须先等旧进程退出（释放文件句柄）再删，否则删除会失败。
-- 同时提供 `VideoModule`（`Line.Framework.Default/App/Modules/Video/VideoModule.cs`？）
-  —— 按现有模块结构提供 `IVideoDecoderFactory` 的注册与 `Video` 资源类型（`TVideo/RVideo`
-  可选；先提供 `VideoDecoder` 工厂 + `VideoResource` 包装，模块注册 `Video` 类型供资源管理器加载）。
-
-### 验收
-
-- 本机用 ffmpeg 生成测试 mp4（lavfi testsrc），`FfmpegVideoDecoder` 读出正确宽高/帧数，
-  帧像素首帧非空、时间递增；`Seek(0.5s)` 后读帧时间接近目标；读完 `ReadFrame()==null`。
-- 无 ffmpeg 环境：`VideoDecoders.Open` 抛带提示的 `NotSupportedException`，
-  不崩溃、不影响框架其它功能。
+验收：1920×1080 / 30fps / 4692s / 1192MB 视频实测首帧 ~190ms、远端 seek ~440ms（调用 0ms）、
+小范围向前 0.5s ~130ms、`GetFrame(600s)` ~400ms、播放 ~26fps、音频轨 2s PCM 约 90ms 解出。
 
 ---
 
