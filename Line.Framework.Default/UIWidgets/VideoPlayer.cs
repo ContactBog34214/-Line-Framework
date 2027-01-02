@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Numerics;
 using Line.Framework.Audio;
 using Line.Framework.Graphics;
+using Line.Framework.Graphics.Filters;
 using Line.Framework.Resource;
 using Line.Framework.Resource.Graphic;
 using Line.Framework.Video;
@@ -130,6 +131,15 @@ public class VideoPlayer : UIContainer
     private int texHeight;
     private VideoPixelFormat texFormat;
 
+    // 滤镜用的复用缓冲/材质（按帧尺寸重建，避免每帧分配几十 MB）
+    private PixelMaterial filterMaterial;
+    private byte[] filteredPixels;
+    private int filterWidth;
+    private int filterHeight;
+    private bool _reportedFilterError;
+    private double _filterMs;
+    private int _filterCount;
+
     /// <summary>诊断日志去重。</summary>
     private bool _reportedError;
     private bool _loadFailed; // 该资源加载失败过：在 VideoId 变之前不再每帧重试
@@ -153,6 +163,20 @@ public class VideoPlayer : UIContainer
 
     /// <summary>当前帧之前保留几帧（建实例时生效）。</summary>
     public int PrefetchBehind { get; set; } = 1;
+
+    /// <summary>
+    /// 像素材质滤镜管线（<see cref="FilterContainer"/>）：加进滤镜后，<b>每换一帧</b>先在 CPU 上
+    /// 过一遍滤镜再把结果上载到纹理。例如：
+    /// <code>player.Filters.Add(new BoxBlurFilter(3));</code>
+    /// <para>
+    /// 与视频核心保持解耦：视频核心（<c>Line.Framework.Video</c>）不认识图形，滤镜是控件这一层
+    /// 按 <see cref="PixelMaterial"/> 做的。空管线（Count == 0）时走零拷贝直传路径。
+    /// </para>
+    /// <para>
+    /// 注意这是 CPU 上逐帧处理，尺寸越大越慢（1080p 建议慎用，或只在预览/小窗时开）。
+    /// </para>
+    /// </summary>
+    public FilterContainer Filters { get; } = new();
 
     /// <summary>
     /// 是否同时播放视频里的音轨（默认 true）。
@@ -461,19 +485,32 @@ public class VideoPlayer : UIContainer
             return false;
         }
 
+        // 要上载的像素：有滤镜就先在 CPU 上过一遍滤镜（统一输出 RGBA8），没滤镜直接传帧自带的缓冲
+        VideoPixelFormat uploadFormat = frame.PixelFormat;
+        ReadOnlySpan<byte> uploadPixels = frame.Pixels.Span;
+        if (Filters.Count > 0)
+        {
+            if (!TryApplyFilters(frame, out var filtered))
+            {
+                return false; // 滤镜出错：这一帧不传（已经记过日志）
+            }
+            uploadFormat = VideoPixelFormat.Rgba8;
+            uploadPixels = filtered;
+        }
+
         // 尺寸和像素格式都相同 → 直接在原纹理上更新（不重建）
         bool sameTarget =
             texture != null
             && resourceSet != null
             && texWidth == frame.Width
             && texHeight == frame.Height
-            && texFormat == frame.PixelFormat;
+            && texFormat == uploadFormat;
 
         if (sameTarget)
         {
             try
             {
-                frame.UpdateTexture(texture);
+                texture.Update(uploadPixels);
                 _reportedTexError = false;
                 return true;
             }
@@ -494,8 +531,19 @@ public class VideoPlayer : UIContainer
         IResourceSet newSet = null;
         try
         {
-            newTexture = frame.ToTexture(dev, reuse: null);
+            newTexture = dev.ResourceFactory.CreateTexture(
+                new TextureCreateInfo
+                {
+                    Width = (uint)frame.Width,
+                    Height = (uint)frame.Height,
+                    Format = uploadFormat.ToPixelFormat(),
+                    Usage = TextureUsage.Sampled,
+                    MipLevels = 1,
+                    ArrayLayers = 1,
+                }
+            );
             newSet = dev.ResourceFactory.CreateResourceSet(new() { Layout = lay, Texture = newTexture });
+            newTexture.Update(uploadPixels);
         }
         catch (Exception ex)
         {
@@ -517,13 +565,79 @@ public class VideoPlayer : UIContainer
         resourceSet = newSet;
         texWidth = frame.Width;
         texHeight = frame.Height;
-        texFormat = frame.PixelFormat;
+        texFormat = uploadFormat;
         _reportedTexError = false;
 
         if (oldSet != null)
             dev.DisposeWhenIdle(oldSet);
         if (oldTexture != null)
             dev.DisposeWhenIdle(oldTexture);
+        return true;
+    }
+
+    /// <summary>
+    /// 把一帧过一遍 <see cref="Filters"/>（CPU 端的 <see cref="PixelMaterial"/> 管线）。
+    /// 复用材质与输出缓冲（尺寸变了才重建），避免每帧分配几十 MB。
+    /// </summary>
+    private bool TryApplyFilters(IVideoFrame frame, out ReadOnlySpan<byte> pixels)
+    {
+        pixels = default;
+        if (frame.PixelFormat != VideoPixelFormat.Rgba8)
+        {
+            if (!_reportedFilterError)
+            {
+                _reportedFilterError = true;
+                Log.Error(
+                    $"[VideoPlayer] '{Name}' filters only support Rgba8 frames (got {frame.PixelFormat})."
+                );
+            }
+            return false;
+        }
+
+        int w = frame.Width,
+            h = frame.Height;
+        if (filterMaterial == null || filterWidth != w || filterHeight != h)
+        {
+            filterMaterial = new PixelMaterial(w, h);
+            filteredPixels = new byte[w * h * 4];
+            filterWidth = w;
+            filterHeight = h;
+        }
+
+        try
+        {
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            filterMaterial.LoadRgba32(frame.Pixels.Span);
+            var material = filterMaterial; // PixelMaterial 是类；Apply 用 ref 便于滤镜换掉材质
+            Filters.Apply(ref material);
+            if (!ReferenceEquals(material, filterMaterial))
+                filterMaterial = material;
+            filterMaterial.SaveRgba32(filteredPixels);
+
+            _filterMs += (System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000.0
+                / System.Diagnostics.Stopwatch.Frequency;
+            if (++_filterCount >= 30)
+            {
+                Log.Debug(
+                    $"[VideoPlayer] '{Name}' filters ({Filters.Count}) cost {_filterMs / _filterCount:0.00}ms/frame "
+                        + $"({w}x{h})."
+                );
+                _filterCount = 0;
+                _filterMs = 0;
+            }
+            _reportedFilterError = false;
+        }
+        catch (Exception ex)
+        {
+            if (!_reportedFilterError)
+            {
+                _reportedFilterError = true;
+                Log.Error($"[VideoPlayer] '{Name}' filter failed: {ex.Message}");
+            }
+            return false;
+        }
+
+        pixels = filteredPixels;
         return true;
     }
 

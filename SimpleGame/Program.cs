@@ -20,6 +20,7 @@ using Line.Framework.Default.Types;
 using Line.Framework.Default.UIWidgets;
 using Line.Framework.Default.UIWidgets.Virtual;
 using Line.Framework.Graphics;
+using Line.Framework.Graphics.Filters;
 using Line.Framework.IO;
 using Line.Framework.Resource;
 using Line.Framework.Resource.Graphic;
@@ -1724,7 +1725,7 @@ void main()
                 // Y 抬到输入框（底部 600x180）上面：命中测试尊重遮挡后，被输入框盖住的按钮就点不到了
                 Position = new Coord2(new Vector2(-20, -215), new Vector2(1f, 1f)),
                 Origin = new Vector2(1f, 1f),
-                Size = new Coord2(new Vector2(420, 424), Vector2.Zero),
+                Size = new Coord2(new Vector2(420, 466), Vector2.Zero),
                 // 注意：不要写 new DynamicValue<bool>(x)——T=bool 时会命中
                 // DynamicValue(bool readOnly) 那个重载，值被丢弃、变成只读的 default(false)。
                 // 用隐式转换才是「给值」。
@@ -1753,6 +1754,9 @@ void main()
                 Size = new Coord2(new Vector2(400, 225), Vector2.Zero),
                 TouchMode = TouchMode.None,
             };
+            // 给视频框套个滤镜容器：先上一个强度 3 的盒式模糊测试
+            var videoBlur = new BoxBlurFilter(3);
+            videoPlayer.Filters.Add(videoBlur);
             videoPanel.AddChild(videoPlayer);
 
             var videoStateText = new UIText()
@@ -1873,6 +1877,17 @@ void main()
                     videoPlayer.AudioTrack = (videoPlayer.AudioTrack + 1) % count;
                 },
                 y: 318
+            );
+
+            MakeVideoButton(
+                "模糊",
+                330,
+                () =>
+                {
+                    // 开关滤镜：Enabled = false 时 FilterContainer 跳过它（零开销）
+                    videoBlur.Enabled = !videoBlur.Enabled;
+                },
+                y: 358
             );
 
             // 每帧刷新状态文本（渲染线程 OnComposing 通道；只写字符串，安全）
