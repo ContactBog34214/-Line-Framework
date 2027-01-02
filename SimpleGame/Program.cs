@@ -2796,7 +2796,7 @@ internal sealed class VideoStateTicker : UIContainer
             info.AudioTrackCount > 1 ? $"  音轨 {player.AudioTrack + 1}/{info.AudioTrackCount}" : "";
         text.Text =
             $"状态 {video.State}  位置 {video.Position.Value.TotalSeconds:0.00}s / "
-            + $"{(info.HasKnownDuration ? $"{info.Duration.TotalSeconds:0.00}s" : "?")}  "
+            + $"{(info.HasKnownDuration ? $"{player.Duration.TotalSeconds:0.00}s" : "?")}  "
             + $"帧率 {info.FrameRate:0.#}  尺寸 {info.Width}x{info.Height}  码率 {info.Bitrate / 1000}k"
             + tracks;
     }

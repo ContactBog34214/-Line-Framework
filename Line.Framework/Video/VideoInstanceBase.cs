@@ -134,7 +134,26 @@ public abstract class VideoInstanceBase : IVideo
 
     public VideoInfo Info => info;
 
-    public TimeSpan Duration => info.Duration;
+    /// <summary>时长覆盖（Ticks）；-1 = 没覆盖，用元数据里的时长。</summary>
+    private long durationOverrideTicks = -1;
+
+    public TimeSpan Duration
+    {
+        get
+        {
+            long o = Interlocked.Read(ref durationOverrideTicks);
+            return o >= 0 ? TimeSpan.FromTicks(o) : info.Duration;
+        }
+        set
+        {
+            // 负值 = 取消覆盖（回到元数据时长）
+            Interlocked.Exchange(ref durationOverrideTicks, value < TimeSpan.Zero ? -1 : value.Ticks);
+            Wake(); // 解码线程可能正在按旧时长决定要不要进 Ended / 夹定位
+        }
+    }
+
+    /// <summary>时长是否已知（覆盖值或元数据）。</summary>
+    private bool HasKnownDuration => Duration >= TimeSpan.Zero;
 
     public DynamicValue<TimeSpan> Position
     {
@@ -166,8 +185,8 @@ public abstract class VideoInstanceBase : IVideo
     {
         if (value < TimeSpan.Zero)
             return TimeSpan.Zero;
-        if (info.HasKnownDuration && value > info.Duration)
-            return info.Duration;
+        if (HasKnownDuration && value > Duration)
+            return Duration;
         return value;
     }
 
@@ -766,8 +785,8 @@ public abstract class VideoInstanceBase : IVideo
     {
         if (target < TimeSpan.Zero)
             target = TimeSpan.Zero;
-        if (info.HasKnownDuration && target > info.Duration)
-            target = info.Duration;
+        if (HasKnownDuration && target > Duration)
+            target = Duration;
 
         if (!forceRestart)
         {
@@ -849,7 +868,7 @@ public abstract class VideoInstanceBase : IVideo
 
         // 时钟走到头了：切 Ended（不再往后再解帧）。
         // 循环播放由外层（控件）把时钟拨回 0 再 Play —— 视频自己不知道外部时钟怎么循环。
-        if (info.HasKnownDuration && target >= info.Duration)
+        if (HasKnownDuration && target >= Duration)
         {
             lock (gate)
             {
@@ -984,6 +1003,24 @@ public abstract class VideoInstanceBase : IVideo
         }
 
         SetCurrent(next);
+
+        // 时长（可能被覆盖成比片源短）到了就从 Playing 收成 Ended
+        if (HasKnownDuration && next.Position >= Duration)
+        {
+            lock (gate)
+            {
+                if (state == VideoPlayerState.Playing)
+                {
+                    state = VideoPlayerState.Ended;
+                    nextDeadlineTicks = 0;
+                    Monitor.PulseAll(gate);
+                }
+            }
+            PrefetchAheadFrames();
+            TrimWindow();
+            return;
+        }
+
         PrefetchAheadFrames();
         TrimWindow();
 

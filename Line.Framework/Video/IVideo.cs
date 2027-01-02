@@ -25,8 +25,14 @@ public interface IVideo : IDisposable
     /// <summary>元数据。</summary>
     VideoInfo Info { get; }
 
-    /// <summary>总时长；未知为负值。</summary>
-    TimeSpan Duration { get; }
+    /// <summary>
+    /// 总时长（<b>可赋值</b>）：默认取通道元数据里的时长；赋值 = 覆盖它
+    /// （例如只播前 N 秒，或元数据时长不准时手工修正）。赋<b>负值</b> = 取消覆盖、回到元数据时长。
+    /// <para>
+    /// 覆盖值会同时影响「定位的夹取范围」和「播到末尾进入 <see cref="VideoPlayerState.Ended"/> 的判定」。
+    /// </para>
+    /// </summary>
+    TimeSpan Duration { get; set; }
 
     /// <summary>
     /// 时间轴位置（<see cref="DynamicValue{T}"/>，写法同音频节点的 <c>Volume</c>/<c>Speed</c>）。

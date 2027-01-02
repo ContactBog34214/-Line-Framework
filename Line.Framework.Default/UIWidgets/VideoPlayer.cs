@@ -169,6 +169,29 @@ public class VideoPlayer : UIContainer
     /// </summary>
     public IAudioPlaybackContext AudioContext { get; set; }
 
+    /// <summary>
+    /// 视频总时长（<b>可赋值</b>）：读 = 当前生效时长（实例的 <see cref="IVideo.Duration"/>，
+    /// 没有实例时退回通道元数据）；赋值 = 覆盖它（例如只播前 N 秒），赋<b>负值</b> = 取消覆盖。
+    /// <para>时钟的夹取与「播完进 Ended」的判定都跟着它走。</para>
+    /// </summary>
+    public TimeSpan Duration
+    {
+        get
+        {
+            var video = _video;
+            if (video != null)
+                return video.Duration;
+            var info = _channel?.Info;
+            return info != null ? info.Duration : TimeSpan.FromSeconds(-1);
+        }
+        set
+        {
+            var video = _video;
+            if (video != null)
+                video.Duration = value;
+        }
+    }
+
     /// <summary>选中的音轨（受 <see cref="_audioGate"/> 保护）。</summary>
     private int _audioTrack;
 
@@ -346,7 +369,7 @@ public class VideoPlayer : UIContainer
                 _video = video;
                 // 时间轴交给时钟：优先音频时间，音频不可用时是计时器
                 // （视频解码不需要效果器，时间轴可以完全由别人当主时钟）
-                _clock.SetDuration(video.Info.HasKnownDuration ? video.Info.Duration : TimeSpan.Zero);
+                _clock.DurationProvider = () => video.Duration;
                 video.Position = new DynamicValue<TimeSpan>(() => _clock.Now());
                 _clock.ToTimer(TimeSpan.Zero);
             }
@@ -966,14 +989,12 @@ public class VideoPlayer : UIContainer
         private TimeSpan last;
         private IAudio audio;
         private TimeSpan audioBase;
-        private TimeSpan duration; // 0 = 未知，不夹
 
-        /// <summary>视频总时长（&gt;0 时把时间夹在 [0, 时长] 内：音频流到末尾后它的 Position 可能还会继续涨）。</summary>
-        public void SetDuration(TimeSpan value)
-        {
-            lock (gate)
-                duration = value > TimeSpan.Zero ? value : TimeSpan.Zero;
-        }
+        /// <summary>
+        /// 取总时长的回调（读 <see cref="IVideo.Duration"/>）：每次现取，
+        /// 所以给视频改了时长（覆盖）也立刻生效。
+        /// </summary>
+        public Func<TimeSpan> DurationProvider { get; set; }
 
         /// <summary>现在应该显示的时间。</summary>
         public TimeSpan Now()
@@ -981,6 +1002,17 @@ public class VideoPlayer : UIContainer
             lock (gate)
             {
                 var t = NowCore();
+                TimeSpan duration = TimeSpan.Zero;
+                try
+                {
+                    var provider = DurationProvider;
+                    if (provider != null)
+                        duration = provider();
+                }
+                catch
+                {
+                    // 时长读不到就当未知（不夹）
+                }
                 if (duration > TimeSpan.Zero && t > duration)
                     t = duration;
                 if (t < TimeSpan.Zero)
